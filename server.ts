@@ -87,7 +87,7 @@ async function startServer() {
 
       const upstream = await fetch(safeUrl.toString(), {
         headers,
-        redirect: 'follow',
+        redirect: 'error',
         signal: controller.signal,
       });
       clearTimeout(timeout);
