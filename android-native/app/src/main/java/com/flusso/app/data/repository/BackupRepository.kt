@@ -183,7 +183,8 @@ class BackupRepository(private val db: FlussoDatabase) {
             val feedList = mutableListOf<FeedEntity>()
             for (i in 0 until feedsArr.length()) {
                 val o = feedsArr.optJSONObject(i) ?: continue
-                val feedUrl = o.optString("feedUrl").ifBlank { continue }
+                val feedUrl = o.optString("feedUrl").trim()
+                if (feedUrl.isBlank()) continue
                 feedList += FeedEntity(
                     id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
                     title = o.optString("title").ifBlank { feedUrl },
@@ -200,7 +201,8 @@ class BackupRepository(private val db: FlussoDatabase) {
             val artList = mutableListOf<ArticleEntity>()
             for (i in 0 until articlesArr.length()) {
                 val o = articlesArr.optJSONObject(i) ?: continue
-                val link = o.optString("link").ifBlank { continue }
+                val link = o.optString("link").trim()
+                if (link.isBlank()) continue
                 artList += ArticleEntity(
                     id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
                     feedId = o.optString("feedId"),
@@ -223,7 +225,8 @@ class BackupRepository(private val db: FlussoDatabase) {
             val subsList = mutableListOf<SubredditEntity>()
             for (i in 0 until subsArr.length()) {
                 val o = subsArr.optJSONObject(i) ?: continue
-                val name = o.optString("name").ifBlank { continue }
+                val name = o.optString("name").trim()
+                if (name.isBlank()) continue
                 val sub = SubredditEntity(
                     id = o.optString("id").ifBlank { "sub_${name.lowercase()}" },
                     name = name,
@@ -237,7 +240,8 @@ class BackupRepository(private val db: FlussoDatabase) {
             val postsList = mutableListOf<RedditPostEntity>()
             for (i in 0 until postsArr.length()) {
                 val o = postsArr.optJSONObject(i) ?: continue
-                val id = o.optString("id").ifBlank { continue }
+                val id = o.optString("id").trim()
+                if (id.isBlank()) continue
                 postsList += RedditPostEntity(
                     id = id,
                     originalId = o.optString("originalId").takeIf { it.isNotBlank() },

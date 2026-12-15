@@ -6,8 +6,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.flusso.app.ui.screens.MainShellScreen
 import com.flusso.app.ui.theme.FlussoTheme
+import com.flusso.app.ui.viewmodel.FlussoViewModel
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -19,8 +23,8 @@ class MainActivity : ComponentActivity() {
         )
 
         setContent {
-            val viewModel: com.flusso.app.ui.viewmodel.FlussoViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
-            val uiState by viewModel.uiState.androidx.compose.runtime.collectAsState()
+            val viewModel: FlussoViewModel = viewModel()
+            val uiState by viewModel.uiState.collectAsState()
             FlussoTheme(pureBlack = uiState.settings.pureBlack) {
                 MainShellScreen(
                     viewModel = viewModel,

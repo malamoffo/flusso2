@@ -250,7 +250,8 @@ class RedditRepository(private val db: FlussoDatabase) {
         val out = mutableListOf<RedditPostEntity>()
         for (i in 0 until children.length()) {
             val child = children.optJSONObject(i)?.optJSONObject("data") ?: continue
-            val postId = child.optString("id").ifBlank { continue }
+            val postId = child.optString("id").trim()
+            if (postId.isBlank()) continue
             val subName = child.optString("subreddit").ifBlank { subreddit.name }
             val fullId = "$subName/$postId"
             val prev = existingMap[fullId]
@@ -315,7 +316,8 @@ class RedditRepository(private val db: FlussoDatabase) {
             val prev = existingMap[fullId]
 
             val titleEl = el.selectFirst("a.title")
-            val title = titleEl?.text()?.trim().orEmpty().ifBlank { continue }
+            val title = titleEl?.text()?.trim().orEmpty()
+            if (title.isBlank()) continue
             val permalink = el.attr("data-permalink").ifBlank { "/r/$subName/comments/$originalId/" }
             val rawUrl = el.attr("data-url").ifBlank { "https://old.reddit.com$permalink" }
             val author = el.attr("data-author").ifBlank { "reddit_user" }

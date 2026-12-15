@@ -119,6 +119,9 @@ interface RedditPostDao {
     @Query("SELECT COUNT(*) FROM reddit_posts WHERE isRead = 0")
     fun observeUnreadCount(): Flow<Int>
 
+    @Query("SELECT * FROM reddit_posts")
+    suspend fun getAll(): List<RedditPostEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(posts: List<RedditPostEntity>)
 
