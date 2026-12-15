@@ -190,7 +190,9 @@ object RssAtomParser {
                                     title = decodedTitle,
                                     link = resolvedLink,
                                     pubDate = pubDate,
-                                    contentSnippet = snippetFromHtml(rawContent),
+                                    contentSnippet = snippetFromHtml(
+                                        entrySummary.ifBlank { rawContent }
+                                    ),
                                     content = rawContent.ifBlank { null },
                                     imageUrl = finalImage,
                                     isRead = false,
