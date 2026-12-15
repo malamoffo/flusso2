@@ -38,12 +38,26 @@ object RssAtomParser {
     ): ParsedFeedResult {
         val cleanedXml = xmlInput.trimStart('\uFEFF').trim()
         val feedId = existingFeedId ?: UUID.randomUUID().toString()
-        val isAtom = cleanedXml.contains("<feed", ignoreCase = true) && !cleanedXml.contains("<rss", ignoreCase = true)
-
-        return if (isAtom) {
-            parseAtom(cleanedXml, feedUrl, feedId, sinceDate)
-        } else {
-            parseRss(cleanedXml, feedUrl, feedId, sinceDate)
+        
+        return try {
+            val isAtom = cleanedXml.contains("<feed", ignoreCase = true) && !cleanedXml.contains("<rss", ignoreCase = true)
+            if (isAtom) {
+                parseAtom(cleanedXml, feedUrl, feedId, sinceDate)
+            } else {
+                parseRss(cleanedXml, feedUrl, feedId, sinceDate)
+            }
+        } catch (e: Exception) {
+            val emptyFeed = FeedEntity(
+                id = feedId,
+                title = hostFallback(feedUrl),
+                description = "Failed to parse feed",
+                link = feedUrl,
+                feedUrl = feedUrl,
+                lastFetched = System.currentTimeMillis(),
+                lastRefreshStatus = "error",
+                error = e.message ?: "Parsing exception"
+            )
+            ParsedFeedResult(emptyFeed, emptyList())
         }
     }
 
@@ -75,7 +89,6 @@ object RssAtomParser {
         var itemGuid = ""
 
         val articles = mutableListOf<ArticleEntity>()
-        val isBluesky = feedUrl.contains("bsky.app", ignoreCase = true)
         var eventType = parser.eventType
 
         while (eventType != XmlPullParser.END_DOCUMENT) {
@@ -178,15 +191,15 @@ object RssAtomParser {
                                     link = resolvedLink,
                                     pubDate = pubDate,
                                     contentSnippet = snippetFromHtml(rawContent),
-                                    content = rawContent,
+                                    content = rawContent.ifBlank { null },
                                     imageUrl = finalImage,
-                                    profileImageUrl = if (isBluesky) feedImage else null,
                                     isRead = false,
                                     isFavorite = false,
                                     evidenza = evidenza
                                 )
                             }
                         }
+                        "channel" -> inChannel = false
                     }
                 }
             }
@@ -253,71 +266,75 @@ object RssAtomParser {
                         inEntry -> {
                             when (tag) {
                                 "title" -> if (entryTitle.isEmpty()) entryTitle = safeNextText(parser)
-                                "id" -> if (entryId.isEmpty()) entryId = safeNextText(parser)
                                 "link" -> {
-                                    val rel = parser.getAttributeValue(null, "rel")
-                                    val href = parser.getAttributeValue(null, "href")
-                                    if (!href.isNullOrBlank() && (rel == null || rel == "alternate") && entryLink.isEmpty()) {
-                                        entryLink = resolveUrl(href, feedUrl)
+                                    val rel = parser.getAttributeValue(null, "rel") ?: "alternate"
+                                    val href = parser.getAttributeValue(null, "href") ?: ""
+                                    if ((rel == "alternate" || rel == "enclosure" || entryLink.isEmpty()) && href.isNotBlank()) {
+                                        entryLink = href
                                     }
                                 }
-                                "content" -> entryContent = safeNextText(parser)
-                                "summary" -> entrySummary = safeNextText(parser)
-                                "published", "updated" -> if (entryDateStr.isEmpty()) entryDateStr = safeNextText(parser)
-                                "media:thumbnail", "media:content" -> {
-                                    val u = parser.getAttributeValue(null, "url")
-                                    if (!u.isNullOrBlank() && entryImage == null) {
-                                        val resolved = resolveUrl(u, feedUrl)
+                                "id" -> if (entryId.isEmpty()) entryId = safeNextText(parser)
+                                "summary" -> if (entrySummary.isEmpty()) entrySummary = safeNextText(parser)
+                                "content" -> {
+                                    val txt = safeNextText(parser)
+                                    if (txt.isNotEmpty()) entryContent = txt
+                                }
+                                "updated", "published" -> if (entryDateStr.isEmpty()) entryDateStr = safeNextText(parser)
+                                "media:content", "media:thumbnail", "itunes:image" -> {
+                                    val mediaUrl = parser.getAttributeValue(null, "url")
+                                        ?: parser.getAttributeValue(null, "href")
+                                    if (!mediaUrl.isNullOrBlank() && entryImage == null) {
+                                        val resolved = resolveUrl(mediaUrl, feedUrl)
                                         if (!faviconRegex.containsMatchIn(resolved)) entryImage = resolved
                                     }
                                 }
                             }
                         }
-                        else -> {
+                        !inEntry -> {
                             when (tag) {
                                 "title" -> if (feedTitle.isEmpty()) feedTitle = safeNextText(parser)
-                                "subtitle" -> if (feedDesc.isEmpty()) feedDesc = safeNextText(parser)
+                                "link" -> {
+                                    val rel = parser.getAttributeValue(null, "rel") ?: "alternate"
+                                    val href = parser.getAttributeValue(null, "href") ?: ""
+                                    if (rel == "alternate" && href.isNotBlank()) feedLink = resolveUrl(href, feedUrl)
+                                }
+                                "subtitle", "description" -> if (feedDesc.isEmpty()) feedDesc = safeNextText(parser)
                                 "icon", "logo" -> if (feedImage == null) {
                                     val u = resolveUrl(safeNextText(parser), feedUrl)
                                     if (!faviconRegex.containsMatchIn(u)) feedImage = u
-                                }
-                                "link" -> {
-                                    val rel = parser.getAttributeValue(null, "rel")
-                                    val href = parser.getAttributeValue(null, "href")
-                                    if (!href.isNullOrBlank() && (rel == null || rel == "alternate") && feedLink == feedUrl) {
-                                        feedLink = resolveUrl(href, feedUrl)
-                                    }
                                 }
                             }
                         }
                     }
                 }
                 XmlPullParser.END_TAG -> {
-                    if (tag == "entry") {
-                        inEntry = false
-                        val rawContent = entryContent.ifBlank { entrySummary }
-                        val pubDate = parseDate(entryDateStr).coerceAtMost(System.currentTimeMillis())
-                        if (sinceDate == null || pubDate > sinceDate) {
-                            val resolvedLink = entryLink.ifBlank { resolveUrl(entryId, feedUrl) }
-                            val decodedTitle = decodeHtml(entryTitle).ifBlank {
-                                snippetFromHtml(rawContent).take(55).ifBlank { "Untitled" }
-                            }
-                            val finalImage = entryImage ?: extractBestImage(rawContent, resolvedLink)
-                            val evidenza = EvidenzaLevel.compute(decodedTitle, pubDate, finalImage != null)
+                    when (tag) {
+                        "entry" -> {
+                            inEntry = false
+                            val rawContent = entryContent.ifBlank { entrySummary }
+                            val pubDate = parseDate(entryDateStr).coerceAtMost(System.currentTimeMillis())
+                            if (sinceDate == null || pubDate > sinceDate) {
+                                val resolvedLink = resolveUrl(entryLink.ifBlank { entryId }, feedUrl)
+                                val decodedTitle = decodeHtml(entryTitle).ifBlank {
+                                    snippetFromHtml(rawContent).take(55).ifBlank { "Untitled" }
+                                }
+                                val finalImage = entryImage ?: extractBestImage(rawContent, resolvedLink)
+                                val evidenza = EvidenzaLevel.compute(decodedTitle, pubDate, finalImage != null)
 
-                            articles += ArticleEntity(
-                                id = UUID.randomUUID().toString(),
-                                feedId = feedId,
-                                title = decodedTitle,
-                                link = resolvedLink,
-                                pubDate = pubDate,
-                                contentSnippet = snippetFromHtml(rawContent),
-                                content = rawContent,
-                                imageUrl = finalImage,
-                                isRead = false,
-                                isFavorite = false,
-                                evidenza = evidenza
-                            )
+                                articles += ArticleEntity(
+                                    id = UUID.randomUUID().toString(),
+                                    feedId = feedId,
+                                    title = decodedTitle,
+                                    link = resolvedLink,
+                                    pubDate = pubDate,
+                                    contentSnippet = snippetFromHtml(rawContent),
+                                    content = rawContent.ifBlank { null },
+                                    imageUrl = finalImage,
+                                    isRead = false,
+                                    isFavorite = false,
+                                    evidenza = evidenza
+                                )
+                            }
                         }
                     }
                 }
@@ -341,7 +358,11 @@ object RssAtomParser {
 
     private fun safeNextText(parser: XmlPullParser): String {
         return try {
-            parser.nextText().trim()
+            if (parser.next() == XmlPullParser.TEXT) {
+                parser.text?.trim().orEmpty()
+            } else {
+                ""
+            }
         } catch (_: Exception) {
             ""
         }
