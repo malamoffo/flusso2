@@ -37,14 +37,14 @@ class RssAtomParserTest {
 
         val result: ParsedFeedResult = RssAtomParser.parse(sampleRss, "https://flusso.example.com/rss")
 
-        assertEquals("Flusso Tech News", result.title)
-        assertEquals(2, result.items.size)
+        assertEquals("Flusso Tech News", result.feed.title)
+        assertEquals(2, result.articles.size)
 
-        val firstItem = result.items[0]
+        val firstItem = result.articles[0]
         assertEquals("Kotlin 2.1 Released", firstItem.title)
         assertEquals("https://flusso.example.com/kotlin-2-1", firstItem.link)
         assertEquals("https://flusso.example.com/images/kotlin.jpg", firstItem.imageUrl)
-        assertTrue("Snippet should be extracted", firstItem.snippet.contains("Compose"))
+        assertTrue("Snippet should be extracted", (firstItem.contentSnippet ?: "").contains("Compose"))
         assertTrue("PubDate should be valid epoch timestamp", firstItem.pubDate > 0)
     }
 
@@ -69,13 +69,13 @@ class RssAtomParserTest {
 
         val result = RssAtomParser.parse(sampleAtom, "https://android-developers.googleblog.com/atom")
 
-        assertEquals("Android Developers Blog", result.title)
-        assertEquals(1, result.items.size)
+        assertEquals("Android Developers Blog", result.feed.title)
+        assertEquals(1, result.articles.size)
 
-        val entry = result.items[0]
+        val entry = result.articles[0]
         assertEquals("Jetpack Compose 1.8 Performance Boost", entry.title)
         assertEquals("https://android-developers.googleblog.com/compose-1-8", entry.link)
-        assertTrue(entry.snippet.contains("Major rendering pipeline optimizations"))
+        assertTrue((entry.contentSnippet ?: "").contains("Major rendering pipeline optimizations"))
         assertTrue(entry.pubDate > 0)
     }
 
@@ -84,6 +84,6 @@ class RssAtomParserTest {
         val malformed = "This is not XML <broken <tag>"
         val result = RssAtomParser.parse(malformed, "https://example.com/invalid")
         assertNotNull(result)
-        assertEquals(0, result.items.size)
+        assertEquals(0, result.articles.size)
     }
 }

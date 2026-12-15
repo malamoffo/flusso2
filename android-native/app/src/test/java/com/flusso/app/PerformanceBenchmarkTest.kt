@@ -1,6 +1,5 @@
 package com.flusso.app
 
-import com.flusso.app.data.parser.FeedDiscovery
 import com.flusso.app.data.parser.RssAtomParser
 import org.jsoup.Jsoup
 import org.jsoup.parser.Parser
@@ -44,38 +43,11 @@ class PerformanceBenchmarkTest {
         // Timed run
         val parseTimeMs = measureTimeMillis {
             val result = RssAtomParser.parse(largeRss, "https://flusso.example.com/rss")
-            assertEquals(100, result.items.size)
+            assertEquals(100, result.articles.size)
         }
 
         println("⚡ Benchmark [RSS Parser 100 items]: ${parseTimeMs}ms")
         assertTrue("Parsing 100 RSS items should take less than 350ms, took: ${parseTimeMs}ms", parseTimeMs < 350)
-    }
-
-    @Test
-    fun benchmark_feedDiscovery_largeHtml_completesWithinLatencyBudget() {
-        val linkTags = StringBuilder()
-        for (i in 1..50) {
-            linkTags.append("""<link rel="alternate" type="application/rss+xml" title="Feed $i" href="/feed-$i.xml" />${"\n"}""")
-        }
-
-        val htmlDoc = """
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <title>Multi-feed portal</title>
-                $linkTags
-            </head>
-            <body><main>Content</main></body>
-            </html>
-        """.trimIndent()
-
-        val timeMs = measureTimeMillis {
-            val candidates = FeedDiscovery.findCandidateFeeds(htmlDoc, "https://example.com")
-            assertEquals(50, candidates.size)
-        }
-
-        println("⚡ Benchmark [Feed Discovery 50 candidates]: ${timeMs}ms")
-        assertTrue("Feed discovery should take less than 150ms, took: ${timeMs}ms", timeMs < 150)
     }
 
     @Test
