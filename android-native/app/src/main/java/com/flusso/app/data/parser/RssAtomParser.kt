@@ -358,11 +358,7 @@ object RssAtomParser {
 
     private fun safeNextText(parser: XmlPullParser): String {
         return try {
-            if (parser.next() == XmlPullParser.TEXT) {
-                parser.text?.trim().orEmpty()
-            } else {
-                ""
-            }
+            parser.nextText()?.trim().orEmpty()
         } catch (_: Exception) {
             ""
         }
