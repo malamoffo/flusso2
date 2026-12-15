@@ -37,7 +37,7 @@ class RssAtomParserTest {
 
         val result: ParsedFeedResult = RssAtomParser.parse(sampleRss, "https://flusso.example.com/rss")
 
-        assertEquals("flusso.example.com", result.feed.title)
+        assertEquals("Flusso Tech News", result.feed.title)
         assertEquals(2, result.articles.size)
 
         val firstItem = result.articles[0]
@@ -69,7 +69,7 @@ class RssAtomParserTest {
 
         val result = RssAtomParser.parse(sampleAtom, "https://android-developers.googleblog.com/atom")
 
-        assertEquals("android-developers.googleblog.com", result.feed.title)
+        assertEquals("Android Developers Blog", result.feed.title)
         assertEquals(1, result.articles.size)
 
         val entry = result.articles[0]
