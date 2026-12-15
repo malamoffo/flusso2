@@ -1,0 +1,66 @@
+# ==============================
+# OS Files
+# ==============================
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# ==============================
+# Node & Web Environment
+# ==============================
+node_modules/
+dist/
+build/
+coverage/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.env*
+!.env.example
+
+# ==============================
+# Gradle & Android Build Outputs
+# ==============================
+.gradle/
+**/build/
+android-native/.gradle/
+android-native/app/build/
+android-native/build/
+
+# Built artifacts
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+
+# Android Studio / IntelliJ IDEA
+.idea/
+*.iml
+.idea/caches
+.idea/libraries
+.idea/modules.xml
+.idea/workspace.xml
+.idea/navEditor.xml
+.idea/assetWizardSettings.xml
+
+# Local configuration file (sdk.dir, etc)
+local.properties
+android-native/local.properties
+
+# Keystore / signing files
+*.jks
+*.keystore
+signing.properties
+
+# External native build output
+.externalNativeBuild
+.cxx/
+
+# Google Services & secrets
+google-services.json

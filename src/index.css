@@ -1,0 +1,32 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Outfit", system-ui, -apple-system, sans-serif;
+}
+
+:root {
+  --theme-color: #4f46e5;
+  --theme-color-rgb: 79, 70, 229;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-tap-highlight-color: transparent !important;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+}
+
+.pure-black,
+.pure-black body {
+  background-color: #000000 !important;
+}
+
+select option {
+  background-color: #000000 !important;
+  color: #ffffff !important;
+}

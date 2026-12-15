@@ -1,0 +1,426 @@
+import { Article, EvidenzaLevel, Feed, RefreshProgress } from '../types';
+
+const IGNORED_IMAGE_PATTERN =
+  /1x1|pixel|tracker|stats|gravatar|avatar|wp-includes\/images\/smilies|share|button|badge|advert|spinner|loading|(?:facebook|twitter|instagram|linkedin|social)[-_]?logo/i;
+const FAVICON_PATTERN = /favicon|\.ico(\?|$)|apple-touch-icon/i;
+const YOUTUBE_PATTERN =
+  /(?:youtube(?:-nocookie)?\.com\/(?:embed\/|watch\?v=|v\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i;
+
+export function decodeHtmlEntities(input: string): string {
+  if (!input) return '';
+  const doc = new DOMParser().parseFromString(input, 'text/html');
+  return (doc.body.textContent || '').trim();
+}
+
+export function getSafeUrl(url?: string): string {
+  if (!url) return '';
+  try {
+    const parsed = new URL(url.trim());
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+function resolveUrl(candidate: string, base: string): string {
+  try {
+    return new URL(candidate.trim(), base).toString();
+  } catch {
+    return candidate.trim();
+  }
+}
+
+export function computeEvidenza(pubDate: number, hasImage: boolean): EvidenzaLevel {
+  const ageHours = Math.max(0, Date.now() - pubDate) / 3_600_000;
+  if (ageHours <= 6 && hasImage) return 'alta';
+  if (ageHours <= 24 || hasImage) return 'media';
+  return 'bassa';
+}
+
+function snippetFromHtml(html: string): string {
+  if (!html) return '';
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const text = (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
+  return text.length > 220 ? text.slice(0, 217) + '...' : text;
+}
+
+function extractBestImage(html: string, baseUrl: string): string | undefined {
+  if (!html) return undefined;
+  const ytMatch = html.match(YOUTUBE_PATTERN);
+  if (ytMatch?.[1]) {
+    return `https://img.youtube.com/vi/${ytMatch[1]}/hqdefault.jpg`;
+  }
+  try {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const imgs = Array.from(doc.querySelectorAll('img'));
+    for (const img of imgs) {
+      const rawSrc = img.getAttribute('src') || img.getAttribute('data-src') || '';
+      if (!rawSrc || rawSrc.startsWith('data:')) continue;
+      const resolved = resolveUrl(rawSrc, baseUrl);
+      if (IGNORED_IMAGE_PATTERN.test(resolved) || FAVICON_PATTERN.test(resolved)) continue;
+      const w = parseInt(img.getAttribute('width') || '999', 10);
+      const h = parseInt(img.getAttribute('height') || '999', 10);
+      if (w < 40 || h < 40) continue;
+      return getSafeUrl(resolved) || undefined;
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
+function getFirstTagText(parent: Element, names: string[]): string {
+  for (const name of names) {
+    const direct = parent.getElementsByTagName(name)[0];
+    if (direct?.textContent?.trim()) return direct.textContent.trim();
+    const local = name.includes(':') ? name.split(':')[1] : name;
+    const ns = parent.getElementsByTagNameNS('*', local)[0];
+    if (ns?.textContent?.trim()) return ns.textContent.trim();
+  }
+  return '';
+}
+
+export async function proxyFetch(
+  url: string,
+  etag?: string,
+  lastModified?: string,
+  signal?: AbortSignal
+): Promise<{ body: string; bytes: number; etag?: string; lastModified?: string; notModified?: boolean }> {
+  const headers: Record<string, string> = {};
+  if (etag) headers['X-If-None-Match'] = etag;
+  if (lastModified) headers['X-If-Modified-Since'] = lastModified;
+
+  const res = await fetch(`/api/proxy?url=${encodeURIComponent(url)}`, {
+    headers,
+    signal,
+  });
+
+  if (res.status === 304) {
+    return {
+      body: '',
+      bytes: 0,
+      etag: res.headers.get('X-Upstream-Etag') || etag,
+      lastModified: res.headers.get('X-Upstream-Last-Modified') || lastModified,
+      notModified: true,
+    };
+  }
+
+  if (!res.ok) {
+    throw new Error(`Feed HTTP ${res.status}`);
+  }
+
+  const body = await res.text();
+  return {
+    body,
+    bytes: new TextEncoder().encode(body).length,
+    etag: res.headers.get('X-Upstream-Etag') || undefined,
+    lastModified: res.headers.get('X-Upstream-Last-Modified') || undefined,
+  };
+}
+
+export async function discoverFeedUrl(rawInput: string): Promise<string> {
+  const trimmed = rawInput.trim();
+  const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+
+  try {
+    const initial = await proxyFetch(normalized);
+    const body = initial.body.trimStart();
+    if (body.startsWith('<?xml') || /^<(rss|feed)\b/i.test(body)) {
+      return normalized;
+    }
+
+    const doc = new DOMParser().parseFromString(initial.body, 'text/html');
+    const alternates = Array.from(doc.querySelectorAll('link[rel="alternate"]'));
+    for (const link of alternates) {
+      const type = (link.getAttribute('type') || '').toLowerCase();
+      const href = link.getAttribute('href');
+      if (href && (type.includes('rss') || type.includes('atom') || type.includes('xml'))) {
+        return resolveUrl(href, normalized);
+      }
+    }
+
+    const anchors = Array.from(doc.querySelectorAll('a[href]'));
+    for (const a of anchors) {
+      const href = a.getAttribute('href') || '';
+      const label = `${a.getAttribute('title') || ''} ${a.textContent || ''}`.toLowerCase();
+      if (
+        label.includes('rss') ||
+        label.includes('feed') ||
+        label.includes('atom') ||
+        /\.(xml|rss|atom)(\?.*)?$/i.test(href) ||
+        href.includes('/rss') ||
+        href.includes('/feed')
+      ) {
+        const candidate = resolveUrl(href, normalized);
+        try {
+          const check = await proxyFetch(candidate);
+          const checkBody = check.body.trimStart();
+          if (checkBody.startsWith('<?xml') || /^<(rss|feed)\b/i.test(checkBody)) {
+            return candidate;
+          }
+        } catch {
+          // continue
+        }
+      }
+    }
+
+    const base = normalized.endsWith('/') ? normalized : `${normalized}/`;
+    for (const p of ['feed', 'rss', 'rss.xml', 'atom.xml', 'feed.xml', 'index.xml']) {
+      try {
+        const candidate = resolveUrl(p, base);
+        const check = await proxyFetch(candidate);
+        const checkBody = check.body.trimStart();
+        if (checkBody.startsWith('<?xml') || /^<(rss|feed)\b/i.test(checkBody)) {
+          return candidate;
+        }
+      } catch {
+        // continue
+      }
+    }
+  } catch {
+    // fallback
+  }
+
+  return normalized;
+}
+
+export function parseRssOrAtom(
+  xmlText: string,
+  feedUrl: string,
+  existingFeedId?: string
+): { feed: Feed; articles: Article[] } {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(xmlText.replace(/^\uFEFF/, '').trim(), 'application/xml');
+  if (doc.querySelector('parsererror')) {
+    throw new Error('Formato XML RSS/Atom non valido');
+  }
+
+  const feedId = existingFeedId || crypto.randomUUID();
+  const isAtom = !!doc.querySelector('feed') && !doc.querySelector('rss');
+
+  if (isAtom) {
+    const feedEl = doc.querySelector('feed')!;
+    const rawTitle = getFirstTagText(feedEl, ['title']) || new URL(feedUrl).hostname.replace(/^www\./, '');
+    const rawSubtitle = getFirstTagText(feedEl, ['subtitle']);
+    const feedLinkEl =
+      Array.from(feedEl.children).find(
+        (el) => el.tagName.toLowerCase() === 'link' && (!el.getAttribute('rel') || el.getAttribute('rel') === 'alternate')
+      ) || null;
+    const feedLink = resolveUrl(feedLinkEl?.getAttribute('href') || feedUrl, feedUrl);
+
+    const entries = Array.from(doc.querySelectorAll('entry'));
+    const articles: Article[] = entries.map((entry) => {
+      const title = decodeHtmlEntities(getFirstTagText(entry, ['title'])) || 'Untitled';
+      const linkEl =
+        Array.from(entry.children).find(
+          (el) => el.tagName.toLowerCase() === 'link' && (!el.getAttribute('rel') || el.getAttribute('rel') === 'alternate')
+        ) || entry.querySelector('link');
+      const link = getSafeUrl(resolveUrl(linkEl?.getAttribute('href') || getFirstTagText(entry, ['id']), feedUrl)) || feedLink;
+      const dateStr = getFirstTagText(entry, ['published', 'updated']);
+      let pubDate = dateStr ? new Date(dateStr).getTime() : Date.now();
+      if (isNaN(pubDate) || pubDate > Date.now()) pubDate = Date.now();
+
+      const rawContent = getFirstTagText(entry, ['content', 'summary']);
+      const thumbEl = entry.getElementsByTagNameNS('*', 'thumbnail')[0] || entry.getElementsByTagNameNS('*', 'content')[0];
+      const thumbUrl = thumbEl?.getAttribute('url');
+      const imageUrl =
+        (thumbUrl && !FAVICON_PATTERN.test(thumbUrl) ? getSafeUrl(resolveUrl(thumbUrl, feedUrl)) : undefined) ||
+        extractBestImage(rawContent, link);
+
+      return {
+        id: crypto.randomUUID(),
+        feedId,
+        title,
+        link,
+        pubDate,
+        contentSnippet: snippetFromHtml(rawContent),
+        content: rawContent,
+        imageUrl,
+        isRead: 0,
+        isFavorite: 0,
+        evidenza: computeEvidenza(pubDate, !!imageUrl),
+      };
+    });
+
+    return {
+      feed: {
+        id: feedId,
+        title: decodeHtmlEntities(rawTitle),
+        description: snippetFromHtml(rawSubtitle),
+        link: feedLink,
+        feedUrl,
+        lastFetched: Date.now(),
+        lastArticleDate: articles[0]?.pubDate,
+        lastRefreshStatus: 'success',
+      },
+      articles,
+    };
+  }
+
+  const channel = doc.querySelector('channel') || doc.documentElement;
+  const rawFeedTitle = getFirstTagText(channel, ['title']) || new URL(feedUrl).hostname.replace(/^www\./, '');
+  const rawFeedLink = getFirstTagText(channel, ['link']) || feedUrl;
+  const feedLink = resolveUrl(rawFeedLink, feedUrl);
+  const rawDesc = getFirstTagText(channel, ['description', 'itunes:summary']);
+
+  const items = Array.from(doc.querySelectorAll('item'));
+  const articles: Article[] = items.map((item) => {
+    const rawContent = getFirstTagText(item, ['content:encoded', 'content', 'description', 'summary']);
+    const title =
+      decodeHtmlEntities(getFirstTagText(item, ['title', 'dc:title'])) ||
+      snippetFromHtml(rawContent).slice(0, 55) ||
+      'Untitled';
+    const link = getSafeUrl(resolveUrl(getFirstTagText(item, ['link', 'guid']), feedUrl)) || feedLink;
+    const dateStr = getFirstTagText(item, ['pubDate', 'published', 'updated', 'dc:date']);
+    let pubDate = dateStr ? new Date(dateStr).getTime() : Date.now();
+    if (isNaN(pubDate) || pubDate > Date.now()) pubDate = Date.now();
+
+    let imageUrl: string | undefined;
+    const mediaNodes = [
+      ...Array.from(item.getElementsByTagName('enclosure')),
+      ...Array.from(item.getElementsByTagNameNS('*', 'thumbnail')),
+      ...Array.from(item.getElementsByTagNameNS('*', 'content')),
+      ...Array.from(item.getElementsByTagNameNS('*', 'image')),
+    ];
+    for (const node of mediaNodes) {
+      const candidate = node.getAttribute('url') || node.getAttribute('href') || '';
+      const type = node.getAttribute('type') || '';
+      const medium = node.getAttribute('medium') || '';
+      if (
+        candidate &&
+        (type.startsWith('image/') ||
+          medium === 'image' ||
+          /\.(jpg|jpeg|png|gif|webp)(\?|$)/i.test(candidate) ||
+          node.nodeName.toLowerCase().includes('thumbnail'))
+      ) {
+        const resolved = resolveUrl(candidate, feedUrl);
+        if (!FAVICON_PATTERN.test(resolved)) {
+          imageUrl = getSafeUrl(resolved) || undefined;
+          break;
+        }
+      }
+    }
+    if (!imageUrl) {
+      imageUrl = extractBestImage(rawContent, link);
+    }
+
+    return {
+      id: crypto.randomUUID(),
+      feedId,
+      title,
+      link,
+      pubDate,
+      contentSnippet: snippetFromHtml(rawContent),
+      content: rawContent,
+      imageUrl,
+      isRead: 0,
+      isFavorite: 0,
+      evidenza: computeEvidenza(pubDate, !!imageUrl),
+    };
+  });
+
+  return {
+    feed: {
+      id: feedId,
+      title: decodeHtmlEntities(rawFeedTitle),
+      description: snippetFromHtml(rawDesc),
+      link: feedLink,
+      feedUrl,
+      lastFetched: Date.now(),
+      lastArticleDate: articles[0]?.pubDate,
+      lastRefreshStatus: 'success',
+    },
+    articles,
+  };
+}
+
+export async function refreshAllFeedsClient(
+  feeds: Feed[],
+  existingArticles: Article[],
+  onProgress: (p: RefreshProgress) => void,
+  signal?: AbortSignal
+): Promise<{ updatedFeeds: Feed[]; mergedArticles: Article[] }> {
+  if (feeds.length === 0) {
+    return { updatedFeeds: feeds, mergedArticles: existingArticles };
+  }
+
+  let completed = 0;
+  let totalBytes = 0;
+  onProgress({ current: 0, total: feeds.length, status: 'Updating feeds...', bytesDownloaded: 0 });
+
+  const articleByLink = new Map<string, Article>(existingArticles.map((a) => [a.link, a]));
+  const updatedFeeds: Feed[] = [...feeds];
+  const queue = feeds.map((feed, index) => ({ feed, index }));
+  const concurrency = Math.min(6, queue.length);
+
+  const workers = Array.from({ length: concurrency }, async () => {
+    while (queue.length > 0) {
+      if (signal?.aborted) break;
+      const next = queue.shift();
+      if (!next) break;
+      const { feed, index } = next;
+
+      try {
+        const res = await proxyFetch(feed.feedUrl, feed.etag, feed.lastModified, signal);
+        totalBytes += res.bytes;
+
+        if (!res.notModified && res.body) {
+          const parsed = parseRssOrAtom(res.body, feed.feedUrl, feed.id);
+          for (const art of parsed.articles) {
+            const prev = articleByLink.get(art.link);
+            if (prev) {
+              articleByLink.set(art.link, {
+                ...art,
+                id: prev.id,
+                isRead: prev.isRead,
+                readAt: prev.readAt,
+                isFavorite: prev.isFavorite,
+              });
+            } else {
+              articleByLink.set(art.link, art);
+            }
+          }
+          updatedFeeds[index] = {
+            ...feed,
+            lastFetched: Date.now(),
+            lastArticleDate: parsed.feed.lastArticleDate ?? feed.lastArticleDate,
+            lastRefreshStatus: 'success',
+            error: undefined,
+            etag: res.etag,
+            lastModified: res.lastModified,
+          };
+        } else {
+          updatedFeeds[index] = {
+            ...feed,
+            lastFetched: Date.now(),
+            lastRefreshStatus: 'success',
+            error: undefined,
+          };
+        }
+      } catch (err: any) {
+        if (signal?.aborted) break;
+        updatedFeeds[index] = {
+          ...feed,
+          lastRefreshStatus: 'error',
+          error: err?.message || 'Errore aggiornamento',
+        };
+      } finally {
+        completed++;
+        onProgress({
+          current: completed,
+          total: feeds.length,
+          status: signal?.aborted ? 'Interrotto' : 'Updating feeds...',
+          bytesDownloaded: totalBytes,
+        });
+      }
+    }
+  });
+
+  await Promise.all(workers);
+
+  const mergedArticles = Array.from(articleByLink.values()).sort((a, b) => b.pubDate - a.pubDate);
+  return { updatedFeeds, mergedArticles };
+}

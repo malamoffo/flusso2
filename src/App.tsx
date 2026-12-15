@@ -1,0 +1,1539 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  Check,
+  ChevronDown,
+  Flame,
+  Inbox,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  Rss,
+  Search,
+  Settings,
+  Star,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { SectionGlow } from './components/SectionGlow';
+import { RssArticleCard } from './components/RssArticleCard';
+import { AddFeedDialog } from './components/AddFeedDialog';
+import { AddSubredditDialog } from './components/AddSubredditDialog';
+import { ArticleReader } from './components/ArticleReader';
+import { ImageViewer } from './components/ImageViewer';
+import { InAppWebView } from './components/InAppWebView';
+import { RedditPostCard } from './components/RedditPostCard';
+import { RedditPostReader } from './components/RedditPostReader';
+import { SettingsModal } from './components/SettingsModal';
+import {
+  discoverFeedUrl,
+  parseRssOrAtom,
+  proxyFetch,
+  refreshAllFeedsClient,
+} from './services/rssEngine';
+import { fetchSubredditPosts, resolveSubreddit } from './services/redditEngine';
+import {
+  AppSettings,
+  Article,
+  EvidenzaLevel,
+  Feed,
+  FlussoSection,
+  RedditPost,
+  RedditSort,
+  RefreshProgress,
+  Subreddit,
+} from './types';
+
+const SECTIONS: FlussoSection[] = ['saved', 'inbox', 'reddit'];
+const STORAGE_FEEDS_KEY = 'flusso2_feeds_v1';
+const STORAGE_ARTICLES_KEY = 'flusso2_articles_v1';
+const STORAGE_SUBREDDITS_KEY = 'flusso2_subreddits_v1';
+const STORAGE_REDDIT_POSTS_KEY = 'flusso2_reddit_posts_v1';
+const STORAGE_SETTINGS_KEY = 'flusso2_settings_v1';
+
+const defaultSettings: AppSettings = {
+  swipeLeftAction: 'toggleFavorite',
+  swipeRightAction: 'none',
+  fontSize: 'large',
+  refreshInterval: 0,
+  themeColor: '#4F46E5',
+  autoCheckUpdates: false,
+  theme: 'dark',
+  pureBlack: true,
+  redditRetentionDays: 3,
+  articleRetentionDays: 3,
+};
+
+function loadStored<T>(key: string, fallback: T, legacyKey?: string): T {
+  try {
+    const raw = localStorage.getItem(key) || (legacyKey ? localStorage.getItem(legacyKey) : null);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export default function App() {
+  const [filter, setFilter] = useState<FlussoSection>('inbox');
+  const [inboxUnreadOnly, setInboxUnreadOnly] = useState(true);
+  const [redditSort, setRedditSort] = useState<RedditSort>('hot');
+
+  const [feeds, setFeeds] = useState<Feed[]>(() =>
+    loadStored<Feed[]>(STORAGE_FEEDS_KEY, [], 'flusso_native_preview_feeds_v1')
+  );
+  const [articles, setArticles] = useState<Article[]>(() =>
+    loadStored<Article[]>(STORAGE_ARTICLES_KEY, [], 'flusso_native_preview_articles_v1')
+  );
+  const [subreddits, setSubreddits] = useState<Subreddit[]>(() =>
+    loadStored<Subreddit[]>(STORAGE_SUBREDDITS_KEY, [])
+  );
+  const [redditPosts, setRedditPosts] = useState<RedditPost[]>(() =>
+    loadStored<RedditPost[]>(STORAGE_REDDIT_POSTS_KEY, [])
+  );
+  const [settings, setSettings] = useState<AppSettings>(() =>
+    loadStored<AppSettings>(STORAGE_SETTINGS_KEY, defaultSettings)
+  );
+  const [errorLogs, setErrorLogs] = useState<string[]>([]);
+
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sourceFilter, setSourceFilter] = useState<string>('all');
+  const [subredditFilter, setSubredditFilter] = useState<string>('all');
+  const [evidenzaFilter, setEvidenzaFilter] = useState<'all' | EvidenzaLevel>('all');
+
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isRedditRefreshing, setIsRedditRefreshing] = useState(false);
+  const [isLoadingMoreReddit, setIsLoadingMoreReddit] = useState(false);
+  const [redditError, setRedditError] = useState<string | null>(null);
+  const [progress, setProgress] = useState<RefreshProgress | null>(null);
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const redditCursorsRef = useRef<Record<string, string | undefined>>({});
+
+  const [isMarkAllReadOpen, setIsMarkAllReadOpen] = useState(false);
+  const [isAddFeedOpen, setIsAddFeedOpen] = useState(false);
+  const [isAddingFeed, setIsAddingFeed] = useState(false);
+  const [addFeedError, setAddFeedError] = useState<string | null>(null);
+  const [isAddSubredditOpen, setIsAddSubredditOpen] = useState(false);
+  const [isAddingSubreddit, setIsAddingSubreddit] = useState(false);
+  const [addSubredditError, setAddSubredditError] = useState<string | null>(null);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [headerScrolled, setHeaderScrolled] = useState(false);
+  const [selectedArticleId, setSelectedArticleId] = useState<string | null>(null);
+  const [selectedRedditPostId, setSelectedRedditPostId] = useState<string | null>(null);
+  const [selectedImageUrl, setSelectedImageUrl] = useState<string | null>(null);
+  const [webViewUrl, setWebViewUrl] = useState<string | null>(null);
+
+  const carouselRef = useRef<HTMLDivElement>(null);
+  const touchStartX = useRef(0);
+  const touchStartY = useRef(0);
+  const touchStartTime = useRef(0);
+  const swipePhase = useRef<'none' | 'undecided' | 'horizontal' | 'vertical'>('none');
+  const [isDragging, setIsDragging] = useState(false);
+  const dragOffsetRef = useRef(0);
+
+  const savedScrollRef = useRef<HTMLDivElement>(null);
+  const inboxScrollRef = useRef<HTMLDivElement>(null);
+  const redditScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_FEEDS_KEY, JSON.stringify(feeds));
+    } catch {
+      // ignore quota
+    }
+  }, [feeds]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_ARTICLES_KEY, JSON.stringify(articles));
+    } catch {
+      // ignore quota
+    }
+  }, [articles]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_SUBREDDITS_KEY, JSON.stringify(subreddits));
+    } catch {
+      // ignore quota
+    }
+  }, [subreddits]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_REDDIT_POSTS_KEY, JSON.stringify(redditPosts));
+    } catch {
+      // ignore quota
+    }
+  }, [redditPosts]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      // ignore quota
+    }
+  }, [settings]);
+
+  const scrollToTop = useCallback(() => {
+    const activeRef =
+      filter === 'saved'
+        ? savedScrollRef.current
+        : filter === 'reddit'
+          ? redditScrollRef.current
+          : inboxScrollRef.current;
+    activeRef?.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [filter]);
+
+  const handleRefreshReddit = useCallback(
+    async (sortOverride?: RedditSort) => {
+      if (isRedditRefreshing || subreddits.length === 0) return;
+      const sort = sortOverride || redditSort;
+      setIsRedditRefreshing(true);
+      setRedditError(null);
+      redditCursorsRef.current = {};
+
+      try {
+        const fetchedAll: RedditPost[] = [];
+        let lastErr: string | null = null;
+        for (const sub of subreddits) {
+          try {
+            const res = await fetchSubredditPosts(sub, sort);
+            if (res.after) redditCursorsRef.current[sub.name.toLowerCase()] = res.after;
+            fetchedAll.push(...res.posts);
+          } catch (err: any) {
+            lastErr = err?.message || `Errore su r/${sub.name}`;
+          }
+        }
+
+        if (fetchedAll.length > 0) {
+          setRedditPosts((prev) => {
+            const prevMap = new Map(prev.map((p) => [p.id, p]));
+            for (const p of fetchedAll) {
+              const old = prevMap.get(p.id);
+              if (old) {
+                prevMap.set(p.id, {
+                  ...p,
+                  score: Math.max(p.score, old.score),
+                  numComments: Math.max(p.numComments, old.numComments),
+                  isRead: old.isRead,
+                  readAt: old.readAt,
+                  isFavorite: old.isFavorite,
+                });
+              } else {
+                prevMap.set(p.id, p);
+              }
+            }
+            const retentionDays = Math.max(3, settings.redditRetentionDays || 3);
+            const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+            return Array.from(prevMap.values()).filter(
+              (p) => Boolean(p.isFavorite) || p.createdUtc >= cutoff
+            );
+          });
+        } else if (lastErr) {
+          setRedditError(lastErr);
+        }
+      } finally {
+        setIsRedditRefreshing(false);
+      }
+    },
+    [isRedditRefreshing, subreddits, redditSort, settings.redditRetentionDays]
+  );
+
+  const handleLoadMoreReddit = useCallback(async () => {
+    if (isLoadingMoreReddit || isRedditRefreshing || subreddits.length === 0) return;
+    setIsLoadingMoreReddit(true);
+    try {
+      const more: RedditPost[] = [];
+      for (const sub of subreddits) {
+        const cursor = redditCursorsRef.current[sub.name.toLowerCase()];
+        if (!cursor) continue;
+        const res = await fetchSubredditPosts(sub, redditSort, cursor);
+        redditCursorsRef.current[sub.name.toLowerCase()] = res.after;
+        more.push(...res.posts);
+      }
+      if (more.length > 0) {
+        setRedditPosts((prev) => {
+          const prevMap = new Map(prev.map((p) => [p.id, p]));
+          for (const p of more) {
+            const old = prevMap.get(p.id);
+            prevMap.set(p.id, old ? { ...p, isRead: old.isRead, isFavorite: old.isFavorite } : p);
+          }
+          return Array.from(prevMap.values());
+        });
+      }
+    } finally {
+      setIsLoadingMoreReddit(false);
+    }
+  }, [isLoadingMoreReddit, isRedditRefreshing, subreddits, redditSort]);
+
+  // Bottom bar tap logic matching flusso2:
+  // tapping active Inbox toggles Unread <-> All; tapping active Reddit toggles Trending <-> New
+  const handleBottomBarTap = (target: FlussoSection) => {
+    if (isSettingsOpen) {
+      setIsSettingsOpen(false);
+      setFilter(target);
+      setHeaderScrolled(false);
+      return;
+    }
+
+    if (target === filter) {
+      if (filter === 'inbox') {
+        setInboxUnreadOnly((prev) => !prev);
+        inboxScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (filter === 'saved') {
+        savedScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (filter === 'reddit') {
+        const nextSort: RedditSort = redditSort === 'new' ? 'hot' : 'new';
+        setRedditSort(nextSort);
+        redditScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        handleRefreshReddit(nextSort);
+      }
+      return;
+    }
+
+    setFilter(target);
+    setSourceFilter('all');
+    setSubredditFilter('all');
+    setSearchQuery('');
+    setIsSearchOpen(false);
+    setHeaderScrolled(false);
+    if (target === 'inbox') {
+      setInboxUnreadOnly(false);
+    } else if (target === 'reddit') {
+      setRedditSort('new');
+      if (redditPosts.length === 0 && subreddits.length > 0) {
+        handleRefreshReddit('new');
+      }
+    }
+  };
+
+  const handleSwipeSectionChange = (target: FlussoSection) => {
+    setFilter(target);
+    setSourceFilter('all');
+    setSubredditFilter('all');
+    setSearchQuery('');
+    setIsSearchOpen(false);
+    setHeaderScrolled(false);
+    if (target === 'reddit' && redditPosts.length === 0 && subreddits.length > 0) {
+      handleRefreshReddit(redditSort);
+    }
+  };
+
+  const handleRefreshFeeds = useCallback(async () => {
+    if (isRefreshing) {
+      refreshAbortRef.current?.abort();
+      refreshAbortRef.current = null;
+      setIsRefreshing(false);
+      setProgress(null);
+      return;
+    }
+    if (feeds.length === 0) return;
+
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
+    setIsRefreshing(true);
+
+    try {
+      const { updatedFeeds, mergedArticles } = await refreshAllFeedsClient(
+        feeds,
+        articles,
+        (p) => setProgress(p),
+        controller.signal
+      );
+      setFeeds(updatedFeeds);
+      const retentionDays = Math.max(3, settings.articleRetentionDays || 3);
+      const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+      const pruned = mergedArticles.filter((a) => Boolean(a.isFavorite) || a.pubDate >= cutoff);
+      setArticles(pruned);
+
+      const errs = updatedFeeds
+        .filter((f) => f.lastRefreshStatus === 'error' && f.error)
+        .map((f) => `[${f.title}] ${f.error}`);
+      if (errs.length > 0) {
+        setErrorLogs((prev) => [...errs, ...prev].slice(0, 50));
+      }
+    } finally {
+      setIsRefreshing(false);
+      setProgress(null);
+      refreshAbortRef.current = null;
+    }
+  }, [isRefreshing, feeds, articles, settings.articleRetentionDays]);
+
+  const handleAddFeed = async (rawUrl: string) => {
+    setIsAddingFeed(true);
+    setAddFeedError(null);
+    try {
+      const feedUrl = await discoverFeedUrl(rawUrl);
+      if (feeds.some((f) => f.feedUrl === feedUrl)) {
+        setAddFeedError('Feed già presente.');
+        setIsAddingFeed(false);
+        return;
+      }
+      const res = await proxyFetch(feedUrl);
+      const parsed = parseRssOrAtom(res.body, feedUrl);
+      const newFeed: Feed = {
+        ...parsed.feed,
+        etag: res.etag,
+        lastModified: res.lastModified,
+      };
+      setFeeds((prev) => [...prev, newFeed]);
+      setArticles((prev) => {
+        const byLink = new Map(prev.map((a) => [a.link, a]));
+        for (const art of parsed.articles) {
+          if (!byLink.has(art.link)) byLink.set(art.link, art);
+        }
+        return Array.from(byLink.values()).sort((a, b) => b.pubDate - a.pubDate);
+      });
+      setIsAddFeedOpen(false);
+    } catch (err: any) {
+      setAddFeedError(err?.message || 'Impossibile leggere il feed RSS/Atom');
+    } finally {
+      setIsAddingFeed(false);
+    }
+  };
+
+  const handleAddSubreddit = async (rawName: string) => {
+    setIsAddingSubreddit(true);
+    setAddSubredditError(null);
+    setRedditError(null);
+    try {
+      const resolved = await resolveSubreddit(rawName);
+      if (subreddits.some((s) => s.name.toLowerCase() === resolved.name.toLowerCase())) {
+        setAddSubredditError(`Subreddit r/${resolved.name} già presente.`);
+        setIsAddingSubreddit(false);
+        return;
+      }
+      const fetched = await fetchSubredditPosts(resolved, redditSort);
+      setSubreddits((prev) => [...prev, resolved]);
+      if (fetched.after) redditCursorsRef.current[resolved.name.toLowerCase()] = fetched.after;
+      if (fetched.posts.length > 0) {
+        setRedditPosts((prev) => {
+          const map = new Map(prev.map((p) => [p.id, p]));
+          for (const p of fetched.posts) {
+            if (!map.has(p.id)) map.set(p.id, p);
+          }
+          return Array.from(map.values());
+        });
+      }
+      setIsAddSubredditOpen(false);
+    } catch (err: any) {
+      setAddSubredditError(err?.message || 'Impossibile aggiungere il subreddit');
+    } finally {
+      setIsAddingSubreddit(false);
+    }
+  };
+
+  const handleRemoveFeed = (feedId: string) => {
+    setFeeds((prev) => prev.filter((f) => f.id !== feedId));
+    setArticles((prev) => prev.filter((a) => a.feedId !== feedId));
+  };
+
+  const handleRemoveSubreddit = (subId: string) => {
+    setSubreddits((prev) => prev.filter((s) => s.id !== subId));
+    setRedditPosts((prev) => prev.filter((p) => p.subredditId !== subId));
+  };
+
+  const handleUpdateFeed = (feedId: string, title: string, feedUrl: string) => {
+    setFeeds((prev) =>
+      prev.map((f) =>
+        f.id === feedId ? { ...f, title: title.trim() || f.title, feedUrl: feedUrl.trim() || f.feedUrl } : f
+      )
+    );
+  };
+
+  const handleImportOpmlFeeds = (
+    imported: { title: string; feedUrl: string; link: string }[],
+    replace: boolean
+  ) => {
+    const existingUrls = new Set(replace ? [] : feeds.map((f) => f.feedUrl.toLowerCase()));
+    const newFeeds: Feed[] = [];
+    for (const item of imported) {
+      if (existingUrls.has(item.feedUrl.toLowerCase())) continue;
+      existingUrls.add(item.feedUrl.toLowerCase());
+      newFeeds.push({
+        id: crypto.randomUUID(),
+        title: item.title,
+        link: item.link,
+        feedUrl: item.feedUrl,
+      });
+    }
+    setFeeds((prev) => [...(replace ? [] : prev), ...newFeeds]);
+    if (replace) {
+      setArticles([]);
+    }
+  };
+
+  const handleImportJsonBackup = (data: any, replace: boolean) => {
+    if (!data || typeof data !== 'object') return;
+    if (replace) {
+      if (Array.isArray(data.feeds)) setFeeds(data.feeds);
+      if (Array.isArray(data.articles)) setArticles(data.articles);
+      if (Array.isArray(data.subreddits)) setSubreddits(data.subreddits);
+      if (Array.isArray(data.redditPosts)) setRedditPosts(data.redditPosts);
+    } else {
+      if (Array.isArray(data.feeds)) {
+        setFeeds((prev) => {
+          const map = new Map(prev.map((f) => [f.feedUrl.toLowerCase(), f]));
+          for (const f of data.feeds) {
+            if (!map.has(f.feedUrl.toLowerCase())) map.set(f.feedUrl.toLowerCase(), f);
+          }
+          return Array.from(map.values());
+        });
+      }
+      if (Array.isArray(data.articles)) {
+        setArticles((prev) => {
+          const map = new Map(prev.map((a) => [a.link, a]));
+          for (const a of data.articles) {
+            if (!map.has(a.link)) map.set(a.link, a);
+          }
+          return Array.from(map.values());
+        });
+      }
+      if (Array.isArray(data.subreddits)) {
+        setSubreddits((prev) => {
+          const map = new Map(prev.map((s) => [s.name.toLowerCase(), s]));
+          for (const s of data.subreddits) {
+            if (!map.has(s.name.toLowerCase())) map.set(s.name.toLowerCase(), s);
+          }
+          return Array.from(map.values());
+        });
+      }
+      if (Array.isArray(data.redditPosts)) {
+        setRedditPosts((prev) => {
+          const map = new Map(prev.map((p) => [p.id, p]));
+          for (const p of data.redditPosts) {
+            if (!map.has(p.id)) map.set(p.id, p);
+          }
+          return Array.from(map.values());
+        });
+      }
+    }
+    if (data.settings && typeof data.settings === 'object') {
+      setSettings((prev) => ({ ...prev, ...data.settings }));
+    }
+  };
+
+  const handleArticleClick = useCallback((article: Article) => {
+    if (!article.isRead) {
+      setArticles((prev) =>
+        prev.map((a) => (a.id === article.id ? { ...a, isRead: 1, readAt: Date.now() } : a))
+      );
+    }
+    setSelectedArticleId(article.id);
+  }, []);
+
+  const handleRedditPostClick = useCallback((post: RedditPost) => {
+    if (!post.isRead) {
+      setRedditPosts((prev) =>
+        prev.map((p) => (p.id === post.id ? { ...p, isRead: 1, readAt: Date.now() } : p))
+      );
+    }
+    setSelectedRedditPostId(post.id);
+  }, []);
+
+  const handleUpdateRedditStats = useCallback((postId: string, score: number, numComments: number) => {
+    setRedditPosts((prev) =>
+      prev.map((p) => (p.id === postId ? { ...p, score, numComments } : p))
+    );
+  }, []);
+
+  const handleToggleFavorite = useCallback((id: string) => {
+    setArticles((prev) =>
+      prev.map((a) => (a.id === id ? { ...a, isFavorite: a.isFavorite ? 0 : 1 } : a))
+    );
+  }, []);
+
+  const handleRemoveFromSaved = useCallback((id: string) => {
+    setArticles((prev) => prev.map((a) => (a.id === id ? { ...a, isFavorite: 0 } : a)));
+  }, []);
+
+  const handleMarkAllRead = () => {
+    const now = Date.now();
+    if (filter === 'inbox') {
+      const visibleIds = new Set(inboxArticles.map((a) => a.id));
+      setArticles((prev) =>
+        prev.map((a) => (visibleIds.has(a.id) && !a.isRead ? { ...a, isRead: 1, readAt: now } : a))
+      );
+    } else if (filter === 'reddit') {
+      const visibleIds = new Set(visibleRedditPosts.map((p) => p.id));
+      setRedditPosts((prev) =>
+        prev.map((p) => (visibleIds.has(p.id) && !p.isRead ? { ...p, isRead: 1, readAt: now } : p))
+      );
+    }
+    setIsMarkAllReadOpen(false);
+  };
+
+  const feedsMap = useMemo(() => new Map(feeds.map((f) => [f.id, f])), [feeds]);
+
+  const inboxArticles = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return articles.filter((a) => {
+      if (inboxUnreadOnly && a.isRead) return false;
+      if (sourceFilter !== 'all' && a.feedId !== sourceFilter) return false;
+      if (evidenzaFilter !== 'all' && a.evidenza !== evidenzaFilter) return false;
+      if (q) {
+        const hitTitle = a.title.toLowerCase().includes(q);
+        const hitSnippet = (a.contentSnippet || '').toLowerCase().includes(q);
+        if (!hitTitle && !hitSnippet) return false;
+      }
+      return true;
+    });
+  }, [articles, inboxUnreadOnly, sourceFilter, evidenzaFilter, searchQuery]);
+
+  const savedArticles = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return articles.filter((a) => {
+      if (!a.isFavorite) return false;
+      if (q) {
+        const hitTitle = a.title.toLowerCase().includes(q);
+        const hitSnippet = (a.contentSnippet || '').toLowerCase().includes(q);
+        if (!hitTitle && !hitSnippet) return false;
+      }
+      return true;
+    });
+  }, [articles, searchQuery]);
+
+  const visibleRedditPosts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = redditPosts.filter((p) => {
+      if (subredditFilter !== 'all' && p.subredditName.toLowerCase() !== subredditFilter.toLowerCase()) {
+        return false;
+      }
+      if (q) {
+        const hitTitle = p.title.toLowerCase().includes(q);
+        const hitSub = p.subredditName.toLowerCase().includes(q);
+        const hitAuthor = p.author.toLowerCase().includes(q);
+        if (!hitTitle && !hitSub && !hitAuthor) return false;
+      }
+      return true;
+    });
+    if (redditSort === 'hot') {
+      return [...list].sort((a, b) => b.score + b.numComments * 2 - (a.score + a.numComments * 2));
+    }
+    return [...list].sort((a, b) => b.createdUtc - a.createdUtc);
+  }, [redditPosts, subredditFilter, searchQuery, redditSort]);
+
+  const unreadCount = useMemo(() => articles.filter((a) => !a.isRead).length, [articles]);
+  const savedCount = useMemo(() => articles.filter((a) => Boolean(a.isFavorite)).length, [articles]);
+  const redditUnreadCount = useMemo(() => redditPosts.filter((p) => !p.isRead).length, [redditPosts]);
+
+  const selectedArticle = useMemo(
+    () => (selectedArticleId ? articles.find((a) => a.id === selectedArticleId) || null : null),
+    [articles, selectedArticleId]
+  );
+
+  const selectedRedditPost = useMemo(
+    () => (selectedRedditPostId ? redditPosts.find((p) => p.id === selectedRedditPostId) || null : null),
+    [redditPosts, selectedRedditPostId]
+  );
+
+  const activeReaderList = filter === 'saved' ? savedArticles : inboxArticles;
+  const selectedReaderIndex = selectedArticle
+    ? activeReaderList.findIndex((a) => a.id === selectedArticle.id)
+    : -1;
+  const hasPrevArticle = selectedReaderIndex > 0;
+  const hasNextArticle =
+    selectedReaderIndex >= 0 && selectedReaderIndex < activeReaderList.length - 1;
+
+  const handlePrevArticle = () => {
+    if (hasPrevArticle) {
+      handleArticleClick(activeReaderList[selectedReaderIndex - 1]);
+    }
+  };
+
+  const handleNextArticle = () => {
+    if (hasNextArticle) {
+      handleArticleClick(activeReaderList[selectedReaderIndex + 1]);
+    }
+  };
+
+  const selectedRedditIndex = selectedRedditPost
+    ? visibleRedditPosts.findIndex((p) => p.id === selectedRedditPost.id)
+    : -1;
+  const hasPrevRedditPost = selectedRedditIndex > 0;
+  const hasNextRedditPost =
+    selectedRedditIndex >= 0 && selectedRedditIndex < visibleRedditPosts.length - 1;
+
+  const handlePrevRedditPost = () => {
+    if (hasPrevRedditPost) handleRedditPostClick(visibleRedditPosts[selectedRedditIndex - 1]);
+  };
+
+  const handleNextRedditPost = () => {
+    if (hasNextRedditPost) handleRedditPostClick(visibleRedditPosts[selectedRedditIndex + 1]);
+  };
+
+  // Auto-mark visible unread Inbox items as read after 5s when scrolled to bottom
+  const autoMarkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handlePanelScroll = (e: React.UIEvent<HTMLDivElement>, section: FlussoSection) => {
+    const el = e.currentTarget;
+    setHeaderScrolled(el.scrollTop > 16);
+
+    if (section === 'inbox') {
+      const atBottom = el.scrollHeight - el.scrollTop <= el.clientHeight + 40;
+      if (atBottom && inboxArticles.some((a) => !a.isRead)) {
+        if (!autoMarkTimer.current) {
+          autoMarkTimer.current = setTimeout(() => {
+            const unreadIds = new Set(inboxArticles.filter((a) => !a.isRead).map((a) => a.id));
+            if (unreadIds.size > 0) {
+              const now = Date.now();
+              setArticles((prev) =>
+                prev.map((a) => (unreadIds.has(a.id) ? { ...a, isRead: 1, readAt: now } : a))
+              );
+            }
+            autoMarkTimer.current = null;
+          }, 5000);
+        }
+      } else if (autoMarkTimer.current) {
+        clearTimeout(autoMarkTimer.current);
+        autoMarkTimer.current = null;
+      }
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (autoMarkTimer.current) clearTimeout(autoMarkTimer.current);
+    };
+  }, []);
+
+  const blobColors = useMemo(() => {
+    switch (filter) {
+      case 'saved':
+        return ['bg-yellow-500/60', 'bg-amber-500/50', 'bg-yellow-400/50', 'bg-orange-500/40'];
+      case 'reddit':
+        return ['bg-purple-500/60', 'bg-fuchsia-500/50', 'bg-violet-500/50', 'bg-purple-400/40'];
+      case 'inbox':
+      default:
+        return ['bg-blue-500/60', 'bg-indigo-500/50', 'bg-sky-500/50', 'bg-blue-400/40'];
+    }
+  }, [filter]);
+
+  const [blob1, blob2, blob3, blob4] = blobColors;
+
+  const beginSwipe = (clientX: number, clientY: number, target: EventTarget | null) => {
+    if (
+      selectedArticleId ||
+      selectedRedditPostId ||
+      selectedImageUrl ||
+      webViewUrl ||
+      isMarkAllReadOpen ||
+      isSettingsOpen ||
+      isAddFeedOpen ||
+      isAddSubredditOpen
+    )
+      return;
+    const el = target as HTMLElement | null;
+    if (el?.closest('button, input, select, a, [role="button"], article')) return;
+
+    touchStartX.current = clientX;
+    touchStartY.current = clientY;
+    touchStartTime.current = Date.now();
+    swipePhase.current = 'undecided';
+  };
+
+  const moveSwipe = (clientX: number, clientY: number) => {
+    if (swipePhase.current === 'none' || swipePhase.current === 'vertical') return;
+    const dx = clientX - touchStartX.current;
+    const dy = clientY - touchStartY.current;
+
+    if (swipePhase.current === 'undecided') {
+      if (Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx)) {
+        swipePhase.current = 'vertical';
+        return;
+      }
+      if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
+        swipePhase.current = 'horizontal';
+        setIsDragging(true);
+      }
+    }
+
+    if (swipePhase.current === 'horizontal') {
+      const idx = SECTIONS.indexOf(filter);
+      let offset = dx;
+      if ((idx === 0 && dx > 0) || (idx === SECTIONS.length - 1 && dx < 0)) {
+        offset = dx * 0.28;
+      }
+      dragOffsetRef.current = offset;
+      if (carouselRef.current) {
+        carouselRef.current.style.transition = 'none';
+        carouselRef.current.style.transform = `translate3d(calc(${-idx * 100}% + ${offset}px), 0, 0)`;
+      }
+    }
+  };
+
+  const endSwipe = (clientX?: number) => {
+    if (swipePhase.current !== 'horizontal') {
+      swipePhase.current = 'none';
+      if (isDragging) setIsDragging(false);
+      return;
+    }
+
+    const finalDx = clientX !== undefined ? clientX - touchStartX.current : dragOffsetRef.current;
+    const elapsed = Math.max(Date.now() - touchStartTime.current, 1);
+    const velocity = Math.abs(finalDx) / elapsed;
+    const idx = SECTIONS.indexOf(filter);
+    let targetIdx = idx;
+
+    if (Math.abs(finalDx) > 55 || (Math.abs(finalDx) > 35 && velocity > 0.35)) {
+      if (finalDx < 0 && idx < SECTIONS.length - 1) targetIdx = idx + 1;
+      if (finalDx > 0 && idx > 0) targetIdx = idx - 1;
+    }
+
+    dragOffsetRef.current = 0;
+    setIsDragging(false);
+    swipePhase.current = 'none';
+
+    if (carouselRef.current) {
+      carouselRef.current.style.transition = 'transform 0.38s cubic-bezier(0.22, 1, 0.36, 1)';
+      carouselRef.current.style.transform = `translate3d(${-targetIdx * 100}%, 0, 0)`;
+    }
+
+    if (targetIdx !== idx) {
+      handleSwipeSectionChange(SECTIONS[targetIdx]);
+    }
+  };
+
+  const currentIdx = SECTIONS.indexOf(filter);
+
+  return (
+    <div className="min-h-[100dvh] w-full bg-black flex items-center justify-center sm:p-4 font-sans">
+      <div
+        className="w-full sm:max-w-[430px] h-[100dvh] sm:h-[880px] sm:max-h-[94dvh] sm:rounded-[38px] sm:border sm:border-white/10 overflow-hidden flex flex-col relative bg-black shadow-2xl select-none"
+        onTouchStart={(e) => beginSwipe(e.touches[0].clientX, e.touches[0].clientY, e.target)}
+        onTouchMove={(e) => moveSwipe(e.touches[0].clientX, e.touches[0].clientY)}
+        onTouchEnd={(e) => endSwipe(e.changedTouches[0]?.clientX)}
+        onMouseDown={(e) => beginSwipe(e.clientX, e.clientY, e.target)}
+        onMouseMove={(e) => moveSwipe(e.clientX, e.clientY)}
+        onMouseUp={(e) => endSwipe(e.clientX)}
+        onMouseLeave={() => endSwipe()}
+      >
+        {/* Background Ambient Blobs */}
+        <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden">
+          <div
+            className={`absolute -top-[10%] -left-[10%] w-[70%] h-[55%] rounded-full blur-[80px] opacity-40 transition-colors duration-700 ${blob1}`}
+          />
+          <div
+            className={`absolute top-[20%] -right-[10%] w-[60%] h-[50%] rounded-full blur-[80px] opacity-35 transition-colors duration-700 ${blob2}`}
+          />
+          <div
+            className={`absolute -bottom-[10%] left-[10%] w-[60%] h-[50%] rounded-full blur-[80px] opacity-30 transition-colors duration-700 ${blob3}`}
+          />
+          <div
+            className={`absolute bottom-[10%] right-[20%] w-[70%] h-[50%] rounded-full blur-[80px] opacity-30 transition-colors duration-700 ${blob4}`}
+          />
+        </div>
+
+        {/* Sticky Frosted Header */}
+        <div
+          className={`relative z-20 transition-all duration-300 py-2 ${
+            headerScrolled
+              ? 'bg-black/20 backdrop-blur-xl border-b border-white/5 shadow-lg'
+              : 'bg-transparent border-b border-transparent'
+          }`}
+        >
+          <header className="px-4 flex items-center justify-between">
+            <motion.button
+              whileTap={{ scale: 0.95 }}
+              onClick={scrollToTop}
+              className="flex items-center gap-3 active:opacity-70 transition-opacity rounded-lg px-1 outline-none cursor-pointer"
+              aria-label="Scroll to top"
+            >
+              <div
+                className="w-10 h-10 rounded-full flex items-center justify-center transition-colors"
+                style={{
+                  backgroundColor:
+                    filter === 'reddit'
+                      ? 'rgba(147, 51, 234, 0.12)'
+                      : filter === 'saved'
+                        ? 'rgba(234, 179, 8, 0.12)'
+                        : 'rgba(37, 99, 235, 0.12)',
+                }}
+              >
+                <Rss
+                  className={`w-6 h-6 transition-colors ${
+                    filter === 'reddit'
+                      ? 'text-purple-400'
+                      : filter === 'saved'
+                        ? 'text-yellow-400'
+                        : 'text-blue-400'
+                  }`}
+                />
+              </div>
+              <h1 className="text-xl font-bold text-white tracking-tight">flusso2</h1>
+            </motion.button>
+
+            {/* Top-right status pill: tap scrolls to top; filter switching happens in Bottom Bar */}
+            <div className="flex items-center gap-2">
+              <AnimatePresence mode="wait">
+                {filter === 'inbox' && (
+                  <motion.button
+                    key="inbox-pill"
+                    type="button"
+                    whileTap={{ scale: 0.95 }}
+                    onClick={scrollToTop}
+                    initial={{ opacity: 0, scale: 0.9, y: -2 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.9, y: 2 }}
+                    transition={{ duration: 0.15 }}
+                    title="Torna all'inizio"
+                    className="text-[10px] font-bold uppercase tracking-widest text-blue-400 bg-blue-500/10 px-2.5 py-1 rounded-full border border-blue-500/25 flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />
+                    {inboxUnreadOnly ? 'Unread' : 'All'}
+                  </motion.button>
+                )}
+
+                {filter === 'saved' && (
+                  <motion.button
+                    key="saved-pill"
+                    type="button"
+                    whileTap={{ scale: 0.95 }}
+                    onClick={scrollToTop}
+                    initial={{ opacity: 0, scale: 0.9, y: -2 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.9, y: 2 }}
+                    transition={{ duration: 0.15 }}
+                    title="Torna all'inizio"
+                    className="text-[10px] font-bold uppercase tracking-widest text-yellow-400 bg-yellow-500/10 px-2.5 py-1 rounded-full border border-yellow-500/25 flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-yellow-500" />
+                    Saved
+                  </motion.button>
+                )}
+
+                {filter === 'reddit' && (
+                  <motion.button
+                    key="reddit-pill"
+                    type="button"
+                    whileTap={{ scale: 0.95 }}
+                    onClick={scrollToTop}
+                    initial={{ opacity: 0, scale: 0.9, y: -2 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.9, y: 2 }}
+                    transition={{ duration: 0.15 }}
+                    title="Torna all'inizio"
+                    className="text-[10px] font-bold uppercase tracking-widest text-purple-400 bg-purple-500/10 px-2.5 py-1 rounded-full border border-purple-500/25 flex items-center gap-1 shadow-sm cursor-pointer"
+                  >
+                    {redditSort === 'hot' ? (
+                      <>
+                        <Flame className="w-3 h-3 text-purple-400 animate-pulse" />
+                        Trending
+                      </>
+                    ) : (
+                      <>
+                        <span className="w-1.5 h-1.5 rounded-full bg-purple-500" />
+                        New
+                      </>
+                    )}
+                  </motion.button>
+                )}
+              </AnimatePresence>
+            </div>
+          </header>
+
+          {/* Expandable Search & Filter Drawer */}
+          <AnimatePresence>
+            {isSearchOpen && (
+              <motion.div
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: 'auto', opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                className="overflow-hidden border-t border-white/5 bg-black/30 backdrop-blur-xl mt-2"
+              >
+                <div className="px-4 py-3 flex flex-col gap-3">
+                  <div className="flex items-center gap-2">
+                    <Search className="w-5 h-5 text-gray-400" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={filter === 'reddit' ? 'Search Reddit posts...' : 'Search articles...'}
+                      className="flex-1 bg-transparent text-white placeholder:text-gray-500 focus:outline-none text-sm"
+                      autoFocus
+                    />
+                    {searchQuery && (
+                      <button
+                        onClick={() => setSearchQuery('')}
+                        className="text-gray-400 hover:text-white cursor-pointer"
+                        aria-label="Clear search"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 overflow-x-auto pb-0.5 scrollbar-hide">
+                    {filter !== 'reddit' ? (
+                      <>
+                        <div className="relative">
+                          <select
+                            value={sourceFilter}
+                            onChange={(e) => setSourceFilter(e.target.value)}
+                            className="appearance-none text-xs bg-white/10 text-gray-300 rounded-full pl-3 pr-8 py-1.5 outline-none"
+                          >
+                            <option value="all">All Sources</option>
+                            {feeds.map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.title}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none" />
+                        </div>
+                        <div className="relative">
+                          <select
+                            value={evidenzaFilter}
+                            onChange={(e) => setEvidenzaFilter(e.target.value as any)}
+                            className="appearance-none text-xs bg-white/10 text-gray-300 rounded-full pl-3 pr-8 py-1.5 outline-none"
+                          >
+                            <option value="all">Tutte le evidenze</option>
+                            <option value="alta">⚡ Evidenza Alta</option>
+                            <option value="media">✦ Evidenza Media</option>
+                            <option value="bassa">• Evidenza Bassa</option>
+                          </select>
+                          <ChevronDown className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none" />
+                        </div>
+                      </>
+                    ) : (
+                      <div className="relative">
+                        <select
+                          value={subredditFilter}
+                          onChange={(e) => setSubredditFilter(e.target.value)}
+                          className="appearance-none text-xs bg-white/10 text-gray-300 rounded-full pl-3 pr-8 py-1.5 outline-none"
+                        >
+                          <option value="all">All Subreddits</option>
+                          {subreddits.map((s) => (
+                            <option key={s.id} value={s.name}>
+                              r/{s.name}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none" />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* Refresh Progress Banner */}
+          <AnimatePresence>
+            {progress && (
+              <motion.div
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: 'auto', opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                className="overflow-hidden mt-2 bg-black/25 backdrop-blur-xl px-4 py-2 text-xs text-gray-300 flex items-center justify-between border-t border-white/5"
+              >
+                <span className="font-medium tracking-wide">{progress.status}</span>
+                <div className="flex items-center gap-3">
+                  <span className="opacity-70">
+                    {(progress.bytesDownloaded / (1024 * 1024)).toFixed(2)} MB
+                  </span>
+                  <span className="font-semibold text-blue-400">
+                    {progress.current} / {progress.total}
+                  </span>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
+        {/* Horizontal 3-Panel Pager (Saved | Inbox | Reddit) */}
+        <div className="flex-1 relative overflow-hidden w-full">
+          <div
+            ref={carouselRef}
+            className="w-full h-full flex flex-row flex-nowrap transform-gpu will-change-transform"
+            style={{
+              transform: `translate3d(${-currentIdx * 100}%, 0, 0)`,
+              transition: isDragging ? 'none' : 'transform 0.38s cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+          >
+            {/* Panel 0: Saved */}
+            <div
+              className="w-full h-full flex-shrink-0 relative overflow-hidden"
+              style={{
+                opacity: filter === 'saved' ? 1 : isDragging ? 0.7 : 0.35,
+                transform: filter === 'saved' ? 'scale(1)' : 'scale(0.985)',
+                transition: isDragging
+                  ? 'none'
+                  : 'opacity 0.38s cubic-bezier(0.22, 1, 0.36, 1), transform 0.38s cubic-bezier(0.22, 1, 0.36, 1)',
+              }}
+            >
+              <SectionGlow variant="saved" />
+              <div
+                ref={savedScrollRef}
+                onScroll={(e) => handlePanelScroll(e, 'saved')}
+                className="w-full h-full overflow-y-auto pb-28 pt-2 px-2 relative z-10"
+              >
+                {savedArticles.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center px-6 text-center">
+                    <Star className="w-16 h-16 mb-4 text-yellow-500/45 drop-shadow-[0_0_20px_rgba(234,179,8,0.2)]" />
+                    <p className="text-lg font-medium text-white mb-1.5">No favorites yet</p>
+                    <p className="text-sm text-gray-500 leading-relaxed">
+                      Tieni premuto per 1 secondo su un articolo per salvarlo nei preferiti.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {savedArticles.map((art) => (
+                      <RssArticleCard
+                        key={`saved-${art.id}`}
+                        article={art}
+                        feedName={feedsMap.get(art.feedId)?.title || 'Feed'}
+                        isSavedSection={true}
+                        onClick={handleArticleClick}
+                        onToggleFavorite={handleToggleFavorite}
+                        onRemoveFromSaved={handleRemoveFromSaved}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Panel 1: Inbox */}
+            <div
+              className="w-full h-full flex-shrink-0 relative overflow-hidden"
+              style={{
+                opacity: filter === 'inbox' ? 1 : isDragging ? 0.7 : 0.35,
+                transform: filter === 'inbox' ? 'scale(1)' : 'scale(0.985)',
+                transition: isDragging
+                  ? 'none'
+                  : 'opacity 0.38s cubic-bezier(0.22, 1, 0.36, 1), transform 0.38s cubic-bezier(0.22, 1, 0.36, 1)',
+              }}
+            >
+              <SectionGlow variant="inbox" />
+              <div
+                ref={inboxScrollRef}
+                onScroll={(e) => handlePanelScroll(e, 'inbox')}
+                className="w-full h-full overflow-y-auto pb-28 pt-2 px-2 relative z-10"
+              >
+                {inboxArticles.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center px-6 text-center">
+                    <Inbox className="w-16 h-16 mb-4 text-blue-500/45 drop-shadow-[0_0_20px_rgba(59,130,246,0.2)]" />
+                    <p className="text-lg font-medium text-white mb-1.5">
+                      {feeds.length === 0 ? 'Nessun feed RSS' : 'Tutto letto'}
+                    </p>
+                    <p className="text-sm text-gray-500 leading-relaxed mb-5">
+                      {feeds.length === 0
+                        ? 'Aggiungi un feed RSS o Atom per testare lo Step 2 dal vivo.'
+                        : 'Tocca Inbox nella barra in basso per passare tra Unread e All.'}
+                    </p>
+                    {feeds.length === 0 && (
+                      <button
+                        onClick={() => setIsAddFeedOpen(true)}
+                        className="px-5 py-2.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold flex items-center gap-2 shadow-lg shadow-blue-500/20 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        Aggiungi feed RSS
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {inboxArticles.map((art) => (
+                      <RssArticleCard
+                        key={art.id}
+                        article={art}
+                        feedName={feedsMap.get(art.feedId)?.title || 'Feed'}
+                        isSavedSection={false}
+                        onClick={handleArticleClick}
+                        onToggleFavorite={handleToggleFavorite}
+                        onRemoveFromSaved={handleRemoveFromSaved}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Panel 2: Reddit */}
+            <div
+              className="w-full h-full flex-shrink-0 relative overflow-hidden"
+              style={{
+                opacity: filter === 'reddit' ? 1 : isDragging ? 0.7 : 0.35,
+                transform: filter === 'reddit' ? 'scale(1)' : 'scale(0.985)',
+                transition: isDragging
+                  ? 'none'
+                  : 'opacity 0.38s cubic-bezier(0.22, 1, 0.36, 1), transform 0.38s cubic-bezier(0.22, 1, 0.36, 1)',
+              }}
+            >
+              <SectionGlow variant="reddit" />
+              <div
+                ref={redditScrollRef}
+                onScroll={(e) => handlePanelScroll(e, 'reddit')}
+                className="w-full h-full overflow-y-auto pb-28 pt-2 px-1 relative z-10"
+              >
+                {visibleRedditPosts.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center px-6 text-center">
+                    <MessageSquare className="w-16 h-16 mb-4 text-purple-500/45 drop-shadow-[0_0_20px_rgba(168,85,247,0.2)]" />
+                    <p className="text-lg font-medium text-white mb-1.5">
+                      {subreddits.length === 0
+                        ? 'Nessun subreddit'
+                        : isRedditRefreshing
+                          ? 'Caricamento post...'
+                          : `Reddit (${redditSort === 'hot' ? 'Trending' : 'New'})`}
+                    </p>
+                    <p className="text-sm text-gray-500 leading-relaxed mb-5">
+                      {subreddits.length === 0
+                        ? 'Aggiungi un subreddit (es. italy, technology, androiddev) per leggere post e commenti annidati.'
+                        : redditError
+                          ? redditError
+                          : 'Tocca Reddit in basso per cambiare tra New e Trending o premi Aggiorna.'}
+                    </p>
+                    {subreddits.length === 0 ? (
+                      <button
+                        onClick={() => setIsAddSubredditOpen(true)}
+                        className="px-5 py-2.5 rounded-full bg-purple-600 hover:bg-purple-700 text-white text-sm font-semibold flex items-center gap-2 shadow-lg shadow-purple-500/20 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        Aggiungi subreddit
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => handleRefreshReddit(redditSort)}
+                        disabled={isRedditRefreshing}
+                        className="px-5 py-2.5 rounded-full bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white text-sm font-semibold flex items-center gap-2 shadow-lg shadow-purple-500/20 cursor-pointer"
+                      >
+                        <RefreshCw className={`w-4 h-4 ${isRedditRefreshing ? 'animate-spin' : ''}`} />
+                        {isRedditRefreshing ? 'Caricamento...' : 'Carica post'}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {visibleRedditPosts.map((post) => (
+                      <RedditPostCard
+                        key={post.id}
+                        post={post}
+                        onClick={handleRedditPostClick}
+                        onImageClick={(url) => setSelectedImageUrl(url)}
+                      />
+                    ))}
+
+                    <div className="py-8 flex justify-center">
+                      <button
+                        type="button"
+                        disabled={isLoadingMoreReddit}
+                        onClick={handleLoadMoreReddit}
+                        className="flex items-center gap-2 text-purple-400 bg-purple-500/10 hover:bg-purple-500/20 px-4 py-2 rounded-full border border-purple-500/25 shadow-[0_0_15px_rgba(168,85,247,0.15)] text-xs font-semibold uppercase tracking-wider cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isLoadingMoreReddit ? 'animate-spin' : ''}`} />
+                        {isLoadingMoreReddit ? 'Loading More Posts' : 'Carica altri post'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Floating Action Stack */}
+        <div className="absolute right-6 bottom-24 flex flex-col gap-4 z-30 items-center">
+          <motion.button
+            whileTap={{ scale: 0.9 }}
+            onClick={() => setIsSearchOpen((prev) => !prev)}
+            className={`w-10 h-10 rounded-full shadow-lg flex items-center justify-center transition-colors cursor-pointer ${
+              isSearchOpen
+                ? 'bg-indigo-600 text-white'
+                : 'bg-gray-800 text-indigo-400 hover:bg-gray-700'
+            }`}
+            aria-label={isSearchOpen ? 'Close search' : 'Open search'}
+          >
+            <Search className="w-5 h-5" />
+          </motion.button>
+
+          {(filter === 'inbox' || filter === 'reddit') && (
+            <motion.button
+              whileTap={{ scale: 0.9 }}
+              onClick={() => (filter === 'reddit' ? handleRefreshReddit() : handleRefreshFeeds())}
+              className={`w-10 h-10 rounded-full shadow-lg flex items-center justify-center transition-all border cursor-pointer ${
+                (filter === 'reddit' ? isRedditRefreshing : isRefreshing)
+                  ? 'bg-red-950/90 text-red-400 border-red-500/60'
+                  : 'bg-gray-800 text-indigo-400 hover:bg-gray-700 border-transparent'
+              }`}
+              aria-label="Aggiorna"
+            >
+              {(filter === 'reddit' ? isRedditRefreshing : isRefreshing) ? (
+                <div className="relative flex items-center justify-center w-full h-full">
+                  <RefreshCw className="w-5 h-5 animate-spin text-red-400/30 absolute" />
+                  <X className="w-4 h-4 text-red-400 relative z-10" />
+                </div>
+              ) : (
+                <RefreshCw className="w-5 h-5" />
+              )}
+            </motion.button>
+          )}
+
+          {filter !== 'saved' && (
+            <motion.button
+              whileTap={{ scale: 0.9 }}
+              onClick={() => setIsMarkAllReadOpen(true)}
+              className={`w-14 h-14 text-white rounded-full shadow-lg flex items-center justify-center transition-colors cursor-pointer ${
+                filter === 'reddit'
+                  ? 'bg-purple-600 hover:bg-purple-700 shadow-purple-500/20'
+                  : 'bg-blue-600 hover:bg-blue-700 shadow-blue-500/20'
+              }`}
+              aria-label="Mark all as read"
+            >
+              <Check className="w-6 h-6" />
+            </motion.button>
+          )}
+        </div>
+
+        {/* Fixed Bottom Navigation Bar */}
+        <div className="relative z-20 border-t border-white/5 flex justify-around pt-2 pb-3 px-3 bg-black/25 backdrop-blur-xl">
+          <motion.button
+            whileTap={{ scale: 0.9 }}
+            onClick={() => handleBottomBarTap('saved')}
+            className={`relative p-2.5 rounded-full outline-none transition-colors cursor-pointer ${
+              !isSettingsOpen && filter === 'saved'
+                ? 'text-yellow-500'
+                : 'text-gray-500 hover:text-gray-300'
+            }`}
+            aria-label="Saved articles"
+          >
+            {!isSettingsOpen && filter === 'saved' && (
+              <motion.div
+                layoutId="activeNavPill"
+                className="absolute inset-0 rounded-full bg-yellow-500/15 border border-yellow-500/30 shadow-[0_0_12px_rgba(234,179,8,0.25)]"
+                transition={{ type: 'spring', stiffness: 400, damping: 32 }}
+              />
+            )}
+            <Star
+              className={`w-6 h-6 relative z-10 transition-transform ${
+                !isSettingsOpen && filter === 'saved'
+                  ? 'scale-105 drop-shadow-[0_0_8px_rgba(234,179,8,0.5)]'
+                  : ''
+              }`}
+            />
+            {savedCount > 0 && (
+              <span className="absolute -top-1 -right-1 bg-yellow-500 text-black text-[10px] font-bold px-1.5 py-0.5 rounded-full border-2 border-black z-20">
+                {savedCount > 99 ? '99+' : savedCount}
+              </span>
+            )}
+          </motion.button>
+
+          <motion.button
+            whileTap={{ scale: 0.9 }}
+            onClick={() => handleBottomBarTap('inbox')}
+            className={`relative p-2.5 rounded-full outline-none transition-colors cursor-pointer ${
+              !isSettingsOpen && filter === 'inbox'
+                ? 'text-blue-500'
+                : 'text-gray-500 hover:text-gray-300'
+            }`}
+            aria-label="Inbox"
+          >
+            {!isSettingsOpen && filter === 'inbox' && (
+              <motion.div
+                layoutId="activeNavPill"
+                className="absolute inset-0 rounded-full bg-blue-500/15 border border-blue-500/30 shadow-[0_0_12px_rgba(59,130,246,0.25)]"
+                transition={{ type: 'spring', stiffness: 400, damping: 32 }}
+              />
+            )}
+            <Inbox
+              className={`w-6 h-6 relative z-10 transition-transform ${
+                !isSettingsOpen && filter === 'inbox'
+                  ? 'scale-105 drop-shadow-[0_0_8px_rgba(59,130,246,0.5)]'
+                  : ''
+              }`}
+            />
+            {unreadCount > 0 && (
+              <span className="absolute -top-1 -right-1 bg-blue-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full border-2 border-black z-20">
+                {unreadCount > 99 ? '99+' : unreadCount}
+              </span>
+            )}
+          </motion.button>
+
+          <motion.button
+            whileTap={{ scale: 0.9 }}
+            onClick={() => handleBottomBarTap('reddit')}
+            className={`relative p-2.5 rounded-full outline-none transition-colors cursor-pointer ${
+              !isSettingsOpen && filter === 'reddit'
+                ? 'text-purple-500'
+                : 'text-gray-500 hover:text-gray-300'
+            }`}
+            aria-label="Reddit"
+          >
+            {!isSettingsOpen && filter === 'reddit' && (
+              <motion.div
+                layoutId="activeNavPill"
+                className="absolute inset-0 rounded-full bg-purple-500/15 border border-purple-500/30 shadow-[0_0_12px_rgba(168,85,247,0.25)]"
+                transition={{ type: 'spring', stiffness: 400, damping: 32 }}
+              />
+            )}
+            <MessageSquare
+              className={`w-6 h-6 relative z-10 transition-transform ${
+                !isSettingsOpen && filter === 'reddit'
+                  ? 'scale-105 drop-shadow-[0_0_8px_rgba(168,85,247,0.5)]'
+                  : ''
+              }`}
+            />
+            {redditUnreadCount > 0 && (
+              <span className="absolute -top-1 -right-1 bg-purple-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full border-2 border-black z-20">
+                {redditUnreadCount > 99 ? '99+' : redditUnreadCount}
+              </span>
+            )}
+          </motion.button>
+
+          <motion.button
+            whileTap={{ scale: 0.9 }}
+            onClick={() => setIsSettingsOpen((prev) => !prev)}
+            className={`relative p-2.5 rounded-full outline-none transition-colors cursor-pointer ${
+              isSettingsOpen ? 'text-indigo-400' : 'text-gray-500 hover:text-gray-300'
+            }`}
+            aria-label="Settings"
+          >
+            {isSettingsOpen && (
+              <motion.div
+                layoutId="activeNavPill"
+                className="absolute inset-0 rounded-full bg-indigo-500/15 border border-indigo-500/30 shadow-[0_0_12px_rgba(79,70,229,0.25)]"
+                transition={{ type: 'spring', stiffness: 400, damping: 32 }}
+              />
+            )}
+            <Settings className="w-6 h-6 relative z-10" />
+          </motion.button>
+        </div>
+
+        {/* Mark All As Read Confirmation Dialog */}
+        <AnimatePresence>
+          {isMarkAllReadOpen && (
+            <div className="absolute inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm">
+              <motion.div
+                initial={{ opacity: 0, scale: 0.95 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.95 }}
+                className="w-full max-w-sm p-6 rounded-3xl backdrop-blur-xl border border-white/10 bg-black/60 shadow-[0_8px_32px_rgba(0,0,0,0.45)]"
+              >
+                <h3 className="text-lg font-bold mb-2 text-gray-100">Mark all as read?</h3>
+                <p className="text-sm text-gray-400 mb-6">
+                  This will mark all articles in the current view as read.
+                </p>
+                <div className="flex gap-3">
+                  <button
+                    onClick={() => setIsMarkAllReadOpen(false)}
+                    className="flex-1 py-2.5 rounded-xl font-medium bg-gray-800 text-gray-100 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={handleMarkAllRead}
+                    className={`flex-1 py-2.5 rounded-full font-medium text-white transition-colors cursor-pointer ${
+                      filter === 'reddit'
+                        ? 'bg-purple-600 hover:bg-purple-700'
+                        : 'bg-blue-600 hover:bg-blue-700'
+                    }`}
+                  >
+                    Mark All
+                  </button>
+                </div>
+              </motion.div>
+            </div>
+          )}
+        </AnimatePresence>
+
+        {/* Settings Modal (Step 5) */}
+        <SettingsModal
+          isOpen={isSettingsOpen}
+          onClose={() => setIsSettingsOpen(false)}
+          settings={settings}
+          onUpdateSettings={setSettings}
+          feeds={feeds}
+          articles={articles}
+          subreddits={subreddits}
+          redditPosts={redditPosts}
+          onAddFeedClick={() => setIsAddFeedOpen(true)}
+          onAddSubredditClick={() => setIsAddSubredditOpen(true)}
+          onUpdateFeed={handleUpdateFeed}
+          onRemoveFeed={handleRemoveFeed}
+          onRemoveSubreddit={handleRemoveSubreddit}
+          onImportOpmlFeeds={handleImportOpmlFeeds}
+          onImportJsonBackup={handleImportJsonBackup}
+          errorLogs={errorLogs}
+          onClearErrorLogs={() => setErrorLogs([])}
+        />
+
+        <AddFeedDialog
+          isOpen={isAddFeedOpen}
+          isLoading={isAddingFeed}
+          error={addFeedError}
+          onClose={() => {
+            setIsAddFeedOpen(false);
+            setAddFeedError(null);
+          }}
+          onAddFeed={handleAddFeed}
+        />
+
+        <AddSubredditDialog
+          isOpen={isAddSubredditOpen}
+          isLoading={isAddingSubreddit}
+          error={addSubredditError}
+          onClose={() => {
+            setIsAddSubredditOpen(false);
+            setAddSubredditError(null);
+          }}
+          onAddSubreddit={handleAddSubreddit}
+        />
+
+        <AnimatePresence>
+          {selectedArticle && (
+            <ArticleReader
+              key="article-reader-overlay"
+              article={selectedArticle}
+              feed={feedsMap.get(selectedArticle.feedId)}
+              onClose={() => setSelectedArticleId(null)}
+              onToggleFavorite={handleToggleFavorite}
+              onImageClick={(url) => setSelectedImageUrl(url)}
+              onOpenWebUrl={(url) => setWebViewUrl(url)}
+              onPrev={handlePrevArticle}
+              onNext={handleNextArticle}
+              hasPrev={hasPrevArticle}
+              hasNext={hasNextArticle}
+            />
+          )}
+        </AnimatePresence>
+
+        <AnimatePresence>
+          {selectedRedditPost && (
+            <RedditPostReader
+              key="reddit-reader-overlay"
+              post={selectedRedditPost}
+              onClose={() => setSelectedRedditPostId(null)}
+              onImageClick={(url) => setSelectedImageUrl(url)}
+              onOpenWebUrl={(url) => setWebViewUrl(url)}
+              onUpdateStats={handleUpdateRedditStats}
+              onPrev={handlePrevRedditPost}
+              onNext={handleNextRedditPost}
+              hasPrev={hasPrevRedditPost}
+              hasNext={hasNextRedditPost}
+            />
+          )}
+        </AnimatePresence>
+
+        <AnimatePresence>
+          {webViewUrl && (
+            <InAppWebView
+              key="in-app-webview"
+              url={webViewUrl}
+              onClose={() => setWebViewUrl(null)}
+            />
+          )}
+        </AnimatePresence>
+
+        <AnimatePresence>
+          {selectedImageUrl && (
+            <ImageViewer
+              key="fullscreen-image-viewer"
+              imageUrl={selectedImageUrl}
+              onClose={() => setSelectedImageUrl(null)}
+            />
+          )}
+        </AnimatePresence>
+      </div>
+    </div>
+  );
+}

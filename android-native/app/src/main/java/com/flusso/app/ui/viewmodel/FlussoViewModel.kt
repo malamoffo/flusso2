@@ -1,0 +1,774 @@
+package com.flusso.app.ui.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.flusso.app.data.db.FlussoDatabase
+import com.flusso.app.data.model.ArticleContentEntity
+import com.flusso.app.data.model.ArticleEntity
+import com.flusso.app.data.model.EvidenzaLevel
+import com.flusso.app.data.model.FeedEntity
+import com.flusso.app.data.model.RedditPostEntity
+import com.flusso.app.data.model.RefreshLogEntity
+import com.flusso.app.data.model.SettingsEntity
+import com.flusso.app.data.model.SubredditEntity
+import com.flusso.app.data.model.SwipeAction
+import com.flusso.app.data.repository.ArticleContentRepository
+import com.flusso.app.data.repository.BackupRepository
+import com.flusso.app.data.repository.RedditComment
+import com.flusso.app.data.repository.RedditRepository
+import com.flusso.app.data.repository.RssRepository
+import com.flusso.app.data.repository.UpdateCheckRepository
+import com.flusso.app.data.repository.UpdateCheckResult
+import com.flusso.app.ui.model.EvidenzaFilter
+import com.flusso.app.ui.model.FlussoSection
+import com.flusso.app.ui.model.RedditSort
+import com.flusso.app.ui.model.RefreshProgress
+import com.flusso.app.util.ConsoleLogEntry
+import com.flusso.app.util.FlussoLogger
+import com.flusso.app.worker.BackgroundSyncScheduler
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class FlussoUiState(
+    val activeSection: FlussoSection = FlussoSection.INBOX,
+    val inboxUnreadOnly: Boolean = true,
+    val redditSort: RedditSort = RedditSort.HOT,
+    val isSearchOpen: Boolean = false,
+    val searchQuery: String = "",
+    val selectedSourceId: String = "all",
+    val selectedEvidenza: EvidenzaFilter = EvidenzaFilter.ALL,
+    val isRefreshing: Boolean = false,
+    val refreshProgress: RefreshProgress? = null,
+    val feeds: List<FeedEntity> = emptyList(),
+    val inboxArticles: List<ArticleEntity> = emptyList(),
+    val savedArticles: List<ArticleEntity> = emptyList(),
+    val unreadCount: Int = 0,
+    val savedCount: Int = 0,
+    val redditUnreadCount: Int = 0,
+    val settings: SettingsEntity = SettingsEntity(),
+    val isMarkAllDialogOpen: Boolean = false,
+    val isAddFeedDialogOpen: Boolean = false,
+    val isAddSubredditDialogOpen: Boolean = false,
+    val isSettingsOpen: Boolean = false,
+    val isAddingFeed: Boolean = false,
+    val isAddingSubreddit: Boolean = false,
+    val errorMessage: String? = null,
+    val selectedArticle: ArticleEntity? = null,
+    val readerContent: ArticleContentEntity? = null,
+    val isReaderLoading: Boolean = false,
+    val selectedImageUrl: String? = null,
+    val subreddits: List<SubredditEntity> = emptyList(),
+    val redditPosts: List<RedditPostEntity> = emptyList(),
+    val selectedSubreddit: String = "all",
+    val isRedditRefreshing: Boolean = false,
+    val isLoadingMoreReddit: Boolean = false,
+    val selectedRedditPost: RedditPostEntity? = null,
+    val redditComments: List<RedditComment> = emptyList(),
+    val isRedditCommentsLoading: Boolean = false,
+    val redditCommentsError: String? = null,
+    val articleCountByFeed: Map<String, Int> = emptyMap(),
+    val latestPubDateByFeed: Map<String, Long> = emptyMap(),
+    val errorLogs: List<RefreshLogEntity> = emptyList(),
+    val consoleLogs: List<ConsoleLogEntry> = emptyList(),
+    val isConsoleLogsOpen: Boolean = false,
+    val updateCheckResult: UpdateCheckResult? = null,
+    val isCheckingUpdates: Boolean = false,
+    val xmlViewerContent: String? = null,
+    val isXmlLoading: Boolean = false,
+    val xmlViewerError: String? = null,
+    val statusNotice: String? = null
+)
+
+private data class FilterUiInputs(
+    val activeSection: FlussoSection = FlussoSection.INBOX,
+    val inboxUnreadOnly: Boolean = true,
+    val redditSort: RedditSort = RedditSort.HOT,
+    val isSearchOpen: Boolean = false,
+    val searchQuery: String = "",
+    val selectedSourceId: String = "all",
+    val selectedSubreddit: String = "all",
+    val selectedEvidenza: EvidenzaFilter = EvidenzaFilter.ALL,
+    val isMarkAllDialogOpen: Boolean = false,
+    val isAddFeedDialogOpen: Boolean = false,
+    val isAddSubredditDialogOpen: Boolean = false,
+    val isSettingsOpen: Boolean = false,
+    val isAddingFeed: Boolean = false,
+    val isAddingSubreddit: Boolean = false,
+    val isRedditRefreshing: Boolean = false,
+    val isLoadingMoreReddit: Boolean = false,
+    val errorMessage: String? = null
+)
+
+private data class ReaderUiInputs(
+    val selectedArticle: ArticleEntity? = null,
+    val readerContent: ArticleContentEntity? = null,
+    val isReaderLoading: Boolean = false,
+    val selectedImageUrl: String? = null,
+    val selectedRedditPost: RedditPostEntity? = null,
+    val redditComments: List<RedditComment> = emptyList(),
+    val isRedditCommentsLoading: Boolean = false,
+    val redditCommentsError: String? = null
+)
+
+private data class SettingsUiInputs(
+    val isConsoleLogsOpen: Boolean = false,
+    val updateCheckResult: UpdateCheckResult? = null,
+    val isCheckingUpdates: Boolean = false,
+    val xmlViewerContent: String? = null,
+    val isXmlLoading: Boolean = false,
+    val xmlViewerError: String? = null,
+    val statusNotice: String? = null
+)
+
+class FlussoViewModel(application: Application) : AndroidViewModel(application) {
+    private val db = FlussoDatabase.getInstance(application)
+    private val rssRepository = RssRepository(db)
+    private val articleContentRepository = ArticleContentRepository(db)
+    private val redditRepository = RedditRepository(db)
+    private val backupRepository = BackupRepository(db)
+
+    private val inputs = MutableStateFlow(FilterUiInputs())
+    private val readerInputs = MutableStateFlow(ReaderUiInputs())
+    private val settingsInputs = MutableStateFlow(SettingsUiInputs())
+    private var refreshJob: Job? = null
+    private var redditRefreshJob: Job? = null
+    private var readerLoadJob: Job? = null
+    private var redditCommentsJob: Job? = null
+
+    private val dataFlow = combine(
+        rssRepository.feedsFlow,
+        rssRepository.articlesFlow,
+        rssRepository.progress,
+        redditRepository.subredditsFlow,
+        redditRepository.postsFlow
+    ) { feeds, articles, progress, subreddits, redditPosts ->
+        DataSnapshot(feeds, articles, progress, subreddits, redditPosts)
+    }
+
+    private val diagnosticsFlow = combine(
+        db.settingsDao().observeSettings(),
+        db.refreshLogDao().observeLogs(),
+        FlussoLogger.logs,
+        settingsInputs
+    ) { storedSettings, refreshLogs, consoleLogs, extra ->
+        DiagnosticsSnapshot(storedSettings ?: SettingsEntity(), refreshLogs, consoleLogs, extra)
+    }
+
+    val uiState: StateFlow<FlussoUiState> = combine(
+        inputs,
+        readerInputs,
+        dataFlow,
+        diagnosticsFlow
+    ) { ui, reader, data, diag ->
+        val settings = diag.settings
+        val query = ui.searchQuery.trim().lowercase()
+
+        val filteredInbox = data.articles.filter { art ->
+            if (ui.inboxUnreadOnly && art.isRead) return@filter false
+            if (ui.selectedSourceId != "all" && art.feedId != ui.selectedSourceId) return@filter false
+            when (ui.selectedEvidenza) {
+                EvidenzaFilter.ALTA -> if (art.evidenza != EvidenzaLevel.ALTA) return@filter false
+                EvidenzaFilter.MEDIA -> if (art.evidenza != EvidenzaLevel.MEDIA) return@filter false
+                EvidenzaFilter.BASSA -> if (art.evidenza != EvidenzaLevel.BASSA) return@filter false
+                EvidenzaFilter.ALL -> Unit
+            }
+            if (query.isNotEmpty()) {
+                val matchesTitle = art.title.lowercase().contains(query)
+                val matchesSnippet = art.contentSnippet?.lowercase()?.contains(query) == true
+                if (!matchesTitle && !matchesSnippet) return@filter false
+            }
+            true
+        }
+
+        val savedList = data.articles.filter { art ->
+            if (!art.isFavorite) return@filter false
+            if (query.isNotEmpty()) {
+                val matchesTitle = art.title.lowercase().contains(query)
+                val matchesSnippet = art.contentSnippet?.lowercase()?.contains(query) == true
+                if (!matchesTitle && !matchesSnippet) return@filter false
+            }
+            true
+        }
+
+        val filteredReddit = data.redditPosts
+            .filter { post ->
+                if (ui.selectedSubreddit != "all" && !post.subredditName.equals(ui.selectedSubreddit, true)) {
+                    return@filter false
+                }
+                if (query.isNotEmpty()) {
+                    val hitTitle = post.title.lowercase().contains(query)
+                    val hitSub = post.subredditName.lowercase().contains(query)
+                    val hitAuthor = post.author.lowercase().contains(query)
+                    if (!hitTitle && !hitSub && !hitAuthor) return@filter false
+                }
+                true
+            }
+            .let { list ->
+                if (ui.redditSort == RedditSort.HOT) {
+                    list.sortedWith(compareByDescending<RedditPostEntity> { it.score + it.numComments * 2 }.thenByDescending { it.createdUtc })
+                } else {
+                    list.sortedByDescending { it.createdUtc }
+                }
+            }
+
+        val resolvedSelected = reader.selectedArticle?.let { sel ->
+            data.articles.find { it.id == sel.id } ?: sel
+        }
+        val resolvedRedditPost = reader.selectedRedditPost?.let { sel ->
+            data.redditPosts.find { it.id == sel.id } ?: sel
+        }
+
+        val countsByFeed = data.articles.groupingBy { it.feedId }.eachCount()
+        val latestByFeed = data.articles
+            .groupBy { it.feedId }
+            .mapValues { (_, list) -> list.maxOfOrNull { it.pubDate } ?: 0L }
+
+        FlussoUiState(
+            activeSection = ui.activeSection,
+            inboxUnreadOnly = ui.inboxUnreadOnly,
+            redditSort = ui.redditSort,
+            isSearchOpen = ui.isSearchOpen,
+            searchQuery = ui.searchQuery,
+            selectedSourceId = ui.selectedSourceId,
+            selectedEvidenza = ui.selectedEvidenza,
+            isRefreshing = data.progress != null || ui.isRedditRefreshing,
+            refreshProgress = data.progress,
+            feeds = data.feeds,
+            inboxArticles = filteredInbox,
+            savedArticles = savedList,
+            unreadCount = data.articles.count { !it.isRead },
+            savedCount = data.articles.count { it.isFavorite },
+            redditUnreadCount = data.redditPosts.count { !it.isRead },
+            settings = settings,
+            isMarkAllDialogOpen = ui.isMarkAllDialogOpen,
+            isAddFeedDialogOpen = ui.isAddFeedDialogOpen,
+            isAddSubredditDialogOpen = ui.isAddSubredditDialogOpen,
+            isSettingsOpen = ui.isSettingsOpen,
+            isAddingFeed = ui.isAddingFeed,
+            isAddingSubreddit = ui.isAddingSubreddit,
+            errorMessage = ui.errorMessage,
+            selectedArticle = resolvedSelected,
+            readerContent = reader.readerContent,
+            isReaderLoading = reader.isReaderLoading,
+            selectedImageUrl = reader.selectedImageUrl,
+            subreddits = data.subreddits,
+            redditPosts = filteredReddit,
+            selectedSubreddit = ui.selectedSubreddit,
+            isRedditRefreshing = ui.isRedditRefreshing,
+            isLoadingMoreReddit = ui.isLoadingMoreReddit,
+            selectedRedditPost = resolvedRedditPost,
+            redditComments = reader.redditComments,
+            isRedditCommentsLoading = reader.isRedditCommentsLoading,
+            redditCommentsError = reader.redditCommentsError,
+            articleCountByFeed = countsByFeed,
+            latestPubDateByFeed = latestByFeed,
+            errorLogs = diag.refreshLogs.filter { it.status == "error" },
+            consoleLogs = diag.consoleLogs,
+            isConsoleLogsOpen = diag.extra.isConsoleLogsOpen,
+            updateCheckResult = diag.extra.updateCheckResult,
+            isCheckingUpdates = diag.extra.isCheckingUpdates,
+            xmlViewerContent = diag.extra.xmlViewerContent,
+            isXmlLoading = diag.extra.isXmlLoading,
+            xmlViewerError = diag.extra.xmlViewerError,
+            statusNotice = diag.extra.statusNotice
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = FlussoUiState()
+    )
+
+    init {
+        viewModelScope.launch {
+            val saved = db.settingsDao().getSettings() ?: SettingsEntity().also {
+                db.settingsDao().save(it)
+            }
+            BackgroundSyncScheduler.schedule(getApplication(), saved.refreshIntervalMinutes)
+            if (saved.autoCheckUpdates) {
+                checkForUpdates()
+            }
+        }
+        refreshFeeds()
+        refreshReddit(silentIfEmpty = true)
+    }
+
+    fun onSectionSelectedFromPager(section: FlussoSection) {
+        if (inputs.value.activeSection != section) {
+            inputs.value = inputs.value.copy(
+                activeSection = section,
+                selectedSourceId = "all",
+                isSearchOpen = false,
+                searchQuery = ""
+            )
+        }
+    }
+
+    /**
+     * Bottom Bar tap rules (matching App.tsx handleFilterChange):
+     * - Tapping active Inbox icon toggles Unread <-> All
+     * - Tapping active Reddit icon toggles Trending (HOT) <-> New (NEW)
+     * - Switching via Bottom Bar to Inbox shows All, to Reddit selects New
+     */
+    fun onBottomBarSectionTap(target: FlussoSection) {
+        val current = inputs.value
+        if (current.isSettingsOpen) {
+            inputs.value = current.copy(isSettingsOpen = false, activeSection = target)
+            return
+        }
+
+        if (current.activeSection == target) {
+            when (target) {
+                FlussoSection.INBOX -> {
+                    inputs.value = current.copy(inboxUnreadOnly = !current.inboxUnreadOnly)
+                }
+                FlussoSection.REDDIT -> {
+                    val nextSort = if (current.redditSort == RedditSort.NEW) RedditSort.HOT else RedditSort.NEW
+                    inputs.value = current.copy(redditSort = nextSort)
+                    refreshReddit(silentIfEmpty = false)
+                }
+                FlussoSection.SAVED -> Unit
+            }
+        } else {
+            inputs.value = current.copy(
+                activeSection = target,
+                inboxUnreadOnly = if (target == FlussoSection.INBOX) false else current.inboxUnreadOnly,
+                redditSort = if (target == FlussoSection.REDDIT) RedditSort.NEW else current.redditSort,
+                isSearchOpen = false,
+                searchQuery = "",
+                selectedSourceId = "all",
+                selectedSubreddit = "all"
+            )
+            if (target == FlussoSection.REDDIT && uiState.value.redditPosts.isEmpty()) {
+                refreshReddit(silentIfEmpty = true)
+            }
+        }
+    }
+
+    fun refreshActiveSection() {
+        if (inputs.value.activeSection == FlussoSection.REDDIT) {
+            refreshReddit(silentIfEmpty = false)
+        } else {
+            refreshFeeds()
+        }
+    }
+
+    fun refreshFeeds() {
+        val currentJob = refreshJob
+        if (currentJob != null && currentJob.isActive) {
+            currentJob.cancel()
+            refreshJob = null
+            return
+        }
+        refreshJob = viewModelScope.launch {
+            rssRepository.refreshAllFeeds(uiState.value.settings.articleRetentionDays)
+        }
+    }
+
+    fun refreshReddit(silentIfEmpty: Boolean = false) {
+        redditRefreshJob?.cancel()
+        redditRefreshJob = viewModelScope.launch {
+            if (!silentIfEmpty) {
+                inputs.value = inputs.value.copy(isRedditRefreshing = true)
+            }
+            runCatching {
+                redditRepository.refreshAllSubreddits(
+                    sort = inputs.value.redditSort,
+                    retentionDays = uiState.value.settings.redditRetentionDays
+                )
+            }
+            inputs.value = inputs.value.copy(isRedditRefreshing = false)
+        }
+    }
+
+    fun loadMoreReddit() {
+        if (inputs.value.isLoadingMoreReddit || inputs.value.isRedditRefreshing) return
+        viewModelScope.launch {
+            inputs.value = inputs.value.copy(isLoadingMoreReddit = true)
+            runCatching { redditRepository.loadMore(inputs.value.redditSort) }
+            inputs.value = inputs.value.copy(isLoadingMoreReddit = false)
+        }
+    }
+
+    fun addFeed(url: String) {
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            inputs.value = inputs.value.copy(isAddingFeed = true, errorMessage = null)
+            try {
+                rssRepository.addFeed(url)
+                inputs.value = inputs.value.copy(isAddingFeed = false, isAddFeedDialogOpen = false)
+            } catch (e: Exception) {
+                inputs.value = inputs.value.copy(
+                    isAddingFeed = false,
+                    errorMessage = e.message ?: "Impossibile aggiungere il feed"
+                )
+            }
+        }
+    }
+
+    fun addSubreddit(name: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            inputs.value = inputs.value.copy(isAddingSubreddit = true, errorMessage = null)
+            try {
+                redditRepository.addSubreddit(name)
+                inputs.value = inputs.value.copy(isAddingSubreddit = false, isAddSubredditDialogOpen = false)
+            } catch (e: Exception) {
+                inputs.value = inputs.value.copy(
+                    isAddingSubreddit = false,
+                    errorMessage = e.message ?: "Impossibile aggiungere il subreddit"
+                )
+            }
+        }
+    }
+
+    fun removeSubreddit(id: String) {
+        viewModelScope.launch { redditRepository.removeSubreddit(id) }
+    }
+
+    fun markArticleAsRead(articleId: String) {
+        viewModelScope.launch { rssRepository.markAsRead(articleId) }
+    }
+
+    fun markVisibleArticlesAsRead(ids: List<String>) {
+        viewModelScope.launch { rssRepository.markIdsAsRead(ids) }
+    }
+
+    fun toggleFavorite(article: ArticleEntity) {
+        viewModelScope.launch { rssRepository.toggleFavorite(article) }
+    }
+
+    fun removeFromSaved(articleId: String) {
+        viewModelScope.launch { rssRepository.removeFromSaved(articleId) }
+    }
+
+    fun markAllAsRead() {
+        viewModelScope.launch {
+            if (inputs.value.activeSection == FlussoSection.REDDIT) {
+                redditRepository.markAllAsRead()
+            } else {
+                rssRepository.markAllAsRead()
+            }
+            inputs.value = inputs.value.copy(isMarkAllDialogOpen = false)
+        }
+    }
+
+    fun toggleSearch() {
+        val next = !inputs.value.isSearchOpen
+        inputs.value = inputs.value.copy(
+            isSearchOpen = next,
+            searchQuery = if (next) inputs.value.searchQuery else ""
+        )
+    }
+
+    fun setSearchQuery(query: String) {
+        inputs.value = inputs.value.copy(searchQuery = query)
+    }
+
+    fun setEvidenzaFilter(evidenza: EvidenzaFilter) {
+        inputs.value = inputs.value.copy(selectedEvidenza = evidenza)
+    }
+
+    fun setSourceFilter(sourceId: String) {
+        inputs.value = inputs.value.copy(selectedSourceId = sourceId)
+    }
+
+    fun setSubredditFilter(subreddit: String) {
+        inputs.value = inputs.value.copy(selectedSubreddit = subreddit)
+    }
+
+    fun setMarkAllDialogOpen(open: Boolean) {
+        inputs.value = inputs.value.copy(isMarkAllDialogOpen = open)
+    }
+
+    fun setAddFeedDialogOpen(open: Boolean) {
+        inputs.value = inputs.value.copy(isAddFeedDialogOpen = open, errorMessage = null)
+    }
+
+    fun setAddSubredditDialogOpen(open: Boolean) {
+        inputs.value = inputs.value.copy(isAddSubredditDialogOpen = open, errorMessage = null)
+    }
+
+    fun toggleSettingsOpen() {
+        inputs.value = inputs.value.copy(isSettingsOpen = !inputs.value.isSettingsOpen)
+    }
+
+    fun clearError() {
+        inputs.value = inputs.value.copy(errorMessage = null)
+    }
+
+    fun openArticle(article: ArticleEntity) {
+        if (!article.isRead) {
+            markArticleAsRead(article.id)
+        }
+        readerLoadJob?.cancel()
+        readerInputs.value = readerInputs.value.copy(
+            selectedArticle = article,
+            readerContent = null,
+            isReaderLoading = true
+        )
+        readerLoadJob = viewModelScope.launch {
+            val content = runCatching {
+                articleContentRepository.getOrFetchArticleContent(article)
+            }.getOrNull()
+            if (readerInputs.value.selectedArticle?.id == article.id) {
+                readerInputs.value = readerInputs.value.copy(
+                    readerContent = content,
+                    isReaderLoading = false
+                )
+            }
+        }
+    }
+
+    fun closeArticle() {
+        readerLoadJob?.cancel()
+        readerInputs.value = readerInputs.value.copy(
+            selectedArticle = null,
+            readerContent = null,
+            isReaderLoading = false
+        )
+    }
+
+    fun openNextArticle() {
+        val state = uiState.value
+        val current = state.selectedArticle ?: return
+        val list = if (state.activeSection == FlussoSection.SAVED) state.savedArticles else state.inboxArticles
+        val idx = list.indexOfFirst { it.id == current.id }
+        if (idx >= 0 && idx + 1 < list.size) {
+            openArticle(list[idx + 1])
+        }
+    }
+
+    fun openPrevArticle() {
+        val state = uiState.value
+        val current = state.selectedArticle ?: return
+        val list = if (state.activeSection == FlussoSection.SAVED) state.savedArticles else state.inboxArticles
+        val idx = list.indexOfFirst { it.id == current.id }
+        if (idx > 0) {
+            openArticle(list[idx - 1])
+        }
+    }
+
+    fun openRedditPost(post: RedditPostEntity, forceRefreshComments: Boolean = false) {
+        if (!post.isRead) {
+            viewModelScope.launch { redditRepository.markAsRead(post.id) }
+        }
+        redditCommentsJob?.cancel()
+        readerInputs.value = readerInputs.value.copy(
+            selectedRedditPost = post,
+            redditComments = emptyList(),
+            isRedditCommentsLoading = true,
+            redditCommentsError = null
+        )
+        redditCommentsJob = viewModelScope.launch {
+            runCatching {
+                redditRepository.fetchComments(post, forceRefresh = forceRefreshComments)
+            }.onSuccess { result ->
+                if (readerInputs.value.selectedRedditPost?.id == post.id) {
+                    readerInputs.value = readerInputs.value.copy(
+                        redditComments = result.comments,
+                        isRedditCommentsLoading = false,
+                        redditCommentsError = null
+                    )
+                }
+            }.onFailure {
+                if (readerInputs.value.selectedRedditPost?.id == post.id) {
+                    readerInputs.value = readerInputs.value.copy(
+                        isRedditCommentsLoading = false,
+                        redditCommentsError = "Errore di connessione a Reddit. Riprova più tardi."
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryRedditComments() {
+        val post = readerInputs.value.selectedRedditPost ?: return
+        openRedditPost(post, forceRefreshComments = true)
+    }
+
+    fun closeRedditPost() {
+        redditCommentsJob?.cancel()
+        readerInputs.value = readerInputs.value.copy(
+            selectedRedditPost = null,
+            redditComments = emptyList(),
+            isRedditCommentsLoading = false,
+            redditCommentsError = null
+        )
+    }
+
+    fun openNextRedditPost() {
+        val state = uiState.value
+        val current = state.selectedRedditPost ?: return
+        val list = state.redditPosts
+        val idx = list.indexOfFirst { it.id == current.id }
+        if (idx >= 0 && idx + 1 < list.size) {
+            openRedditPost(list[idx + 1])
+        }
+    }
+
+    fun openPrevRedditPost() {
+        val state = uiState.value
+        val current = state.selectedRedditPost ?: return
+        val list = state.redditPosts
+        val idx = list.indexOfFirst { it.id == current.id }
+        if (idx > 0) {
+            openRedditPost(list[idx - 1])
+        }
+    }
+
+    fun openImageViewer(url: String) {
+        readerInputs.value = readerInputs.value.copy(selectedImageUrl = url)
+    }
+
+    fun closeImageViewer() {
+        readerInputs.value = readerInputs.value.copy(selectedImageUrl = null)
+    }
+
+    fun updateSettings(transform: (SettingsEntity) -> SettingsEntity) {
+        viewModelScope.launch {
+            val current = db.settingsDao().getSettings() ?: SettingsEntity()
+            val updated = transform(current)
+            db.settingsDao().save(updated)
+            if (updated.refreshIntervalMinutes != current.refreshIntervalMinutes) {
+                BackgroundSyncScheduler.schedule(getApplication(), updated.refreshIntervalMinutes)
+            }
+            if (updated.articleRetentionDays != current.articleRetentionDays ||
+                updated.redditRetentionDays != current.redditRetentionDays
+            ) {
+                rssRepository.enforceRetention(updated.articleRetentionDays, updated.redditRetentionDays)
+            }
+        }
+    }
+
+    fun updateFeed(feedId: String, title: String, feedUrl: String) {
+        viewModelScope.launch {
+            rssRepository.updateFeed(feedId, title, feedUrl)
+            settingsInputs.value = settingsInputs.value.copy(statusNotice = "Feed aggiornato")
+        }
+    }
+
+    fun removeFeed(feedId: String) {
+        viewModelScope.launch {
+            rssRepository.removeFeed(feedId)
+        }
+    }
+
+    fun loadFeedXml(feedUrl: String) {
+        settingsInputs.value = settingsInputs.value.copy(
+            xmlViewerContent = null,
+            isXmlLoading = true,
+            xmlViewerError = null
+        )
+        viewModelScope.launch {
+            runCatching { rssRepository.fetchRawXml(feedUrl) }
+                .onSuccess { xml ->
+                    settingsInputs.value = settingsInputs.value.copy(
+                        xmlViewerContent = xml,
+                        isXmlLoading = false,
+                        xmlViewerError = null
+                    )
+                }
+                .onFailure { err ->
+                    settingsInputs.value = settingsInputs.value.copy(
+                        isXmlLoading = false,
+                        xmlViewerError = err.message ?: "Impossibile caricare il file XML del feed."
+                    )
+                }
+        }
+    }
+
+    fun clearFeedXml() {
+        settingsInputs.value = settingsInputs.value.copy(
+            xmlViewerContent = null,
+            isXmlLoading = false,
+            xmlViewerError = null
+        )
+    }
+
+    suspend fun buildOpmlExport(): String = backupRepository.exportOpml()
+
+    suspend fun buildJsonBackupExport(): String = backupRepository.exportFullBackupJson()
+
+    fun importOpml(xmlInput: String, replaceExisting: Boolean) {
+        viewModelScope.launch {
+            runCatching { backupRepository.importOpml(xmlInput, replaceExisting) }
+                .onSuccess { summary ->
+                    settingsInputs.value = settingsInputs.value.copy(
+                        statusNotice = "Importati ${summary.feedsImported} feed OPML"
+                    )
+                    refreshFeeds()
+                }
+                .onFailure { err ->
+                    settingsInputs.value = settingsInputs.value.copy(
+                        statusNotice = err.message ?: "Errore importazione OPML"
+                    )
+                }
+        }
+    }
+
+    fun importJsonBackup(jsonInput: String, replaceExisting: Boolean) {
+        viewModelScope.launch {
+            runCatching { backupRepository.importFullBackupJson(jsonInput, replaceExisting) }
+                .onSuccess { summary ->
+                    settingsInputs.value = settingsInputs.value.copy(
+                        statusNotice = "Ripristinati ${summary.feedsImported} feed e ${summary.subredditsImported} subreddit"
+                    )
+                    refreshFeeds()
+                    refreshReddit(silentIfEmpty = false)
+                }
+                .onFailure { err ->
+                    settingsInputs.value = settingsInputs.value.copy(
+                        statusNotice = err.message ?: "Backup JSON non valido"
+                    )
+                }
+        }
+    }
+
+    fun clearStatusNotice() {
+        settingsInputs.value = settingsInputs.value.copy(statusNotice = null)
+    }
+
+    fun checkForUpdates() {
+        settingsInputs.value = settingsInputs.value.copy(isCheckingUpdates = true)
+        viewModelScope.launch {
+            val result = runCatching { UpdateCheckRepository.checkLatestRelease() }.getOrNull()
+            settingsInputs.value = settingsInputs.value.copy(
+                isCheckingUpdates = false,
+                updateCheckResult = result
+            )
+        }
+    }
+
+    fun setConsoleLogsOpen(open: Boolean) {
+        settingsInputs.value = settingsInputs.value.copy(isConsoleLogsOpen = open)
+    }
+
+    fun clearRefreshErrorLogs() {
+        viewModelScope.launch { db.refreshLogDao().clear() }
+    }
+
+    fun clearConsoleLogs() {
+        FlussoLogger.clear()
+    }
+}
+
+private data class DataSnapshot(
+    val feeds: List<FeedEntity>,
+    val articles: List<ArticleEntity>,
+    val progress: RefreshProgress?,
+    val subreddits: List<SubredditEntity>,
+    val redditPosts: List<RedditPostEntity>
+)
+
+private data class DiagnosticsSnapshot(
+    val settings: SettingsEntity,
+    val refreshLogs: List<RefreshLogEntity>,
+    val consoleLogs: List<ConsoleLogEntry>,
+    val extra: SettingsUiInputs
+)

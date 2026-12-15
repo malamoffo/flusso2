@@ -1,0 +1,6 @@
+{
+  "name": "Flusso",
+  "description": "Modern privacy-focused RSS, Atom and Reddit reader with OLED Pure Black UI, distraction-free reading and offline-first storage.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
