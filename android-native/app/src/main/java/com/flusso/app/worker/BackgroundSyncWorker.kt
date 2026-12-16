@@ -18,6 +18,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.flusso.app.MainActivity
+import com.flusso.app.R
 import com.flusso.app.data.db.FlussoDatabase
 import com.flusso.app.data.model.RefreshLogEntity
 import com.flusso.app.data.repository.RedditRepository
@@ -120,7 +121,7 @@ class BackgroundSyncWorker(
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_popup_sync)
+            .setSmallIcon(R.drawable.ic_stat_flusso)
             .setContentTitle("Nuovi aggiornamenti su flusso2")
             .setContentText(message)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
