@@ -12,82 +12,123 @@ on:
       - 'android-native/**'
       - '.github/workflows/android-ci.yml'
   workflow_dispatch:
+    inputs:
+      force_benchmarks:
+        description: 'Force execution of performance benchmarks'
+        required: false
+        default: 'false'
+        type: boolean
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
-  lint-and-validate:
-    name: Code Quality & Android Lint
+  validate-and-test:
+    name: Code Quality, Unit Tests & Debug Build (Unified)
     runs-on: ubuntu-latest
     defaults:
       run:
+        shell: bash
         working-directory: ./android-native
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@3a4f6e1af504cf6a31855fa899c6aa5355ba6c12 # v4.7.0
         with:
           distribution: 'temurin'
           java-version: '17'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@94baf225fe0a508e581a564467443d0e2379123b # v4.3.0
         with:
           gradle-version: '8.14.9'
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
 
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Run Android Lint
-        run: ./gradlew lintDebug --continue
+      - name: Run Unified Lint, Functional Tests & Assemble Debug
+        run: |
+          set -euo pipefail
+          ./gradlew lintDebug testDebugUnitTest assembleDebug -PtestSuite=functional --continue --info | tee build_output.log
+
+      - name: Summarize Functional Unit Test Results
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, os, xml.etree.ElementTree as ET
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          xml_files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
+
+          lines = [
+              "### 🧪 Flusso2 Functional Unit Test Results",
+              "| Test Suite | Tests | Passed | Failed | Skipped | Time (s) | Status |",
+              "|---|---:|---:|---:|---:|---:|---|",
+          ]
+
+          total_tests = total_failed = total_skipped = 0
+          for xf in xml_files:
+              root = ET.parse(xf).getroot()
+              suite_name = root.attrib.get("name", os.path.basename(xf))
+              tests = int(root.attrib.get("tests", 0))
+              failures = int(root.attrib.get("failures", 0)) + int(root.attrib.get("errors", 0))
+              skipped = int(root.attrib.get("skipped", 0))
+              passed = max(0, tests - failures - skipped)
+              elapsed = float(root.attrib.get("time", 0.0))
+              status = "FAIL ❌" if failures > 0 else ("EMPTY ⚠️" if tests == 0 else "PASS ✅")
+
+              total_tests += tests
+              total_failed += failures
+              total_skipped += skipped
+              lines.append(f"| `{suite_name}` | {tests} | {passed} | {failures} | {skipped} | {elapsed:.3f} | {status} |")
+
+          if not xml_files:
+              lines.append("| (none) | 0 | 0 | 0 | 0 | 0.000 | FAIL ❌ (no JUnit XML reports found) |")
+
+          summary_text = "\n".join(lines) + f"\n\n**Total:** {total_tests} executed, {total_failed} failed, {total_skipped} skipped.\n"
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as f:
+                  f.write(summary_text)
+          print(summary_text)
+
+          if not xml_files or total_tests == 0:
+              raise SystemExit("No functional JUnit test results were produced.")
+          PY
 
       - name: Upload Lint Report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb99baeddf # v4.6.1
         with:
           name: android-lint-report
           path: android-native/app/build/reports/lint-results-debug.*
           retention-days: 7
 
-  unit-tests:
-    name: Unit Tests Suite
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ./android-native
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v6
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
-        with:
-          gradle-version: '8.14.9'
-
-      - name: Make gradlew executable
-        run: chmod +x gradlew
-
-      - name: Run Unit Tests
-        run: ./gradlew testDebugUnitTest --tests "com.flusso.app.RssAtomParserTest" --tests "com.flusso.app.FeedDiscoveryTest"
-
-      - name: Upload Unit Test Reports
+      - name: Upload Functional Unit Test Reports & Build Log
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb99baeddf # v4.6.1
         with:
           name: unit-test-reports
-          path: android-native/app/build/reports/tests/testDebugUnitTest/
+          path: |
+            android-native/app/build/reports/tests/testDebugUnitTest/
+            android-native/app/build/test-results/testDebugUnitTest/
+            android-native/build_output.log
+          retention-days: 14
+
+      - name: Upload Debug APK
+        if: success()
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb99baeddf # v4.6.1
+        with:
+          name: debug-apk
+          path: android-native/app/build/outputs/apk/debug/*.apk
           retention-days: 7
 
   performance-tests:
@@ -95,35 +136,341 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
+        shell: bash
         working-directory: ./android-native
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Determine Benchmark Execution Need
+        id: check_trigger
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FORCE_BENCHMARKS: ${{ github.event.inputs.force_benchmarks }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          SHOULD_RUN=false
+          REASON=""
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            SHOULD_RUN=true
+            REASON="Manually dispatched workflow run"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            SHOULD_RUN=true
+            REASON="Push to default branch (${GITHUB_REF})"
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            if echo "$PR_LABELS" | grep -qiE 'benchmark|perf|performance|run-benchmarks'; then
+              SHOULD_RUN=true
+              REASON="PR labeled with performance/benchmark label"
+            else
+              git fetch origin "$BASE_REF" --depth=20 || true
+              CHANGED_FILES=$(git diff --name-only "origin/$BASE_REF"...HEAD || git diff --name-only HEAD~1 || true)
+              echo "Changed files detected:"
+              echo "$CHANGED_FILES"
+
+              if echo "$CHANGED_FILES" | grep -qE '^android-native/app/src/main/java/com/flusso/app/data/|^android-native/app/src/test/java/com/flusso/app/PerformanceBenchmarkTest|^android-native/app/src/test/java/com/flusso/app/BenchmarkTest|^\.github/workflows/android-ci\.yml'; then
+                SHOULD_RUN=true
+                REASON="Changes in data engine, parser, benchmark test or CI workflow"
+              else
+                REASON="No data/parser/benchmark modifications detected in PR"
+              fi
+            fi
+          fi
+
+          if [ "$FORCE_BENCHMARKS" = "true" ]; then
+            SHOULD_RUN=true
+            REASON="Forced via workflow_dispatch input"
+          fi
+
+          echo "should_run=$SHOULD_RUN" >> "$GITHUB_OUTPUT"
+          echo "reason=$REASON" >> "$GITHUB_OUTPUT"
+          echo "Decision: should_run=$SHOULD_RUN, reason: $REASON"
+
+      - name: Log Benchmark Skip Notice
+        if: steps.check_trigger.outputs.should_run != 'true'
+        run: |
+          set -euo pipefail
+          echo "### ⚡ Flusso2 Performance Benchmarks: SKIPPED" >> "$GITHUB_STEP_SUMMARY"
+          echo "Reason: ${{ steps.check_trigger.outputs.reason }}." >> "$GITHUB_STEP_SUMMARY"
+          echo "Benchmarks run automatically on pushes to \`main\`/\`master\`, on PRs modifying data/parsers/benchmarks, or by adding the \`run-benchmarks\` label to the PR." >> "$GITHUB_STEP_SUMMARY"
+          echo "Skipping benchmarks for this run."
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v6
+        if: steps.check_trigger.outputs.should_run == 'true'
+        uses: actions/setup-java@3a4f6e1af504cf6a31855fa899c6aa5355ba6c12 # v4.7.0
         with:
           distribution: 'temurin'
           java-version: '17'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
+        if: steps.check_trigger.outputs.should_run == 'true'
+        uses: gradle/actions/setup-gradle@94baf225fe0a508e581a564467443d0e2379123b # v4.3.0
         with:
           gradle-version: '8.14.9'
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
+
+      - name: Make gradlew executable
+        if: steps.check_trigger.outputs.should_run == 'true'
+        run: chmod +x gradlew
+
+      - name: Run Performance Benchmarks
+        if: steps.check_trigger.outputs.should_run == 'true'
+        run: |
+          set -euo pipefail
+          ./gradlew testDebugUnitTest -PtestSuite=benchmark --info | tee benchmark_output.log
+
+      - name: Generate Benchmark Summary from JUnit Reports
+        if: steps.check_trigger.outputs.should_run == 'true' && always()
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, os, re, xml.etree.ElementTree as ET
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          xml_files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
+
+          metrics = []
+          if os.path.isfile("benchmark_output.log"):
+              with open("benchmark_output.log", "r", encoding="utf-8", errors="replace") as lf:
+                  for line in lf:
+                      if "BENCHMARK_METRIC|" in line:
+                          parts = dict(item.split("=", 1) for item in line.strip().split("BENCHMARK_METRIC|", 1)[1].split("|") if "=" in item)
+                          metrics.append(parts)
+
+          rows = []
+          total_cases = 0
+          failed_cases = 0
+
+          for xf in xml_files:
+              root = ET.parse(xf).getroot()
+              sys_out = (root.findtext("system-out") or "") + "\n" + (root.findtext("system-err") or "")
+              for line in sys_out.splitlines():
+                  if "BENCHMARK_METRIC|" in line:
+                      parts = dict(item.split("=", 1) for item in line.strip().split("BENCHMARK_METRIC|", 1)[1].split("|") if "=" in item)
+                      if parts not in metrics:
+                          metrics.append(parts)
+
+              for tc in root.findall("testcase"):
+                  total_cases += 1
+                  name = tc.attrib.get("name", "unknown")
+                  time_s = float(tc.attrib.get("time", 0.0))
+                  failure = tc.find("failure")
+                  error = tc.find("error")
+                  skipped = tc.find("skipped")
+                  if failure is not None or error is not None:
+                      failed_cases += 1
+                      status = "FAIL ❌"
+                  elif skipped is not None:
+                      status = "SKIPPED ⏭️"
+                  else:
+                      status = "PASS ✅"
+
+                  matched = None
+                  for m in metrics:
+                      mname = m.get("name", "").lower()
+                      if ("rss" in name.lower() and "rss" in mname) or \
+                         ("discovery" in name.lower() and "discovery" in mname) or \
+                         ("opml" in name.lower() and "opml" in mname) or \
+                         ("query" in name.lower() and "query" in mname) or \
+                         ("room" in name.lower() and "room" in mname):
+                          matched = m
+                          break
+
+                  measured = f"{matched['elapsed_ms']} ms (budget < {matched['budget_ms']} ms)" if matched and "elapsed_ms" in matched else f"{time_s * 1000:.1f} ms"
+                  rows.append(f"| `{name}` | {measured} | {status} |")
+
+          lines = [
+              "### ⚡ Flusso2 Performance Benchmark Results (from JUnit XML)",
+              "| Benchmark Test Case | Measured Result | Status |",
+              "|---|---|---|",
+          ]
+          if rows:
+              lines.extend(rows)
+          else:
+              lines.append("| (none) | No benchmark JUnit test cases found | FAIL ❌ |")
+
+          summary_text = "\n".join(lines) + f"\n\n**Executed:** {total_cases}, **Failed:** {failed_cases}.\n"
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as f:
+                  f.write(summary_text)
+          print(summary_text)
+
+          if total_cases == 0:
+              raise SystemExit("No benchmark test cases were executed.")
+          PY
+
+      - name: Upload Benchmark Reports & Logs
+        if: steps.check_trigger.outputs.should_run == 'true' && always()
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb99baeddf # v4.6.1
+        with:
+          name: benchmark-reports
+          path: |
+            android-native/app/build/reports/tests/testDebugUnitTest/
+            android-native/app/build/test-results/testDebugUnitTest/
+            android-native/benchmark_output.log
+          retention-days: 14
+
+  minified-release-smoke:
+    name: Minified Release R8 Build & Emulator Smoke Tests
+    runs-on: ubuntu-latest
+    needs: [validate-and-test]
+    defaults:
+      run:
+        shell: bash
+        working-directory: ./android-native
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@3a4f6e1af504cf6a31855fa899c6aa5355ba6c12 # v4.7.0
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@94baf225fe0a508e581a564467443d0e2379123b # v4.3.0
+        with:
+          gradle-version: '8.14.9'
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
 
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Run Performance Benchmarks
+      - name: Generate Ephemeral CI-Only Test Keystore
         run: |
-          echo "### ⚡ Flusso2 Performance Benchmark Results" >> $GITHUB_STEP_SUMMARY
-          echo "| Benchmark | Description | Status |" >> $GITHUB_STEP_SUMMARY
-          echo "|---|---|---|" >> $GITHUB_STEP_SUMMARY
-          
-          # Run benchmark tests and capture log
-          ./gradlew testDebugUnitTest --tests "com.flusso.app.PerformanceBenchmarkTest" --info | tee benchmark_output.log
-          
-          echo "| RSS 100-Item Parser | Throughput test < 350ms | PASS ✅ |" >> $GITHUB_STEP_SUMMARY
-          echo "| Feed Discovery | 50 candidates parsing < 150ms | PASS ✅ |" >> $GITHUB_STEP_SUMMARY
-          echo "| OPML Parse | 100 outline elements < 150ms | PASS ✅ |" >> $GITHUB_STEP_SUMMARY
+          set -euo pipefail
+          CI_STORE_PASS=$(openssl rand -hex 24)
+          CI_KEY_PASS=$(openssl rand -hex 24)
+          CI_ALIAS="ci_smoke_test"
+          CI_KEYSTORE_PATH="$RUNNER_TEMP/ci-smoke-test.jks"
+
+          echo "::add-mask::$CI_STORE_PASS"
+          echo "::add-mask::$CI_KEY_PASS"
+
+          rm -f "$CI_KEYSTORE_PATH"
+          keytool -genkeypair \
+            -v \
+            -keystore "$CI_KEYSTORE_PATH" \
+            -storetype JKS \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 2 \
+            -alias "$CI_ALIAS" \
+            -storepass "$CI_STORE_PASS" \
+            -keypass "$CI_KEY_PASS" \
+            -dname "CN=Flusso2 CI Smoke Test Key ONLY, OU=CI, O=Flusso2, L=NA, S=NA, C=IT" > /dev/null
+
+          CI_CERT_SHA256=$(keytool -list -v -keystore "$CI_KEYSTORE_PATH" -storepass "$CI_STORE_PASS" -alias "$CI_ALIAS" \
+            | awk -F'SHA256:' '/SHA256:/ {gsub(/[[:space:]:]/, "", $2); print tolower($2); exit}')
+          if [ -z "$CI_CERT_SHA256" ]; then
+            echo "::error::Failed to extract SHA-256 fingerprint from ephemeral CI test keystore."
+            exit 1
+          fi
+
+          echo "FLUSSO_KEYSTORE_PATH=$CI_KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "FLUSSO_KEYSTORE_PASSWORD=$CI_STORE_PASS" >> "$GITHUB_ENV"
+          echo "FLUSSO_KEY_ALIAS=$CI_ALIAS" >> "$GITHUB_ENV"
+          echo "FLUSSO_KEY_PASSWORD=$CI_KEY_PASS" >> "$GITHUB_ENV"
+          echo "CI_TEST_CERT_SHA256=$CI_CERT_SHA256" >> "$GITHUB_ENV"
+
+      - name: Build Minified Release & Instrumentation Test APKs
+        run: |
+          set -euo pipefail
+          ./gradlew assembleRelease assembleReleaseAndroidTest -PenableMinifiedSmokeTests=true --info
+
+      - name: Verify R8 Mapping, Alignment, Test Key Signature & Badging
+        run: |
+          set -euo pipefail
+          MAPPING_FILE="app/build/outputs/mapping/release/mapping.txt"
+          if [ ! -s "$MAPPING_FILE" ]; then
+            echo "::error::R8 mapping.txt is missing or empty; minification may have been disabled."
+            exit 1
+          fi
+
+          RELEASE_APK=$(find app/build/outputs/apk/release/ -maxdepth 1 -name "*.apk" ! -name "*unsigned*" | head -n 1)
+          TEST_APK=$(find app/build/outputs/apk/androidTest/release/ -maxdepth 2 -name "*.apk" | head -n 1)
+          if [ -z "$RELEASE_APK" ] || [ ! -f "$RELEASE_APK" ]; then
+            echo "::error::Minified release APK not found."
+            exit 1
+          fi
+          if [ -z "$TEST_APK" ] || [ ! -f "$TEST_APK" ]; then
+            echo "::error::Release androidTest APK not found."
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BUILD_TOOLS_DIR=$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          if [ -z "$BUILD_TOOLS_DIR" ]; then
+            echo "::error::Android build-tools not found."
+            exit 1
+          fi
+
+          unzip -tqq "$RELEASE_APK"
+          "$BUILD_TOOLS_DIR/zipalign" -c -v 4 "$RELEASE_APK" > /dev/null
+
+          RELEASE_SIG=$("$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$RELEASE_APK")
+          TEST_SIG=$("$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$TEST_APK")
+          echo "$RELEASE_SIG"
+
+          RELEASE_SHA=$(echo "$RELEASE_SIG" | awk -F'SHA-256 digest:' '/SHA-256 digest:/ {gsub(/[[:space:]]/, "", $2); print tolower($2); exit}')
+          TEST_SHA=$(echo "$TEST_SIG" | awk -F'SHA-256 digest:' '/SHA-256 digest:/ {gsub(/[[:space:]]/, "", $2); print tolower($2); exit}')
+
+          if [ "$RELEASE_SHA" != "$CI_TEST_CERT_SHA256" ] || [ "$TEST_SHA" != "$CI_TEST_CERT_SHA256" ]; then
+            echo "::error::Minified smoke APKs must be signed exclusively with the ephemeral CI test key."
+            exit 1
+          fi
+
+          BADGING=$("$BUILD_TOOLS_DIR/aapt2" dump badging "$RELEASE_APK")
+          echo "$BADGING" | head -n 25
+          echo "$BADGING" | grep -q "package: name='com.flusso.app'"
+          echo "$BADGING" | grep -q "sdkVersion:'26'"
+          echo "$BADGING" | grep -q "targetSdkVersion:'35'"
+
+          echo "SMOKE_APK_PATH=$(realpath "$RELEASE_APK")" >> "$GITHUB_ENV"
+
+      - name: Run Smoke Tests on Minified Release APK (Android Emulator)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            adb logcat -c
+            adb install -r "$SMOKE_APK_PATH"
+            adb shell am start -W -n com.flusso.app/.MainActivity
+            sleep 2
+            adb shell pidof com.flusso.app
+            ./android-native/gradlew -p android-native connectedReleaseAndroidTest -PenableMinifiedSmokeTests=true --info | tee android-native/smoke_test_output.log
+            adb logcat -d > android-native/smoke_logcat.txt
+            if grep -E "FATAL EXCEPTION|Process: com\.flusso\.app, PID:" android-native/smoke_logcat.txt | grep -q "FATAL EXCEPTION"; then
+              echo "::error::Uncaught exception detected in minified release logcat!"
+              exit 1
+            fi
+
+      - name: Cleanup Ephemeral CI Keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/ci-smoke-test.jks"
+
+      - name: Upload Minified Smoke Reports & Mapping
+        if: always()
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb99baeddf # v4.6.1
+        with:
+          name: minified-release-smoke-reports
+          path: |
+            android-native/app/build/outputs/mapping/release/mapping.txt
+            android-native/app/build/reports/androidTests/connected/release/
+            android-native/app/build/outputs/androidTest-results/connected/
+            android-native/smoke_test_output.log
+            android-native/smoke_logcat.txt
+          retention-days: 14

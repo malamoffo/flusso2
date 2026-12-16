@@ -119,13 +119,12 @@ class RedditRepository(private val db: FlussoDatabase) {
         cursorsBySubreddit.clear()
         val subs = subredditDao.getAll()
         if (subs.isNotEmpty()) {
-            val existingMap = postDao.getAll().associateBy { it.id }
             val semaphore = Semaphore(3)
             coroutineScope {
                 subs.map { sub ->
                     async {
                         semaphore.withPermit {
-                            runCatching { fetchSubredditPosts(sub, sort, after = null, preloadedExistingMap = existingMap) }
+                            runCatching { fetchSubredditPosts(sub, sort, after = null) }
                         }
                     }
                 }.awaitAll()
@@ -138,14 +137,13 @@ class RedditRepository(private val db: FlussoDatabase) {
     suspend fun loadMore(sort: RedditSort) = withContext(Dispatchers.IO) {
         val subs = subredditDao.getAll()
         if (subs.isEmpty()) return@withContext
-        val existingMap = postDao.getAll().associateBy { it.id }
         val semaphore = Semaphore(3)
         coroutineScope {
             subs.map { sub ->
                 async {
                     val after = cursorsBySubreddit[sub.name.lowercase(Locale.ROOT)] ?: return@async
                     semaphore.withPermit {
-                        runCatching { fetchSubredditPosts(sub, sort, after = after, preloadedExistingMap = existingMap) }
+                        runCatching { fetchSubredditPosts(sub, sort, after = after) }
                     }
                 }
             }.awaitAll()
@@ -155,12 +153,10 @@ class RedditRepository(private val db: FlussoDatabase) {
     private suspend fun fetchSubredditPosts(
         subreddit: SubredditEntity,
         sort: RedditSort,
-        after: String?,
-        preloadedExistingMap: Map<String, RedditPostEntity>? = null
+        after: String?
     ): List<RedditPostEntity> {
         val sortParam = if (sort == RedditSort.HOT) "hot" else "new"
         val cursor = after?.let { if (it.startsWith("t3_")) it else "t3_$it" }
-        val existingMap = preloadedExistingMap ?: postDao.getAll().associateBy { it.id }
 
         // Strategy 1: JSON endpoints (old.reddit -> api.reddit -> www.reddit)
         val jsonUrls = listOf(
@@ -172,11 +168,11 @@ class RedditRepository(private val db: FlussoDatabase) {
         for (url in jsonUrls) {
             val parsed = runCatching {
                 val res = FlussoHttpClient.fetchText(url, isRss = false)
-                parseRedditListingJson(res.body, subreddit, existingMap)
+                parseRedditListingJson(res.body, subreddit, emptyMap())
             }.getOrNull()
             if (parsed != null && parsed.first.isNotEmpty()) {
                 parsed.second?.let { cursorsBySubreddit[subreddit.name.lowercase(Locale.ROOT)] = it }
-                postDao.upsertAll(parsed.first)
+                postDao.upsertPreservingUserStatus(parsed.first)
                 subredditDao.upsert(subreddit.copy(lastFetched = System.currentTimeMillis()))
                 return parsed.first
             }
@@ -186,11 +182,11 @@ class RedditRepository(private val db: FlussoDatabase) {
         val htmlListing = runCatching {
             val htmlUrl = "https://old.reddit.com/r/${subreddit.name}/$sortParam/${cursor?.let { "?after=$it" } ?: ""}"
             val res = FlussoHttpClient.fetchText(htmlUrl, isRss = false)
-            parseOldRedditHtmlListing(res.body, subreddit, existingMap)
+            parseOldRedditHtmlListing(res.body, subreddit, emptyMap())
         }.getOrNull()
         if (htmlListing != null && htmlListing.first.isNotEmpty()) {
             htmlListing.second?.let { cursorsBySubreddit[subreddit.name.lowercase(Locale.ROOT)] = it }
-            postDao.upsertAll(htmlListing.first)
+            postDao.upsertPreservingUserStatus(htmlListing.first)
             subredditDao.upsert(subreddit.copy(lastFetched = System.currentTimeMillis()))
             return htmlListing.first
         }
@@ -206,10 +202,10 @@ class RedditRepository(private val db: FlussoDatabase) {
                 isRss = true
             )
             if (res.notModified) return emptyList()
-            val list = parseRedditAtom(res.body, subreddit, existingMap)
+            val list = parseRedditAtom(res.body, subreddit, emptyMap())
             if (list.isNotEmpty()) {
                 val enriched = batchEnrichStats(list)
-                postDao.upsertAll(enriched)
+                postDao.upsertPreservingUserStatus(enriched)
                 subredditDao.upsert(
                     subreddit.copy(
                         lastFetched = System.currentTimeMillis(),
@@ -246,14 +242,14 @@ class RedditRepository(private val db: FlussoDatabase) {
                     }
                 })
             )
-            val parsed = parseRedditListingJson(wrapped.toString(), subreddit, existingMap).first
+            val parsed = parseRedditListingJson(wrapped.toString(), subreddit, emptyMap()).first
             if (parsed.isNotEmpty()) {
                 val minEpoch = (parsed.minOfOrNull { it.createdUtc } ?: System.currentTimeMillis()) / 1000L
                 cursorsBySubreddit[subreddit.name.lowercase(Locale.ROOT)] = "epoch:$minEpoch"
                 val ordered = if (sort == RedditSort.HOT) {
                     parsed.sortedByDescending { it.score + it.numComments * 2 }
                 } else parsed
-                postDao.upsertAll(ordered)
+                postDao.upsertPreservingUserStatus(ordered)
                 subredditDao.upsert(subreddit.copy(lastFetched = System.currentTimeMillis()))
                 ordered
             } else emptyList()
@@ -262,7 +258,7 @@ class RedditRepository(private val db: FlussoDatabase) {
         return arcticRes
     }
 
-    private fun parseRedditListingJson(
+    internal fun parseRedditListingJson(
         body: String,
         subreddit: SubredditEntity,
         existingMap: Map<String, RedditPostEntity>
@@ -388,7 +384,7 @@ class RedditRepository(private val db: FlussoDatabase) {
         return out to nextAfter
     }
 
-    private fun parseRedditAtom(
+    internal fun parseRedditAtom(
         xml: String,
         subreddit: SubredditEntity,
         existingMap: Map<String, RedditPostEntity>
@@ -588,7 +584,7 @@ class RedditRepository(private val db: FlussoDatabase) {
             RedditCommentsResult(emptyList())
         }
 
-    private fun parseCommentChildrenJson(children: JSONArray, depth: Int): List<RedditComment> {
+    internal fun parseCommentChildrenJson(children: JSONArray, depth: Int): List<RedditComment> {
         val out = mutableListOf<RedditComment>()
         for (i in 0 until children.length()) {
             val child = children.optJSONObject(i) ?: continue

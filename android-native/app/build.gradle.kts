@@ -5,9 +5,31 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+val releaseKeystorePath = System.getenv("FLUSSO_KEYSTORE_PATH")?.trim().orEmpty()
+val releaseKeystorePassword = System.getenv("FLUSSO_KEYSTORE_PASSWORD").orEmpty()
+val releaseKeyAlias = System.getenv("FLUSSO_KEY_ALIAS")?.trim().orEmpty()
+val releaseKeyPassword = System.getenv("FLUSSO_KEY_PASSWORD").orEmpty()
+
+val missingReleaseSigningVars = buildList {
+    if (releaseKeystorePath.isBlank()) add("FLUSSO_KEYSTORE_PATH")
+    if (releaseKeystorePassword.isBlank()) add("FLUSSO_KEYSTORE_PASSWORD")
+    if (releaseKeyAlias.isBlank()) add("FLUSSO_KEY_ALIAS")
+    if (releaseKeyPassword.isBlank()) add("FLUSSO_KEY_PASSWORD")
+}
+val hasReleaseKeystoreFile = releaseKeystorePath.isNotBlank() && file(releaseKeystorePath).isFile
+val hasCompleteReleaseSigning = missingReleaseSigningVars.isEmpty() && hasReleaseKeystoreFile
+
+val enableMinifiedSmokeTests = providers.gradleProperty("enableMinifiedSmokeTests").orNull == "true"
+val requestedTestSuite = providers.gradleProperty("testSuite").orNull
+
 android {
     namespace = "com.flusso.app"
     compileSdk = 35
+    testBuildType = if (enableMinifiedSmokeTests) "release" else "debug"
 
     defaultConfig {
         applicationId = "com.flusso.app"
@@ -19,16 +41,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    val releaseKeystorePath = System.getenv("FLUSSO_KEYSTORE_PATH")
-    val releaseKeystorePassword = System.getenv("FLUSSO_KEYSTORE_PASSWORD")
-    val releaseKeyAlias = System.getenv("FLUSSO_KEY_ALIAS")
-    val releaseKeyPassword = System.getenv("FLUSSO_KEY_PASSWORD") ?: releaseKeystorePassword
-
     signingConfigs {
-        if (!releaseKeystorePath.isNullOrBlank() &&
-            !releaseKeystorePassword.isNullOrBlank() &&
-            !releaseKeyAlias.isNullOrBlank()
-        ) {
+        if (hasCompleteReleaseSigning) {
             create("release") {
                 storeFile = file(releaseKeystorePath)
                 storePassword = releaseKeystorePassword
@@ -45,7 +59,11 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.findByName("release")
+            signingConfig = if (hasCompleteReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                null
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -67,6 +85,24 @@ android {
         buildConfig = true
     }
 
+    testOptions {
+        unitTests.all { test ->
+            when (requestedTestSuite) {
+                "functional" -> test.useJUnit {
+                    excludeCategories("com.flusso.app.BenchmarkTest")
+                }
+                "benchmark" -> {
+                    test.useJUnit {
+                        includeCategories("com.flusso.app.BenchmarkTest")
+                    }
+                    test.testLogging {
+                        showStandardStreams = true
+                    }
+                }
+            }
+        }
+    }
+
     packaging {
         resources {
             excludes += setOf(
@@ -78,9 +114,43 @@ android {
     }
 }
 
+val verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
+    val missing = missingReleaseSigningVars
+    val keystoreExists = hasReleaseKeystoreFile
+    doLast {
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "Release signing credentials are missing (${missing.joinToString(", ")}). " +
+                    "Configure FLUSSO_KEYSTORE_PATH, FLUSSO_KEYSTORE_PASSWORD, FLUSSO_KEY_ALIAS, and FLUSSO_KEY_PASSWORD before building a distributable release."
+            )
+        }
+        if (!keystoreExists) {
+            throw GradleException(
+                "Release keystore file not found at FLUSSO_KEYSTORE_PATH."
+            )
+        }
+    }
+}
+
+val releaseDistributionTasks = setOf(
+    "preReleaseBuild",
+    "assembleRelease",
+    "bundleRelease",
+    "packageRelease",
+    "packageReleaseBundle",
+    "signReleaseBundle",
+    "createReleaseApkListingFileRedirect"
+)
+tasks.configureEach {
+    if (name in releaseDistributionTasks) {
+        dependsOn(verifyReleaseSigning)
+    }
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.activity.compose)
 
@@ -109,6 +179,14 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation("net.sf.kxml:kxml2:2.3.0")
+
+    // Instrumentation Smoke Tests (supports minified release variant with CI test key)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.ui.test.junit4)
+    androidTestImplementation(libs.androidx.test.core.ktx)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.kotlinx.coroutines.test)
 
     debugImplementation(libs.androidx.ui.tooling)
 }

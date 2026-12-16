@@ -109,6 +109,12 @@ export async function proxyFetch(
   }
 
   if (!res.ok) {
+    if (res.status === 429 || res.status === 503) {
+      const retryHeader = res.headers.get('Retry-After');
+      const retrySec = retryHeader ? parseInt(retryHeader, 10) : 1;
+      const waitMs = isNaN(retrySec) ? 1000 : Math.min(Math.max(retrySec, 1) * 1000, 8000);
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
     throw new Error(`Feed HTTP ${res.status}`);
   }
 

@@ -120,8 +120,13 @@ object FlussoHttpClient {
                         )
                     }
 
-                    if (isReddit && (response.code == 403 || response.code == 429) && attempt < userAgents.lastIndex) {
-                        if (response.code == 429) delay(300)
+                    if ((response.code == 429 || response.code == 503) && attempt < userAgents.lastIndex) {
+                        val retryHeader = response.header("Retry-After")
+                        val retrySeconds = retryHeader?.toLongOrNull()?.coerceIn(1L, 10L) ?: 1L
+                        delay(retrySeconds * 1000L)
+                        lastException = IOException("HTTP ${response.code} (Retry-After: ${retryHeader ?: "${retrySeconds}s"})")
+                    } else if (isReddit && response.code == 403 && attempt < userAgents.lastIndex) {
+                        delay(400)
                         lastException = IOException("Reddit HTTP ${response.code}")
                     } else {
                         throw IOException("HTTP ${response.code} for $safeUrl")
@@ -129,7 +134,7 @@ object FlussoHttpClient {
                 }
             } catch (e: IOException) {
                 lastException = e
-                if (!isReddit || attempt == userAgents.lastIndex) {
+                if (attempt == userAgents.lastIndex) {
                     throw e
                 }
             }

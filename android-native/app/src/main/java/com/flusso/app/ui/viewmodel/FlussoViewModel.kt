@@ -143,13 +143,14 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
     private var readerLoadJob: Job? = null
     private var redditCommentsJob: Job? = null
 
+    val refreshProgress: StateFlow<RefreshProgress?> = rssRepository.progress
+
     private val dataFlow = combine(
         rssRepository.feedsFlow,
         rssRepository.articlesFlow,
-        rssRepository.progress,
         redditRepository.subredditsFlow,
         redditRepository.postsFlow
-    ) { feeds, articles, progress, subreddits, redditPosts ->
+    ) { feeds, articles, subreddits, redditPosts ->
         var unreadCount = 0
         var savedCount = 0
         val countsByFeed = HashMap<String, Int>(feeds.size.coerceAtLeast(8))
@@ -177,7 +178,6 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
         DataSnapshot(
             feeds = feeds,
             articles = articles,
-            progress = progress,
             subreddits = subreddits,
             redditPosts = redditPosts,
             unreadCount = unreadCount,
@@ -209,8 +209,9 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
         inputs,
         readerInputs,
         dataFlow,
-        diagnosticsFlow
-    ) { ui, reader, data, diag ->
+        diagnosticsFlow,
+        rssRepository.progress
+    ) { ui, reader, data, diag, progress ->
         val settings = diag.settings
         val query = ui.searchQuery.trim().lowercase()
         val hasQuery = query.isNotEmpty()
@@ -278,8 +279,8 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
             searchQuery = ui.searchQuery,
             selectedSourceId = ui.selectedSourceId,
             selectedEvidenza = ui.selectedEvidenza,
-            isRefreshing = data.progress != null || ui.isRedditRefreshing,
-            refreshProgress = data.progress,
+            isRefreshing = progress != null || ui.isRedditRefreshing,
+            refreshProgress = progress,
             feeds = data.feeds,
             inboxArticles = filteredInbox,
             savedArticles = savedList,
@@ -811,7 +812,6 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
 private data class DataSnapshot(
     val feeds: List<FeedEntity>,
     val articles: List<ArticleEntity>,
-    val progress: RefreshProgress?,
     val subreddits: List<SubredditEntity>,
     val redditPosts: List<RedditPostEntity>,
     val unreadCount: Int,

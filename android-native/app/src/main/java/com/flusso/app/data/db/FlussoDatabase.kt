@@ -11,6 +11,8 @@ import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.flusso.app.data.model.ArticleContentEntity
 import com.flusso.app.data.model.ArticleEntity
 import com.flusso.app.data.model.EvidenzaLevel
@@ -62,6 +64,15 @@ interface ArticleDao {
     @Query("SELECT * FROM articles ORDER BY pubDate DESC, id DESC")
     fun observeAll(): Flow<List<ArticleEntity>>
 
+    @Query("SELECT * FROM articles WHERE (:unreadOnly = 0 OR isRead = 0) AND (:feedId = 'all' OR feedId = :feedId) AND (:evidenza = 'ALL' OR evidenza = :evidenza) ORDER BY pubDate DESC, id DESC")
+    fun observeInbox(unreadOnly: Boolean, feedId: String, evidenza: String): Flow<List<ArticleEntity>>
+
+    @Query("SELECT * FROM articles WHERE isFavorite = 1 ORDER BY pubDate DESC, id DESC")
+    fun observeSaved(): Flow<List<ArticleEntity>>
+
+    @Query("SELECT * FROM articles WHERE title LIKE '%' || :query || '%' OR contentSnippet LIKE '%' || :query || '%' ORDER BY pubDate DESC")
+    fun searchArticles(query: String): Flow<List<ArticleEntity>>
+
     @Query("SELECT COUNT(*) FROM articles WHERE isRead = 0")
     fun observeUnreadCount(): Flow<Int>
 
@@ -74,8 +85,36 @@ interface ArticleDao {
     @Query("SELECT * FROM articles WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): ArticleEntity?
 
+    @Query("SELECT * FROM articles WHERE link = :link LIMIT 1")
+    suspend fun getByLink(link: String): ArticleEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(article: ArticleEntity)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(articles: List<ArticleEntity>)
+
+    /**
+     * Atomically merges incoming sync articles without overwriting user-toggled favorite or read status.
+     */
+    @Transaction
+    suspend fun upsertPreservingUserStatus(articles: List<ArticleEntity>) {
+        for (art in articles) {
+            val existing = getByLink(art.link)
+            if (existing != null) {
+                upsert(
+                    art.copy(
+                        id = existing.id,
+                        isRead = existing.isRead,
+                        readAt = existing.readAt,
+                        isFavorite = existing.isFavorite
+                    )
+                )
+            } else {
+                upsert(art)
+            }
+        }
+    }
 
     @Query("UPDATE articles SET isRead = :isRead, readAt = :readAt WHERE id = :id")
     suspend fun setRead(id: String, isRead: Boolean, readAt: Long?)
@@ -88,6 +127,9 @@ interface ArticleDao {
 
     @Query("UPDATE articles SET isFavorite = :isFavorite WHERE id = :id")
     suspend fun setFavorite(id: String, isFavorite: Boolean)
+
+    @Query("DELETE FROM articles WHERE feedId = :feedId AND isFavorite = 0")
+    suspend fun deleteNonFavoritesByFeedId(feedId: String)
 
     @Query("DELETE FROM articles WHERE feedId = :feedId")
     suspend fun deleteByFeedId(feedId: String)
@@ -116,14 +158,46 @@ interface RedditPostDao {
     @Query("SELECT * FROM reddit_posts ORDER BY createdUtc DESC")
     fun observeAll(): Flow<List<RedditPostEntity>>
 
+    @Query("SELECT * FROM reddit_posts WHERE (:subredditName = 'all' OR subredditName = :subredditName COLLATE NOCASE) ORDER BY createdUtc DESC")
+    fun observeBySubreddit(subredditName: String): Flow<List<RedditPostEntity>>
+
     @Query("SELECT COUNT(*) FROM reddit_posts WHERE isRead = 0")
     fun observeUnreadCount(): Flow<Int>
 
     @Query("SELECT * FROM reddit_posts")
     suspend fun getAll(): List<RedditPostEntity>
 
+    @Query("SELECT * FROM reddit_posts WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): RedditPostEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(post: RedditPostEntity)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(posts: List<RedditPostEntity>)
+
+    /**
+     * Atomically merges incoming reddit posts without overwriting user-toggled favorite or read status.
+     */
+    @Transaction
+    suspend fun upsertPreservingUserStatus(posts: List<RedditPostEntity>) {
+        for (post in posts) {
+            val existing = getById(post.id)
+            if (existing != null) {
+                upsert(
+                    post.copy(
+                        score = maxOf(post.score, existing.score),
+                        numComments = maxOf(post.numComments, existing.numComments),
+                        isRead = existing.isRead,
+                        readAt = existing.readAt,
+                        isFavorite = existing.isFavorite
+                    )
+                )
+            } else {
+                upsert(post)
+            }
+        }
+    }
 
     @Query("UPDATE reddit_posts SET isRead = :isRead, readAt = :readAt WHERE id = :id")
     suspend fun setRead(id: String, isRead: Boolean, readAt: Long?)
@@ -136,6 +210,9 @@ interface RedditPostDao {
 
     @Query("UPDATE reddit_posts SET score = :score, numComments = :numComments WHERE id = :id")
     suspend fun updateStats(id: String, score: Int, numComments: Int)
+
+    @Query("DELETE FROM reddit_posts WHERE subredditId = :subredditId AND isFavorite = 0")
+    suspend fun deleteNonFavoritesBySubredditId(subredditId: String)
 
     @Query("DELETE FROM reddit_posts WHERE subredditId = :subredditId")
     suspend fun deleteBySubredditId(subredditId: String)
@@ -151,6 +228,9 @@ interface ArticleContentDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(content: ArticleContentEntity)
+
+    @Query("DELETE FROM article_contents WHERE id IN (SELECT id FROM articles WHERE feedId = :feedId AND isFavorite = 0)")
+    suspend fun deleteNonFavoritesByFeedId(feedId: String)
 
     @Query("DELETE FROM article_contents WHERE id IN (SELECT id FROM articles WHERE feedId = :feedId)")
     suspend fun deleteByFeedId(feedId: String)
@@ -200,8 +280,8 @@ interface KvDao {
         RefreshLogEntity::class,
         KvEntity::class
     ],
-    version = 1,
-    exportSchema = false
+    version = 2,
+    exportSchema = true
 )
 @TypeConverters(FlussoConverters::class)
 abstract class FlussoDatabase : RoomDatabase() {
@@ -216,18 +296,29 @@ abstract class FlussoDatabase : RoomDatabase() {
 
     @Transaction
     open suspend fun removeFeedCascade(feedId: String) {
-        articleContentDao().deleteByFeedId(feedId)
-        articleDao().deleteByFeedId(feedId)
+        articleContentDao().deleteNonFavoritesByFeedId(feedId)
+        articleDao().deleteNonFavoritesByFeedId(feedId)
         feedDao().deleteById(feedId)
     }
 
     @Transaction
     open suspend fun removeSubredditCascade(subredditId: String) {
-        redditPostDao().deleteBySubredditId(subredditId)
+        redditPostDao().deleteNonFavoritesBySubredditId(subredditId)
         subredditDao().deleteById(subredditId)
     }
 
     companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_articles_isFavorite_pubDate` ON `articles` (`isFavorite`, `pubDate`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_articles_isRead_pubDate` ON `articles` (`isRead`, `pubDate`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_articles_feedId_isRead_pubDate` ON `articles` (`feedId`, `isRead`, `pubDate`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reddit_posts_isFavorite_createdUtc` ON `reddit_posts` (`isFavorite`, `createdUtc`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reddit_posts_isRead_createdUtc` ON `reddit_posts` (`isRead`, `createdUtc`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reddit_posts_subredditId_isRead_createdUtc` ON `reddit_posts` (`subredditId`, `isRead`, `createdUtc`)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: FlussoDatabase? = null
 
@@ -238,7 +329,7 @@ abstract class FlussoDatabase : RoomDatabase() {
                     FlussoDatabase::class.java,
                     "flusso2.db"
                 )
-                    .fallbackToDestructiveMigration()
+                    .addMigrations(MIGRATION_1_2)
                     .build()
                     .also { INSTANCE = it }
             }

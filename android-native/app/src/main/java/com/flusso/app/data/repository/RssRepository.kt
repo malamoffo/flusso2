@@ -58,8 +58,8 @@ class RssRepository(private val db: FlussoDatabase) {
         }
 
         db.feedDao().upsert(feedToSave)
-        if (mergedArticles.isNotEmpty()) {
-            db.articleDao().upsertAll(mergedArticles)
+        if (parsed.articles.isNotEmpty()) {
+            db.articleDao().upsertPreservingUserStatus(parsed.articles)
         }
         feedToSave
     }
@@ -73,7 +73,6 @@ class RssRepository(private val db: FlussoDatabase) {
         val bytesDownloaded = AtomicLong(0L)
         _progress.value = RefreshProgress(current = 0, total = total, status = "Updating feeds...", bytesDownloaded = 0L)
 
-        val existingArticlesMap = db.articleDao().getAll().associateBy { it.link }
         val semaphore = Semaphore(8)
         val threeDaysMs = 3L * 24 * 60 * 60 * 1000
 
@@ -105,23 +104,10 @@ class RssRepository(private val db: FlussoDatabase) {
                                         sinceDate = sinceDate
                                     )
 
-                                    val toSave = parsed.articles.map { newArt ->
-                                        val existing = existingArticlesMap[newArt.link]
-                                        if (existing != null) {
-                                            newArt.copy(
-                                                id = existing.id,
-                                                isRead = existing.isRead,
-                                                readAt = existing.readAt,
-                                                isFavorite = existing.isFavorite
-                                            )
-                                        } else {
-                                            newArt
-                                        }
+                                    if (parsed.articles.isNotEmpty()) {
+                                        db.articleDao().upsertPreservingUserStatus(parsed.articles)
                                     }
-                                    if (toSave.isNotEmpty()) {
-                                        db.articleDao().upsertAll(toSave)
-                                    }
-                                    val latestArticleDate = toSave.maxOfOrNull { it.pubDate } ?: feed.lastArticleDate
+                                    val latestArticleDate = parsed.articles.maxOfOrNull { it.pubDate } ?: feed.lastArticleDate
                                     db.feedDao().upsert(
                                         feed.copy(
                                             lastFetched = System.currentTimeMillis(),

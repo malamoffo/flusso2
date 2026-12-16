@@ -115,20 +115,20 @@ The repository comes pre-configured with automated GitHub workflows:
 | Workflow | Trigger | Description |
 |---|---|---|
 | **`android-ci.yml`** | Push / PR to `main` | Runs Android Lint, unit tests, and performance benchmarks. |
-| **`release.yml`** | Tag push (`v*`) or manual trigger | Builds optimized release APK & AAB, attaches them to a new GitHub Release with release notes. |
+| **`release.yml`** | Tag push (`v*`) or manual trigger | Builds and verifies the signed release APK, attaching it to a new GitHub Release with release notes. |
 | **`web-ci.yml`** | Push / PR on web files | Validates TypeScript types and bundles the web preview app. |
 | **`cleanup.yml`** | Domenica 00:00 UTC o manuale | Pulizia unificata di vecchie esecuzioni di workflow e artefatti di build con parametri personalizzabili. |
 | **`codeql.yml`** | Sabato 22:26 UTC o manuale | Analisi di sicurezza statica CodeQL (Kotlin, TypeScript, GitHub Actions). |
 
-### Setting up Release Signing (Optional)
+### Setting up Release Signing & Versioning (Required for Releases)
 
-In your GitHub repository settings under **Settings > Secrets and variables > Actions**, you can optionally add:
+In your GitHub repository settings under **Settings > Secrets and variables > Actions**, configure:
 - `KEYSTORE_BASE64`: Base64-encoded Android release keystore.
 - `KEYSTORE_PASSWORD`: Keystore password.
-- `KEY_ALIAS`: Key alias name.
-- `KEY_PASSWORD`: Key password.
+- `KEY_ALIAS`: Key alias name (defaults to `flusso2` if omitted).
+- `KEY_PASSWORD`: Key password (defaults to `KEYSTORE_PASSWORD` if omitted).
 
-If no secrets are configured, the release workflow will produce the release APK directly.
+Release builds (`assembleRelease` / `bundleRelease`) fail immediately if signing credentials are missing, while debug builds and local unit tests work without secrets. Every release enforces monotonic `versionCode` and publishes `flusso2.apk.sha256` alongside `flusso2.apk` (see [`android-native/VERSIONING.md`](android-native/VERSIONING.md)).
 
 ---
 

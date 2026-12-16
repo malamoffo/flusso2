@@ -1,18 +1,32 @@
 # Proguard rules for flusso2 (Kotlin / Jetpack Compose)
-# Kept minimal so R8 full mode can shrink, devirtualize, and inline code aggressively.
+# R8 full mode and resource shrinking stay enabled; only targeted runtime-reflective entry points are kept.
 
-# Keep Room generated database implementation
--keep class * extends androidx.room.RoomDatabase
+# Room: keep generated Database implementation constructor and abstract DAO accessors
+-keep class * extends androidx.room.RoomDatabase {
+    public <init>();
+}
+-keepclassmembers class * extends androidx.room.RoomDatabase {
+    abstract *;
+}
 -dontwarn androidx.room.paging.**
 
-# OkHttp & Okio
+# OkHttp & Okio (suppress optional JDK / BouncyCastle platform probe warnings)
 -dontwarn okhttp3.**
 -dontwarn okio.**
+-dontwarn org.codehaus.mojo.animal_sniffer.IgnoreJRERequirement
 
-# Coil image loader (consumer rules are bundled in coil AARs)
+# Coil 3: keep Application SingletonImageLoader.Factory entry point
+-keepnames interface coil3.SingletonImageLoader$Factory
+-keepclassmembers class * implements coil3.SingletonImageLoader$Factory {
+    <methods>;
+}
 -dontwarn coil3.**
 
-# Keep WorkManager workers
+# WorkManager: keep workers instantiated via reflection
 -keep public class * extends androidx.work.ListenableWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
+
+# Serialization / TypeConverters: keep enum constant names resolved via Enum.valueOf(...)
+-keepclassmembers enum com.flusso.app.data.model.EvidenzaLevel { *; }
+-keepclassmembers enum com.flusso.app.data.model.SwipeAction { *; }

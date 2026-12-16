@@ -53,7 +53,10 @@ data class FeedEntity(
         Index(value = ["pubDate"]),
         Index(value = ["isRead"]),
         Index(value = ["isFavorite"]),
-        Index(value = ["link"])
+        Index(value = ["link"]),
+        Index(value = ["isFavorite", "pubDate"]),
+        Index(value = ["isRead", "pubDate"]),
+        Index(value = ["feedId", "isRead", "pubDate"])
     ]
 )
 data class ArticleEntity(
@@ -94,7 +97,10 @@ data class SubredditEntity(
         Index(value = ["subredditName"]),
         Index(value = ["createdUtc"]),
         Index(value = ["isRead"]),
-        Index(value = ["isFavorite"])
+        Index(value = ["isFavorite"]),
+        Index(value = ["isFavorite", "createdUtc"]),
+        Index(value = ["isRead", "createdUtc"]),
+        Index(value = ["subredditId", "isRead", "createdUtc"])
     ]
 )
 data class RedditPostEntity(

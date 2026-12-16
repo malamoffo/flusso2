@@ -429,8 +429,29 @@ export default function App() {
       setFeeds(ensureUniqueFeeds(updatedFeeds));
       const retentionDays = Math.max(3, settings.articleRetentionDays || 3);
       const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
-      const pruned = mergedArticles.filter((a) => Boolean(a.isFavorite) || a.pubDate >= cutoff);
-      setArticles(ensureUniqueArticles(pruned));
+
+      setArticles((currentArticles) => {
+        const currentMap = new Map(currentArticles.map((a) => [a.link, a]));
+        for (const art of mergedArticles) {
+          const old = currentMap.get(art.link);
+          if (old) {
+            currentMap.set(art.link, {
+              ...art,
+              id: old.id,
+              isRead: old.isRead,
+              readAt: old.readAt,
+              isFavorite: old.isFavorite,
+            });
+          } else {
+            currentMap.set(art.link, art);
+          }
+        }
+        return ensureUniqueArticles(
+          Array.from(currentMap.values()).filter(
+            (a) => Boolean(a.isFavorite) || a.pubDate >= cutoff
+          )
+        );
+      });
 
       const errs = updatedFeeds
         .filter((f) => f.lastRefreshStatus === 'error' && f.error)

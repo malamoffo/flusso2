@@ -26,40 +26,22 @@ object FeedDiscovery {
         }
 
         // 1. Check <link rel="alternate" type="application/rss+xml|atom+xml">
-        val doc = Jsoup.parse(initial.body, normalizedUrl)
-        val alternateLinks = doc.select("link[rel=alternate]")
-        for (link in alternateLinks) {
-            val type = link.attr("type").lowercase()
-            val href = link.absUrl("href").ifBlank { link.attr("href") }
-            if (href.isNotBlank() && (type.contains("rss") || type.contains("atom") || type.contains("xml"))) {
-                return resolveCandidate(href, normalizedUrl)
-            }
+        val alternateCandidates = extractAlternateFeedLinks(initial.body, normalizedUrl)
+        if (alternateCandidates.isNotEmpty()) {
+            return alternateCandidates.first()
         }
 
         // 2. Check <a> links pointing to RSS/Atom feeds
-        val anchors = doc.select("a[href]")
-        for (a in anchors) {
-            val href = a.absUrl("href").ifBlank { a.attr("href") }
-            val title = a.attr("title").lowercase()
-            val text = a.text().lowercase()
-            val looksLikeLink = title.contains("rss") || title.contains("feed") || title.contains("atom") ||
-                text.contains("rss") || text.contains("feed") || text.contains("atom") ||
-                href.matches(Regex(".*\\.(xml|rss|atom)(\\?.*)?$", RegexOption.IGNORE_CASE)) ||
-                href.contains("/rss", ignoreCase = true) || href.contains("/feed", ignoreCase = true)
-
-            if (href.isNotBlank() && looksLikeLink) {
-                val candidate = resolveCandidate(href, normalizedUrl)
-                val probe = runCatching { FlussoHttpClient.fetchText(candidate, isRss = true) }.getOrNull()
-                if (probe != null && looksLikeFeedXml(probe.body.trimStart())) {
-                    return candidate
-                }
+        val anchorCandidates = extractAnchorFeedCandidates(initial.body, normalizedUrl)
+        for (candidate in anchorCandidates) {
+            val probe = runCatching { FlussoHttpClient.fetchText(candidate, isRss = true) }.getOrNull()
+            if (probe != null && looksLikeFeedXml(probe.body.trimStart())) {
+                return candidate
             }
         }
 
         // 3. Probe standard feed paths
-        val base = if (normalizedUrl.endsWith("/")) normalizedUrl else "$normalizedUrl/"
-        for (path in commonPaths) {
-            val candidate = resolveCandidate(path, base)
+        for (candidate in buildCommonProbeUrls(normalizedUrl)) {
             val probe = runCatching { FlussoHttpClient.fetchText(candidate, isRss = true) }.getOrNull()
             if (probe != null && looksLikeFeedXml(probe.body.trimStart())) {
                 return candidate
@@ -69,7 +51,45 @@ object FeedDiscovery {
         return normalizedUrl
     }
 
-    private fun normalizeInputUrl(input: String): String {
+    internal fun extractAlternateFeedLinks(html: String, baseUrl: String): List<String> {
+        val doc = Jsoup.parse(html, baseUrl)
+        return doc.select("link[rel=alternate]").mapNotNull { link ->
+            val type = link.attr("type").lowercase()
+            val href = link.absUrl("href").ifBlank { link.attr("href") }
+            if (href.isNotBlank() && (type.contains("rss") || type.contains("atom") || type.contains("xml"))) {
+                resolveCandidate(href, baseUrl)
+            } else {
+                null
+            }
+        }
+    }
+
+    internal fun extractAnchorFeedCandidates(html: String, baseUrl: String): List<String> {
+        val doc = Jsoup.parse(html, baseUrl)
+        val anchorFeedRegex = Regex(".*\\.(xml|rss|atom)(\\?.*)?$", RegexOption.IGNORE_CASE)
+        return doc.select("a[href]").mapNotNull { a ->
+            val href = a.absUrl("href").ifBlank { a.attr("href") }
+            val title = a.attr("title").lowercase()
+            val text = a.text().lowercase()
+            val looksLikeLink = title.contains("rss") || title.contains("feed") || title.contains("atom") ||
+                text.contains("rss") || text.contains("feed") || text.contains("atom") ||
+                anchorFeedRegex.matches(href) ||
+                href.contains("/rss", ignoreCase = true) || href.contains("/feed", ignoreCase = true)
+
+            if (href.isNotBlank() && looksLikeLink) {
+                resolveCandidate(href, baseUrl)
+            } else {
+                null
+            }
+        }.distinct()
+    }
+
+    internal fun buildCommonProbeUrls(normalizedUrl: String): List<String> {
+        val base = if (normalizedUrl.endsWith("/")) normalizedUrl else "$normalizedUrl/"
+        return commonPaths.map { path -> resolveCandidate(path, base) }
+    }
+
+    internal fun normalizeInputUrl(input: String): String {
         val trimmed = input.trim()
         return if (trimmed.startsWith("http://", ignoreCase = true) ||
             trimmed.startsWith("https://", ignoreCase = true)
@@ -80,13 +100,14 @@ object FeedDiscovery {
         }
     }
 
-    private fun looksLikeFeedXml(content: String): Boolean {
-        return content.startsWith("<?xml") ||
-            content.startsWith("<rss", ignoreCase = true) ||
-            content.startsWith("<feed", ignoreCase = true)
+    internal fun looksLikeFeedXml(content: String): Boolean {
+        val trimmed = content.trimStart()
+        return trimmed.startsWith("<?xml") ||
+            trimmed.startsWith("<rss", ignoreCase = true) ||
+            trimmed.startsWith("<feed", ignoreCase = true)
     }
 
-    private fun resolveCandidate(href: String, base: String): String {
+    internal fun resolveCandidate(href: String, base: String): String {
         return try {
             URI(base).resolve(href).toString()
         } catch (_: Exception) {

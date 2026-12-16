@@ -49,7 +49,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +66,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.flusso.app.data.model.ArticleEntity
 import com.flusso.app.data.model.RedditPostEntity
@@ -94,7 +94,7 @@ fun MainShellScreen(
     pureBlack: Boolean = true,
     onExitApp: () -> Unit = {}
 ) {
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val pagerState = rememberPagerState(
         initialPage = FlussoSection.INBOX.index,
         pageCount = { FlussoSection.entries.size }
@@ -517,7 +517,7 @@ private fun RedditSectionList(
                     onImageClick = onImageClick
                 )
             }
-            item {
+            item(key = "reddit_load_more_footer", contentType = "footer") {
                 LaunchedEffect(posts.size) {
                     onLoadMore()
                 }
