@@ -19,10 +19,33 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val releaseKeystorePath = System.getenv("FLUSSO_KEYSTORE_PATH")
+    val releaseKeystorePassword = System.getenv("FLUSSO_KEYSTORE_PASSWORD")
+    val releaseKeyAlias = System.getenv("FLUSSO_KEY_ALIAS")
+    val releaseKeyPassword = System.getenv("FLUSSO_KEY_PASSWORD") ?: releaseKeystorePassword
+
+    signingConfigs {
+        if (!releaseKeystorePath.isNullOrBlank() &&
+            !releaseKeystorePassword.isNullOrBlank() &&
+            !releaseKeyAlias.isNullOrBlank()
+        ) {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

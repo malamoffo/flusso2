@@ -42,7 +42,7 @@ jobs:
       if: matrix.language == 'java-kotlin'
       uses: gradle/actions/setup-gradle@v6
       with:
-        gradle-version: '8.11.1'
+        gradle-version: '8.14.9'
         cache-read-only: false
 
     - name: Ensure gradlew is executable

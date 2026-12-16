@@ -46,9 +46,9 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.FormatListBulleted
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
@@ -440,7 +440,7 @@ fun SettingsSheet(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         MainSettingsNavCard(
-                            icon = Icons.Rounded.FormatListBulleted,
+                            icon = Icons.AutoMirrored.Rounded.FormatListBulleted,
                             title = "Subscriptions",
                             subtitle = "${feeds.size} feed RSS · ${subreddits.size} subreddit · OPML/JSON",
                             accentColor = accentColor,
@@ -1259,7 +1259,7 @@ private fun FeedDetailsPanel(
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color(0xFF1F2937))
             ) {
-                Icon(Icons.Rounded.OpenInNew, contentDescription = "Apri sito", tint = Color.White)
+                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Apri sito", tint = Color.White)
             }
         }
 
@@ -1622,7 +1622,7 @@ private fun AboutSettingsPanel(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("GitHub Repository", color = Color.White, fontWeight = FontWeight.Medium)
-            Icon(Icons.Rounded.OpenInNew, contentDescription = null, tint = Color(0xFF9CA3AF), modifier = Modifier.size(18.dp))
+            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = Color(0xFF9CA3AF), modifier = Modifier.size(18.dp))
         }
     }
 }

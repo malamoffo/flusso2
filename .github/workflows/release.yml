@@ -42,7 +42,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '8.11.1'
+          gradle-version: '8.14.9'
 
       - name: Ensure gradlew is executable
         run: chmod +x gradlew
@@ -50,67 +50,56 @@ jobs:
       - name: Run Test Verification Suite
         run: ./gradlew testDebugUnitTest
 
-      - name: Build Release APK & Bundle
-        run: |
-          ./gradlew assembleRelease bundleRelease
-
-      - name: Sign APK (if keystore secret exists) or prepare release APK
-        id: sign_app
+      - name: Prepare and Verify Release Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          mkdir -p ../release-artifacts
-          
-          # Find generated APKs
-          APK_PATH=$(find app/build/outputs/apk/release/ -name "*.apk" | head -n 1)
-          AAB_PATH=$(find app/build/outputs/bundle/release/ -name "*.aab" | head -n 1)
-          
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
-            echo "Signing APK with repository keystore..."
-            echo "$KEYSTORE_BASE64" | base64 -d > keystore.jks
-            ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -n 1)
-            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-
-            ALIGNED_APK="app-release-aligned.apk"
-            if [ -n "$ZIPALIGN" ]; then
-              "$ZIPALIGN" -p -f 4 "$APK_PATH" "$ALIGNED_APK"
-            else
-              cp "$APK_PATH" "$ALIGNED_APK"
-            fi
-
-            ALIAS_ARGS=""
-            if [ -n "$KEY_ALIAS" ]; then
-              ALIAS_ARGS="--ks-key-alias $KEY_ALIAS"
-            fi
-
-            "$APKSIGNER" sign --ks keystore.jks \
-              $ALIAS_ARGS \
-              --ks-pass pass:"$KEYSTORE_PASSWORD" \
-              --key-pass pass:"${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" \
-              --out ../release-artifacts/flusso2.apk "$ALIGNED_APK"
-
-            if [ -f "$AAB_PATH" ] && [ -n "$KEY_ALIAS" ]; then
-              cp "$AAB_PATH" ../release-artifacts/flusso2.aab
-              jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
-                -keystore keystore.jks \
-                -storepass "$KEYSTORE_PASSWORD" \
-                -keypass "${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" \
-                ../release-artifacts/flusso2.aab "$KEY_ALIAS"
-            elif [ -f "$AAB_PATH" ]; then
-              cp "$AAB_PATH" ../release-artifacts/flusso2.aab
-            fi
-
-            rm -f keystore.jks "$ALIGNED_APK"
-          else
-            echo "No keystore secret detected. Copying unsigned release APK..."
-            cp "$APK_PATH" ../release-artifacts/flusso2.apk
-            if [ -f "$AAB_PATH" ]; then
-              cp "$AAB_PATH" ../release-artifacts/flusso2.aab
-            fi
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Missing KEYSTORE_BASE64 or KEYSTORE_PASSWORD in GitHub Secrets. Unsigned release APKs cannot be installed on Android."
+            exit 1
           fi
+
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/keystore.jks"
+
+          RESOLVED_ALIAS="${KEY_ALIAS:-flusso2}"
+          keytool -list -keystore "$RUNNER_TEMP/keystore.jks" -storepass "$KEYSTORE_PASSWORD" -alias "$RESOLVED_ALIAS"
+
+          echo "FLUSSO_KEYSTORE_PATH=$RUNNER_TEMP/keystore.jks" >> "$GITHUB_ENV"
+          echo "FLUSSO_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "FLUSSO_KEY_ALIAS=$RESOLVED_ALIAS" >> "$GITHUB_ENV"
+          echo "FLUSSO_KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+
+      - name: Build Signed Release APK & Bundle
+        run: ./gradlew assembleRelease bundleRelease
+
+      - name: Verify and Stage Release Artifacts
+        run: |
+          mkdir -p ../release-artifacts
+
+          APK_PATH=$(find app/build/outputs/apk/release/ -name "*.apk" ! -name "*unsigned*" | head -n 1)
+          AAB_PATH=$(find app/build/outputs/bundle/release/ -name "*.aab" | head -n 1)
+
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "::error::Signed release APK was not generated. Check signing secrets."
+            exit 1
+          fi
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
+          fi
+
+          cp "$APK_PATH" ../release-artifacts/flusso2.apk
+          if [ -n "$AAB_PATH" ] && [ -f "$AAB_PATH" ]; then
+            cp "$AAB_PATH" ../release-artifacts/flusso2.aab
+          fi
+
+      - name: Cleanup Keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/keystore.jks"
 
       - name: Determine Tag and Name
         id: release_info
