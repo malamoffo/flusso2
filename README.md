@@ -114,7 +114,7 @@ The repository comes pre-configured with automated GitHub workflows:
 
 | Workflow | Trigger | Description |
 |---|---|---|
-| **`android-ci.yml`** | Push / PR to `main` | Runs unit tests, lint, benchmarks and builds debug APK artifact. |
+| **`android-ci.yml`** | Push / PR to `main` | Runs Android Lint, unit tests, and performance benchmarks. |
 | **`release.yml`** | Tag push (`v*`) or manual trigger | Builds optimized release APK & AAB, attaches them to a new GitHub Release with release notes. |
 | **`web-ci.yml`** | Push / PR on web files | Validates TypeScript types and bundles the web preview app. |
 | **`cleanup.yml`** | Domenica 00:00 UTC o manuale | Pulizia unificata di vecchie esecuzioni di workflow e artefatti di build con parametri personalizzabili. |

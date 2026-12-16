@@ -137,7 +137,8 @@ function extractPostImage(post: any): string | undefined {
 }
 
 function mapRawRedditPost(p: any, subreddit: Subreddit): RedditPost {
-  const permalink = p.permalink || `/r/${subreddit.name}/comments/${p.id}/`;
+  const originalId = String(p.id || p.name || crypto.randomUUID().slice(0, 10));
+  const permalink = p.permalink || `/r/${subreddit.name}/comments/${originalId}/`;
   const selftextHtml = p.selftext_html
     ? decodeHtmlEntities(p.selftext_html)
     : typeof p.selftext === 'string' && p.selftext.trim()
@@ -145,8 +146,8 @@ function mapRawRedditPost(p: any, subreddit: Subreddit): RedditPost {
       : undefined;
 
   return {
-    id: `${p.subreddit || subreddit.name}/${p.id}`,
-    originalId: p.id,
+    id: `${p.subreddit || subreddit.name}/${originalId}`,
+    originalId,
     subredditId: p.subreddit_id || subreddit.id,
     subredditName: p.subreddit || subreddit.name,
     title: decodeHtmlEntities(p.title || ''),
