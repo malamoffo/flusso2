@@ -135,6 +135,28 @@ jobs:
           echo "expected_version_name=${EXPECTED_VERSION}" >> "$GITHUB_OUTPUT"
           echo "head_commit=${HEAD_COMMIT}" >> "$GITHUB_OUTPUT"
 
+      - name: Sync Version Name in build.gradle.kts with Release Tag
+        env:
+          EXPECTED_VERSION: ${{ steps.release_info.outputs.expected_version_name }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re
+
+          version = os.environ["EXPECTED_VERSION"]
+          build_gradle_path = "app/build.gradle.kts"
+
+          with open(build_gradle_path, "r", encoding="utf-8") as f:
+              content = f.read()
+
+          new_content = re.sub(r'versionName\s*=\s*"[^"]*"', f'versionName = "{version}"', content)
+
+          with open(build_gradle_path, "w", encoding="utf-8") as f:
+              f.write(new_content)
+
+          print(f"Synchronized versionName in {build_gradle_path} to {version}")
+          PY
+
       - name: Run Full Unit Test & Benchmark Suite
         run: |
           set -euo pipefail
