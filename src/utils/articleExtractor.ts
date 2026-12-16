@@ -225,7 +225,7 @@ function extractReadableContent(rawHtml: string, article: Article): ArticleConte
   const doc = new DOMParser().parseFromString(prepared, 'text/html');
   doc
     .querySelectorAll(
-      'script, style, nav, footer, aside, header, noscript, form, button, input, select, textarea, template, svg, canvas, iframe, object, embed, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden, .screen-reader-text, .ads, .advertisement, .social-share, .share-buttons, .sharedaddy, .jp-relatedposts, .related-posts, .newsletter-signup, .comments-area'
+      'script, style, nav, footer, aside, header, noscript, form, button, input, select, textarea, template, svg, canvas, iframe, object, embed, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden, .screen-reader-text, .ads, .advertisement, .social-share, .share-buttons, .sharedaddy, .jp-relatedposts, .related-posts, .newsletter-signup, .comments-area, .sidebar, #sidebar, .widget, .nav-links, .pagination, .author-box, .bio, .cookie-banner, .popup, .modal, .menu, .nav, .footer, .header, .related, .sharing, .social'
     )
     .forEach((n) => n.remove());
 
@@ -274,6 +274,9 @@ function extractReadableContent(rawHtml: string, article: Article): ArticleConte
   }
 
   if (!bestEl) return null;
+
+  // Prune any lingering sidebars or widgets inside bestEl
+  bestEl.querySelectorAll('.sidebar, #sidebar, .widget, .related-posts, .comments-area, .social-share, footer, header, nav, aside').forEach(n => n.remove());
 
   const sanitized = sanitizeArticleHtml(bestEl.innerHTML, article.link, article.title);
   const plainDoc = new DOMParser().parseFromString(sanitized, 'text/html');

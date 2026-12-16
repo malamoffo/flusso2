@@ -936,13 +936,7 @@ export default function App() {
         </div>
 
         {/* Sticky Frosted Header */}
-        <div
-          className={`relative z-20 transition-all duration-300 py-2 ${
-            headerScrolled
-              ? 'bg-black/20 backdrop-blur-xl border-b border-white/5 shadow-lg'
-              : 'bg-transparent border-b border-transparent'
-          }`}
-        >
+        <div className="relative z-20 py-2 bg-black/90 backdrop-blur-2xl border-b border-white/10 shadow-lg transform-gpu will-change-[backdrop-filter]">
           <header className="px-4 flex items-center justify-between">
             <motion.button
               whileTap={{ scale: 0.95 }}
@@ -1397,7 +1391,7 @@ export default function App() {
         </div>
 
         {/* Fixed Bottom Navigation Bar */}
-        <div className="relative z-20 border-t border-white/5 flex justify-around pt-2 pb-3 px-3 bg-black/25 backdrop-blur-xl">
+        <div className="relative z-20 border-t border-white/10 flex justify-around pt-2 pb-3 px-3 bg-black/95 backdrop-blur-2xl shadow-2xl transform-gpu will-change-[backdrop-filter]">
           <motion.button
             whileTap={{ scale: 0.9 }}
             onClick={() => handleBottomBarTap('saved')}

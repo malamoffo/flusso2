@@ -54,7 +54,7 @@ interface SettingsModalProps {
   onClearErrorLogs: () => void;
 }
 
-type TabType = 'main' | 'general' | 'subscriptions' | 'retention' | 'about';
+type TabType = 'main' | 'general' | 'subscriptions' | 'about';
 
 export function SettingsModal({
   isOpen,
@@ -237,14 +237,14 @@ export function SettingsModal({
         {isOpen && (
           <div
             key="settings-modal-overlay"
-            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-md"
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-md transform-gpu will-change-[backdrop-filter]"
           >
           <motion.div
             initial={{ y: '100%', opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: '100%', opacity: 0 }}
-            transition={{ type: 'spring', damping: 25, stiffness: 220 }}
-            className="w-full max-w-lg max-h-[90vh] bg-zinc-950/95 border-t sm:border border-white/10 rounded-t-[28px] sm:rounded-[28px] flex flex-col overflow-hidden shadow-2xl backdrop-blur-2xl text-white"
+            transition={{ type: 'spring', damping: 26, stiffness: 240 }}
+            className="w-full max-w-lg max-h-[60vh] sm:max-h-[66vh] bg-zinc-950/95 border-t border-white/15 rounded-t-[32px] flex flex-col overflow-hidden shadow-2xl backdrop-blur-2xl text-white transform-gpu will-change-[backdrop-filter]"
           >
             {/* Header */}
             <div className="sticky top-0 z-20 flex items-center justify-between p-5 border-b border-white/5 bg-zinc-950/90 backdrop-blur-xl shrink-0">
@@ -278,9 +278,7 @@ export function SettingsModal({
                         ? 'General'
                         : activeTab === 'subscriptions'
                           ? 'Subscriptions'
-                          : activeTab === 'retention'
-                            ? 'Retention'
-                            : 'About flusso2'}
+                          : 'About flusso2'}
                 </h2>
               </div>
               <button
@@ -545,22 +543,6 @@ export function SettingsModal({
                   </button>
 
                   <button
-                    onClick={() => setActiveTab('retention')}
-                    className="w-full flex items-center justify-between p-4 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3.5">
-                      <Clock className="w-5 h-5 text-indigo-400" />
-                      <div className="text-left">
-                        <p className="font-semibold text-sm text-white">Retention</p>
-                        <p className="text-xs text-gray-400">
-                          Pulizia automatica ({settings.articleRetentionDays} giorni)
-                        </p>
-                      </div>
-                    </div>
-                    <ChevronRight className="w-5 h-5 text-gray-500" />
-                  </button>
-
-                  <button
                     onClick={() => setActiveTab('about')}
                     className="w-full flex items-center justify-between p-4 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 transition-colors cursor-pointer"
                   >
@@ -606,43 +588,6 @@ export function SettingsModal({
                       ))}
                     </div>
                   </div>
-                </div>
-              ) : activeTab === 'retention' ? (
-                /* Retention Settings */
-                <div className="space-y-4">
-                  <label className="block text-xs font-bold uppercase tracking-wider text-gray-400">
-                    Data Retention
-                  </label>
-                  <div className="space-y-2">
-                    {[3, 7, 14, 30].map((days) => (
-                      <button
-                        key={days}
-                        onClick={() =>
-                          onUpdateSettings((prev) => ({
-                            ...prev,
-                            articleRetentionDays: days,
-                            redditRetentionDays: days,
-                          }))
-                        }
-                        className={`w-full flex items-center justify-between p-4 rounded-2xl border transition-all cursor-pointer ${
-                          settings.articleRetentionDays === days
-                            ? 'bg-indigo-600/25 border-indigo-500 text-white shadow-lg shadow-indigo-500/15'
-                            : 'bg-white/5 border-white/5 text-gray-300 hover:bg-white/10'
-                        }`}
-                      >
-                        <span className="font-semibold text-sm">
-                          {days} Days {days === 3 ? '(Default)' : ''}
-                        </span>
-                        {settings.articleRetentionDays === days && (
-                          <CheckCircle2 className="w-5 h-5 text-indigo-400" />
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                  <p className="text-xs text-gray-400 leading-relaxed pt-2">
-                    Gli articoli non salvati nei preferiti e più vecchi del periodo di retention vengono rimossi
-                    automaticamente per mantenere l'app scattante e leggera.
-                  </p>
                 </div>
               ) : activeTab === 'subscriptions' ? (
                 /* Subscriptions Tab */

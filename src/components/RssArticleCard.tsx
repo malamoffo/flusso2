@@ -162,11 +162,14 @@ export const RssArticleCard = React.memo(function RssArticleCard({
   const safeImageUrl = !imgFailed ? getSafeUrl(article.imageUrl) : '';
 
   return (
-    <div
+    <motion.div
+      initial={{ opacity: 0, y: 12 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
       data-saved-article={isSavedSection ? 'true' : undefined}
       className="relative w-full px-1 py-0.5"
     >
-      <div className="relative w-full rounded-3xl shadow-md">
+      <div className="relative w-full rounded-3xl shadow-md transform-gpu">
         <article
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -277,6 +280,6 @@ export const RssArticleCard = React.memo(function RssArticleCard({
           </div>
         </article>
       </div>
-    </div>
+    </motion.div>
   );
 });

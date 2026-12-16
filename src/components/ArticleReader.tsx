@@ -12,7 +12,7 @@ import {
 import { getSafeUrl } from '../services/rssEngine';
 import { Article, Feed } from '../types';
 import { ArticleContentData, getOrFetchArticleContent } from '../utils/articleExtractor';
-import { extractArticleImages, RotatingImageCarousel } from './RotatingImageCarousel';
+import { extractArticleImages } from './RotatingImageCarousel';
 
 interface ArticleReaderProps {
   article: Article;
@@ -193,11 +193,17 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
         className="flex-1 overflow-y-auto pb-20"
       >
         {extractedImages.length > 0 && (
-          <RotatingImageCarousel
-            urls={extractedImages}
-            onClick={onImageClick}
-            className="aspect-[16/10] max-h-[420px] border-y border-blue-500/25 mb-7"
-          />
+          <div
+            onClick={() => onImageClick(extractedImages[0])}
+            className="relative w-full aspect-[16/10] max-h-[380px] overflow-hidden rounded-2xl mb-6 bg-black/50 border border-white/10 shadow-lg cursor-pointer transform-gpu"
+          >
+            <img
+              src={extractedImages[0]}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover block"
+            />
+          </div>
         )}
 
         <div className="px-5">
