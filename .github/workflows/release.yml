@@ -245,21 +245,47 @@ jobs:
           # 4. Badging checks: applicationId, minSdk, targetSdk, versionCode, versionName, launcher icon/activity
           BADGING_OUT=$("$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH")
           echo "$BADGING_OUT" | head -n 40
+          export BADGING_OUT
 
-          PKG_NAME=$(echo "$BADGING_OUT" | sed -n "s/.*package: name='\([^']*\)'.*/\1/p" | head -n 1)
-          VER_CODE=$(echo "$BADGING_OUT" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n 1)
-          VER_NAME=$(echo "$BADGING_OUT" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
-          MIN_SDK=$(echo "$BADGING_OUT" | sed -n "s/.*sdkVersion:'\([0-9]*\)'.*/\1/p" | head -n 1)
-          TARGET_SDK=$(echo "$BADGING_OUT" | sed -n "s/.*targetSdkVersion:'\([0-9]*\)'.*/\1/p" | head -n 1)
+          python3 - <<'PY'
+          import sys, re, os
 
-          [ "$PKG_NAME" = "com.flusso.app" ] || { echo "::error::Unexpected applicationId: '$PKG_NAME' (expected com.flusso.app)"; exit 1; }
-          [ "$MIN_SDK" = "26" ] || { echo "::error::Unexpected minSdk: '$MIN_SDK' (expected 26)"; exit 1; }
-          [ "$TARGET_SDK" = "35" ] || { echo "::error::Unexpected targetSdk: '$TARGET_SDK' (expected 35)"; exit 1; }
-          [ -n "$VER_CODE" ] && [ "$VER_CODE" -ge 1 ] || { echo "::error::Invalid versionCode: '$VER_CODE'"; exit 1; }
-          [ "$VER_NAME" = "$EXPECTED_VERSION_NAME" ] || {
-            echo "::error::APK versionName '$VER_NAME' does not match release tag '$CURRENT_TAG' (expected '$EXPECTED_VERSION_NAME' per android-native/VERSIONING.md)."
-            exit 1
-          }
+          badging_out = os.environ.get("BADGING_OUT", "")
+          expected_version_name = os.environ.get("EXPECTED_VERSION_NAME", "")
+
+          pkg_m = re.search(r"package: name='([^']+)'", badging_out)
+          ver_code_m = re.search(r"versionCode='([0-9]+)'", badging_out)
+          ver_name_m = re.search(r"versionName='([^']+)'", badging_out)
+          min_sdk_m = re.search(r"(?:minSdkVersion|sdkVersion):'([0-9]+)'", badging_out)
+          target_sdk_m = re.search(r"targetSdkVersion:'([0-9]+)'", badging_out)
+
+          pkg_name = pkg_m.group(1) if pkg_m else ""
+          ver_code = int(ver_code_m.group(1)) if ver_code_m else 0
+          ver_name = ver_name_m.group(1) if ver_name_m else ""
+          min_sdk = min_sdk_m.group(1) if min_sdk_m else ""
+          target_sdk = target_sdk_m.group(1) if target_sdk_m else ""
+
+          print(f"Parsed APK Badging -> pkg: {pkg_name}, versionCode: {ver_code}, versionName: {ver_name}, minSdk: {min_sdk}, targetSdk: {target_sdk}")
+
+          errors = []
+          if pkg_name != "com.flusso.app":
+              errors.append(f"Unexpected applicationId: '{pkg_name}' (expected com.flusso.app)")
+          if min_sdk != "26":
+              errors.append(f"Unexpected minSdk: '{min_sdk}' (expected 26)")
+          if target_sdk != "35":
+              errors.append(f"Unexpected targetSdk: '{target_sdk}' (expected 35)")
+          if ver_code < 1:
+              errors.append(f"Invalid versionCode: '{ver_code}'")
+          if ver_name != expected_version_name:
+              errors.append(f"APK versionName '{ver_name}' does not match expected release version '{expected_version_name}'.")
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}")
+              sys.exit(1)
+          print("All badging checks passed successfully!")
+          PY
+
           echo "$BADGING_OUT" | grep -q "launchable-activity: name='com.flusso.app.MainActivity'" || {
             echo "::error::Missing launchable MainActivity in APK manifest."
             exit 1
