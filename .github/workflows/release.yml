@@ -269,7 +269,7 @@ jobs:
           echo "$BADGING_OUT" | head -n 40
           export BADGING_OUT
 
-          python3 - <<'PY'
+          eval "$(python3 - <<'PY'
           import sys, re, os
 
           badging_out = os.environ.get("BADGING_OUT", "")
@@ -287,7 +287,7 @@ jobs:
           min_sdk = min_sdk_m.group(1) if min_sdk_m else ""
           target_sdk = target_sdk_m.group(1) if target_sdk_m else ""
 
-          print(f"Parsed APK Badging -> pkg: {pkg_name}, versionCode: {ver_code}, versionName: {ver_name}, minSdk: {min_sdk}, targetSdk: {target_sdk}")
+          print(f"echo 'Parsed APK Badging -> pkg: {pkg_name}, versionCode: {ver_code}, versionName: {ver_name}, minSdk: {min_sdk}, targetSdk: {target_sdk}'", file=sys.stdout)
 
           errors = []
           if pkg_name != "com.flusso.app":
@@ -303,17 +303,19 @@ jobs:
 
           if errors:
               for err in errors:
-                  print(f"::error::{err}")
-              sys.exit(1)
-
-          env_path = os.environ.get("GITHUB_ENV")
-          if env_path:
-              with open(env_path, "a", encoding="utf-8") as ef:
-                  ef.write(f"VER_CODE={ver_code}\n")
-                  ef.write(f"VER_NAME={ver_name}\n")
-
-          print("All badging checks passed successfully!")
+                  print(f"echo '::error::{err}' >&2", file=sys.stdout)
+              print("exit 1", file=sys.stdout)
+          else:
+              print(f"VER_CODE={ver_code}")
+              print(f"VER_NAME={ver_name}")
+              env_path = os.environ.get("GITHUB_ENV")
+              if env_path:
+                  with open(env_path, "a", encoding="utf-8") as ef:
+                      ef.write(f"VER_CODE={ver_code}\n")
+                      ef.write(f"VER_NAME={ver_name}\n")
+              print("echo 'All badging checks passed successfully!'", file=sys.stdout)
           PY
+          )"
 
           echo "$BADGING_OUT" | grep -q "launchable-activity: name='com.flusso.app.MainActivity'" || {
             echo "::error::Missing launchable MainActivity in APK manifest."
