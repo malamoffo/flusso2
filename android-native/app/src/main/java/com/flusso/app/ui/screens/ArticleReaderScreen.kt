@@ -72,10 +72,13 @@ import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
 import java.net.URI
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.ceil
+
+private val ReaderDateFormatter = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale.ITALIAN)
 
 private sealed interface ReaderBlock {
     data class Heading(val level: Int, val text: String) : ReaderBlock
@@ -119,8 +122,8 @@ fun ArticleReaderScreen(
             ?: ""
     }
 
-    val blocks = remember(htmlSource) {
-        parseReaderBlocks(htmlSource)
+    val blocks = remember(htmlSource, article.title) {
+        parseReaderBlocks(htmlSource, article.title)
     }
 
     val extractedImages = remember(article, feedImageUrl, blocks) {
@@ -144,7 +147,9 @@ fun ArticleReaderScreen(
     val readTimeMin = remember(wordCount) { ceil(wordCount / 200.0).toInt().coerceAtLeast(1) }
 
     val formattedDate = remember(article.pubDate) {
-        SimpleDateFormat("d MMM yyyy, HH:mm", Locale.ITALIAN).format(Date(article.pubDate))
+        ReaderDateFormatter.format(
+            Instant.ofEpochMilli(article.pubDate).atZone(ZoneId.systemDefault())
+        )
     }
 
     Box(
@@ -359,7 +364,7 @@ fun ArticleReaderScreen(
                                                 BrowserHelper.openInAppBrowser(context, url)
                                             }
                                         }
-                                        if (annotated.isNotEmpty()) {
+                                        if (annotated.text.any { !it.isWhitespace() }) {
                                             Text(
                                                 text = annotated,
                                                 color = Color(0xFFE5E7EB),
@@ -503,39 +508,85 @@ private fun ReaderCircleButton(
     }
 }
 
-private fun parseReaderBlocks(html: String): List<ReaderBlock> {
+private val ReaderDirtyCharsRegex = Regex(
+    """[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00AD\uFFFC\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]"""
+)
+private val ReaderUnicodeSpacesRegex = Regex("""[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]""")
+private val ReaderWhitespaceRunRegex = Regex("""\s+""")
+
+private fun cleanReaderText(raw: String): String = raw
+    .replace(ReaderDirtyCharsRegex, "")
+    .replace(ReaderUnicodeSpacesRegex, " ")
+    .replace(ReaderWhitespaceRunRegex, " ")
+    .trim()
+
+private fun cleanInlineSegment(raw: String): String = raw
+    .replace(ReaderDirtyCharsRegex, "")
+    .replace(ReaderUnicodeSpacesRegex, " ")
+    .replace(ReaderWhitespaceRunRegex, " ")
+
+private fun cleanCodeText(raw: String): String = raw
+    .replace(ReaderDirtyCharsRegex, "")
+    .replace(ReaderUnicodeSpacesRegex, " ")
+    .trim('\r', '\n', ' ', '\t')
+
+private fun parseReaderBlocks(html: String, articleTitle: String): List<ReaderBlock> {
     if (html.isBlank()) return emptyList()
     val doc = Jsoup.parseBodyFragment(html)
+    doc.select("script, style, svg, button, input, select, textarea, nav, aside, footer, header, [hidden], [aria-hidden=true], .sr-only, .visually-hidden").remove()
+
+    val normalizedTitle = cleanReaderText(articleTitle)
     val blocks = mutableListOf<ReaderBlock>()
 
     fun walk(element: Element) {
         for (child in element.children()) {
             when (child.tagName().lowercase(Locale.ROOT)) {
-                "h1" -> child.text().takeIf { it.isNotBlank() }?.let { blocks += ReaderBlock.Heading(1, it) }
-                "h2" -> child.text().takeIf { it.isNotBlank() }?.let { blocks += ReaderBlock.Heading(2, it) }
-                "h3", "h4" -> child.text().takeIf { it.isNotBlank() }?.let { blocks += ReaderBlock.Heading(3, it) }
-                "blockquote" -> child.text().takeIf { it.isNotBlank() }?.let { blocks += ReaderBlock.Quote(it) }
-                "pre" -> child.text().takeIf { it.isNotBlank() }?.let { blocks += ReaderBlock.Code(it) }
+                "h1" -> cleanReaderText(child.text())
+                    .takeIf { it.isNotEmpty() && !it.equals(normalizedTitle, ignoreCase = true) }
+                    ?.let { blocks += ReaderBlock.Heading(1, it) }
+                "h2" -> cleanReaderText(child.text())
+                    .takeIf { it.isNotEmpty() && !it.equals(normalizedTitle, ignoreCase = true) }
+                    ?.let { blocks += ReaderBlock.Heading(2, it) }
+                "h3", "h4" -> cleanReaderText(child.text())
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { blocks += ReaderBlock.Heading(3, it) }
+                "blockquote" -> cleanReaderText(child.text())
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { blocks += ReaderBlock.Quote(it) }
+                "pre" -> cleanCodeText(child.wholeText())
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { blocks += ReaderBlock.Code(it) }
                 "img" -> {
-                    val src = child.attr("src")
+                    val src = child.attr("src").trim()
                     if (src.startsWith("http")) {
-                        blocks += ReaderBlock.Image(src, child.attr("alt"))
+                        blocks += ReaderBlock.Image(src, cleanReaderText(child.attr("alt")).ifEmpty { null })
                     }
                 }
                 "figure" -> {
                     val img = child.selectFirst("img")
-                    val src = img?.attr("src").orEmpty()
+                    val src = img?.attr("src")?.trim().orEmpty()
                     if (src.startsWith("http")) {
-                        blocks += ReaderBlock.Image(src, child.selectFirst("figcaption")?.text())
+                        val cap = child.selectFirst("figcaption")?.text()?.let(::cleanReaderText)?.ifEmpty { null }
+                        blocks += ReaderBlock.Image(src, cap)
                     }
                 }
-                "li" -> child.text().takeIf { it.isNotBlank() }?.let { blocks += ReaderBlock.ListItem(it) }
+                "li" -> {
+                    child.select("img").forEach { img ->
+                        val src = img.attr("src").trim()
+                        if (src.startsWith("http")) blocks += ReaderBlock.Image(src, cleanReaderText(img.attr("alt")).ifEmpty { null })
+                    }
+                    val text = cleanReaderText(child.text())
+                    val isOnlyNoise = text.isEmpty() || (text.length <= 2 && text.all { !it.isLetterOrDigit() })
+                    if (!isOnlyNoise) {
+                        blocks += ReaderBlock.ListItem(text)
+                    }
+                }
                 "p" -> {
                     child.select("img").forEach { img ->
-                        val src = img.attr("src")
-                        if (src.startsWith("http")) blocks += ReaderBlock.Image(src, img.attr("alt"))
+                        val src = img.attr("src").trim()
+                        if (src.startsWith("http")) blocks += ReaderBlock.Image(src, cleanReaderText(img.attr("alt")).ifEmpty { null })
                     }
-                    if (child.text().isNotBlank()) {
+                    if (cleanReaderText(child.text()).isNotEmpty()) {
                         blocks += ReaderBlock.Paragraph(child)
                     }
                 }
@@ -546,7 +597,7 @@ private fun parseReaderBlocks(html: String): List<ReaderBlock> {
 
     walk(doc.body())
     if (blocks.isEmpty()) {
-        val plain = doc.body().text().trim()
+        val plain = cleanReaderText(doc.body().text())
         if (plain.isNotEmpty()) {
             blocks += ReaderBlock.Paragraph(doc.body())
         }
@@ -555,15 +606,61 @@ private fun parseReaderBlocks(html: String): List<ReaderBlock> {
 }
 
 private fun buildAnnotatedParagraph(element: Element, onLinkClick: (String) -> Unit) = buildAnnotatedString {
+    var hasEmittedContent = false
+    var pendingSpace = false
+    var pendingNewline = false
+
+    fun flushPending(forNewline: Boolean) {
+        if (!hasEmittedContent) {
+            pendingSpace = false
+            pendingNewline = false
+            return
+        }
+        if (forNewline) {
+            append('\n')
+            pendingNewline = false
+            pendingSpace = false
+        } else if (pendingNewline) {
+            append('\n')
+            pendingNewline = false
+            pendingSpace = false
+        } else if (pendingSpace) {
+            append(' ')
+            pendingSpace = false
+        }
+    }
+
+    fun appendCleanedText(raw: String) {
+        val normalized = cleanInlineSegment(raw)
+        if (normalized.isEmpty()) return
+        val startsWithSpace = normalized.first() == ' '
+        val endsWithSpace = normalized.last() == ' '
+        val core = normalized.trim()
+        if (core.isEmpty()) {
+            if (hasEmittedContent && !pendingNewline) pendingSpace = true
+            return
+        }
+        if (startsWithSpace && hasEmittedContent && !pendingNewline) {
+            pendingSpace = true
+        }
+        flushPending(forNewline = false)
+        append(core)
+        hasEmittedContent = true
+        if (endsWithSpace) {
+            pendingSpace = true
+        }
+    }
+
     fun appendNode(node: Node) {
         when (node) {
-            is TextNode -> append(node.text())
+            is TextNode -> appendCleanedText(node.wholeText)
             is Element -> {
-                val tag = node.tagName().lowercase(Locale.ROOT)
-                when (tag) {
+                when (node.tagName().lowercase(Locale.ROOT)) {
+                    "img", "script", "style", "svg", "button", "input", "noscript" -> Unit
                     "a" -> {
-                        val href = node.attr("href")
-                        if (href.startsWith("http")) {
+                        val href = node.attr("href").trim()
+                        val linkHasVisibleText = cleanReaderText(node.text()).isNotEmpty()
+                        if (href.startsWith("http") && linkHasVisibleText) {
                             withLink(
                                 LinkAnnotation.Clickable(
                                     tag = href,
@@ -578,7 +675,7 @@ private fun buildAnnotatedParagraph(element: Element, onLinkClick: (String) -> U
                             ) {
                                 node.childNodes().forEach(::appendNode)
                             }
-                        } else {
+                        } else if (linkHasVisibleText) {
                             node.childNodes().forEach(::appendNode)
                         }
                     }
@@ -591,11 +688,17 @@ private fun buildAnnotatedParagraph(element: Element, onLinkClick: (String) -> U
                     "code" -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, color = FlussoColors.InboxIndigoLight)) {
                         node.childNodes().forEach(::appendNode)
                     }
-                    "br" -> append("\n")
+                    "br" -> {
+                        if (hasEmittedContent) {
+                            pendingNewline = true
+                            pendingSpace = false
+                        }
+                    }
                     else -> node.childNodes().forEach(::appendNode)
                 }
             }
         }
     }
+
     element.childNodes().forEach(::appendNode)
 }

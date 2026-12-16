@@ -72,15 +72,14 @@ jobs:
           echo "FLUSSO_KEY_ALIAS=$RESOLVED_ALIAS" >> "$GITHUB_ENV"
           echo "FLUSSO_KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
 
-      - name: Build Signed Release APK & Bundle
-        run: ./gradlew assembleRelease bundleRelease
+      - name: Build Signed Release APK
+        run: ./gradlew assembleRelease
 
       - name: Verify and Stage Release Artifacts
         run: |
           mkdir -p ../release-artifacts
 
           APK_PATH=$(find app/build/outputs/apk/release/ -name "*.apk" ! -name "*unsigned*" | head -n 1)
-          AAB_PATH=$(find app/build/outputs/bundle/release/ -name "*.aab" | head -n 1)
 
           if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
             echo "::error::Signed release APK was not generated. Check signing secrets."
@@ -93,9 +92,6 @@ jobs:
           fi
 
           cp "$APK_PATH" ../release-artifacts/flusso2.apk
-          if [ -n "$AAB_PATH" ] && [ -f "$AAB_PATH" ]; then
-            cp "$AAB_PATH" ../release-artifacts/flusso2.aab
-          fi
 
       - name: Cleanup Keystore
         if: always()
@@ -123,6 +119,5 @@ jobs:
           generate_release_notes: true
           files: |
             release-artifacts/flusso2.apk
-            release-artifacts/flusso2.aab
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

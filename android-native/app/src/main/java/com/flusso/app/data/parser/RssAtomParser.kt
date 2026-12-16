@@ -388,14 +388,25 @@ object RssAtomParser {
         }
     }
 
+    private val dirtyCharsRegex = Regex("""[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00AD\uFFFC\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]""")
+    private val unicodeSpacesRegex = Regex("""[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]""")
+
     private fun snippetFromHtml(html: String): String {
         if (html.isBlank()) return ""
-        val plain = Jsoup.parse(html).text().trim().replace(Regex("\\s+"), " ")
+        val plain = Jsoup.parse(html).text()
+            .replace(dirtyCharsRegex, "")
+            .replace(unicodeSpacesRegex, " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
         return if (plain.length > 220) plain.take(217) + "..." else plain
     }
 
     private fun decodeHtml(text: String): String {
-        return Parser.unescapeEntities(text, false).trim()
+        return Parser.unescapeEntities(text, false)
+            .replace(dirtyCharsRegex, "")
+            .replace(unicodeSpacesRegex, " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
     }
 
     private fun resolveUrl(candidate: String, base: String): String {

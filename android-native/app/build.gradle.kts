@@ -66,6 +66,16 @@ android {
         compose = true
         buildConfig = true
     }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "META-INF/versions/**",
+                "DebugProbesKt.bin"
+            )
+        }
+    }
 }
 
 dependencies {
@@ -94,7 +104,6 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.browser)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.kotlinx.serialization.json)
 
     // Unit Testing & Benchmarking
     testImplementation(libs.junit)

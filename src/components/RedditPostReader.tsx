@@ -338,7 +338,7 @@ export const RedditPostReader: React.FC<RedditPostReaderProps> = ({
               ))}
             </motion.div>
           ) : (
-            <p className="text-center text-gray-500 py-8 text-sm">No comments yet.</p>
+            <p key="empty" className="text-center text-gray-500 py-8 text-sm">No comments yet.</p>
           )}
         </AnimatePresence>
       </div>

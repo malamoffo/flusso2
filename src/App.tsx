@@ -76,16 +76,21 @@ function normalizeSettings(raw: Partial<AppSettings>): AppSettings {
   };
 }
 
+function normalizeItemId(rawId: unknown): string {
+  return typeof rawId === 'string' ? rawId.trim() : '';
+}
+
 function ensureUniqueFeeds(items: Feed[]): Feed[] {
   const seenIds = new Set<string>();
   const seenUrls = new Set<string>();
   const result: Feed[] = [];
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
-    const urlKey = (item.feedUrl || '').toLowerCase();
+    const urlKey = (item.feedUrl || '').trim().toLowerCase();
     if (urlKey && seenUrls.has(urlKey)) continue;
     if (urlKey) seenUrls.add(urlKey);
-    const id = item.id && !seenIds.has(item.id) ? item.id : crypto.randomUUID();
+    const cleanId = normalizeItemId(item.id);
+    const id = cleanId && !seenIds.has(cleanId) ? cleanId : crypto.randomUUID();
     seenIds.add(id);
     result.push(id === item.id ? item : { ...item, id });
   }
@@ -98,11 +103,13 @@ function ensureUniqueArticles(items: Article[]): Article[] {
   const result: Article[] = [];
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
-    if (item.link) {
-      if (seenLinks.has(item.link)) continue;
-      seenLinks.add(item.link);
+    const linkKey = (item.link || '').trim();
+    if (linkKey) {
+      if (seenLinks.has(linkKey)) continue;
+      seenLinks.add(linkKey);
     }
-    const id = item.id && !seenIds.has(item.id) ? item.id : crypto.randomUUID();
+    const cleanId = normalizeItemId(item.id);
+    const id = cleanId && !seenIds.has(cleanId) ? cleanId : crypto.randomUUID();
     seenIds.add(id);
     result.push(id === item.id ? item : { ...item, id });
   }
@@ -115,10 +122,11 @@ function ensureUniqueSubreddits(items: Subreddit[]): Subreddit[] {
   const result: Subreddit[] = [];
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
-    const nameKey = (item.name || '').toLowerCase();
+    const nameKey = (item.name || '').trim().toLowerCase();
     if (nameKey && seenNames.has(nameKey)) continue;
     if (nameKey) seenNames.add(nameKey);
-    const id = item.id && !seenIds.has(item.id) ? item.id : crypto.randomUUID();
+    const cleanId = normalizeItemId(item.id);
+    const id = cleanId && !seenIds.has(cleanId) ? cleanId : crypto.randomUUID();
     seenIds.add(id);
     result.push(id === item.id ? item : { ...item, id });
   }
@@ -130,7 +138,9 @@ function ensureUniqueRedditPosts(items: RedditPost[]): RedditPost[] {
   const result: RedditPost[] = [];
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
-    const id = item.id && !seenIds.has(item.id) ? item.id : crypto.randomUUID();
+    const cleanId = normalizeItemId(item.id);
+    if (cleanId && seenIds.has(cleanId)) continue;
+    const id = cleanId || crypto.randomUUID();
     seenIds.add(id);
     result.push(id === item.id ? item : { ...item, id });
   }
@@ -416,7 +426,7 @@ export default function App() {
         (p) => setProgress(p),
         controller.signal
       );
-      setFeeds(updatedFeeds);
+      setFeeds(ensureUniqueFeeds(updatedFeeds));
       const retentionDays = Math.max(3, settings.articleRetentionDays || 3);
       const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
       const pruned = mergedArticles.filter((a) => Boolean(a.isFavorite) || a.pubDate >= cutoff);
@@ -639,7 +649,9 @@ export default function App() {
 
   const inboxArticles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const seen = new Set<string>();
     return articles.filter((a) => {
+      if (!a.id || seen.has(a.id)) return false;
       if (inboxUnreadOnly && a.isRead) return false;
       if (sourceFilter !== 'all' && a.feedId !== sourceFilter) return false;
       if (evidenzaFilter !== 'all' && a.evidenza !== evidenzaFilter) return false;
@@ -648,26 +660,32 @@ export default function App() {
         const hitSnippet = (a.contentSnippet || '').toLowerCase().includes(q);
         if (!hitTitle && !hitSnippet) return false;
       }
+      seen.add(a.id);
       return true;
     });
   }, [articles, inboxUnreadOnly, sourceFilter, evidenzaFilter, searchQuery]);
 
   const savedArticles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const seen = new Set<string>();
     return articles.filter((a) => {
+      if (!a.id || seen.has(a.id)) return false;
       if (!a.isFavorite) return false;
       if (q) {
         const hitTitle = a.title.toLowerCase().includes(q);
         const hitSnippet = (a.contentSnippet || '').toLowerCase().includes(q);
         if (!hitTitle && !hitSnippet) return false;
       }
+      seen.add(a.id);
       return true;
     });
   }, [articles, searchQuery]);
 
   const visibleRedditPosts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const seen = new Set<string>();
     const list = redditPosts.filter((p) => {
+      if (!p.id || seen.has(p.id)) return false;
       if (subredditFilter !== 'all' && p.subredditName.toLowerCase() !== subredditFilter.toLowerCase()) {
         return false;
       }
@@ -677,6 +695,7 @@ export default function App() {
         const hitAuthor = p.author.toLowerCase().includes(q);
         if (!hitTitle && !hitSub && !hitAuthor) return false;
       }
+      seen.add(p.id);
       return true;
     });
     if (redditSort === 'hot') {
@@ -1007,6 +1026,7 @@ export default function App() {
           <AnimatePresence>
             {isSearchOpen && (
               <motion.div
+                key="search-drawer"
                 initial={{ height: 0, opacity: 0 }}
                 animate={{ height: 'auto', opacity: 1 }}
                 exit={{ height: 0, opacity: 0 }}
@@ -1093,6 +1113,7 @@ export default function App() {
           <AnimatePresence>
             {progress && (
               <motion.div
+                key="refresh-progress"
                 initial={{ height: 0, opacity: 0 }}
                 animate={{ height: 'auto', opacity: 1 }}
                 exit={{ height: 0, opacity: 0 }}
@@ -1471,7 +1492,10 @@ export default function App() {
         {/* Mark All As Read Confirmation Dialog */}
         <AnimatePresence>
           {isMarkAllReadOpen && (
-            <div className="absolute inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm">
+            <div
+              key="mark-all-read-modal"
+              className="absolute inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm"
+            >
               <motion.div
                 initial={{ opacity: 0, scale: 0.95 }}
                 animate={{ opacity: 1, scale: 1 }}

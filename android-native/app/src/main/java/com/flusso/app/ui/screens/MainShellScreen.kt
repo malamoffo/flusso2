@@ -2,6 +2,11 @@ package com.flusso.app.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -504,7 +509,7 @@ private fun RedditSectionList(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            items(posts, key = { it.id }) { post ->
+            items(posts, key = { it.id }, contentType = { "reddit_post" }) { post ->
                 RedditPostCard(
                     post = post,
                     fontSize = fontSize,
@@ -565,20 +570,34 @@ private fun ArticleSectionList(
     if (articles.isEmpty()) {
         emptyContent()
     } else {
+        val pulseAlphaProvider: () -> Float = if (!isSavedSection) {
+            val pulseTransition = rememberInfiniteTransition(label = "inboxPulse")
+            val pulseAlphaState = pulseTransition.animateFloat(
+                initialValue = 0.55f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(1500), RepeatMode.Reverse),
+                label = "inboxPulseAlpha"
+            )
+            remember(pulseAlphaState) { { pulseAlphaState.value } }
+        } else {
+            { 1f }
+        }
+
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 112.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            items(articles, key = { it.id }) { article ->
+            items(articles, key = { it.id }, contentType = { "rss_article" }) { article ->
                 val feed = feedsMap[article.feedId]
                 RssArticleCard(
                     article = article,
                     feedName = feed?.title ?: "Feed",
                     isSavedSection = isSavedSection,
                     onClick = { onArticleClick(article) },
-                    onToggleFavorite = { onToggleFavorite(article) }
+                    onToggleFavorite = { onToggleFavorite(article) },
+                    pulseAlphaProvider = pulseAlphaProvider
                 )
             }
         }

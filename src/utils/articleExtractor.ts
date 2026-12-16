@@ -86,13 +86,28 @@ function resolveUrl(candidate: string, base: string): string {
   }
 }
 
-export function sanitizeArticleHtml(rawHtml: string, baseUrl: string): string {
+const DIRTY_CHARS_REGEX = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00AD\uFFFC\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+const UNICODE_SPACES_REGEX = /[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g;
+
+function cleanText(raw: string): string {
+  return raw
+    .replace(DIRTY_CHARS_REGEX, '')
+    .replace(UNICODE_SPACES_REGEX, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function sanitizeArticleHtml(rawHtml: string, baseUrl: string, articleTitle?: string): string {
   if (!rawHtml || !rawHtml.trim()) return '';
   const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
+  const normalizedTitle = articleTitle ? cleanText(articleTitle).toLowerCase() : '';
 
   const cleanNode = (node: Node): Node | null => {
     if (node.nodeType === Node.TEXT_NODE) {
-      return document.createTextNode(node.textContent || '');
+      const cleaned = (node.textContent || '')
+        .replace(DIRTY_CHARS_REGEX, '')
+        .replace(UNICODE_SPACES_REGEX, ' ');
+      return document.createTextNode(cleaned);
     }
     if (node.nodeType !== Node.ELEMENT_NODE) {
       return null;
@@ -101,7 +116,33 @@ export function sanitizeArticleHtml(rawHtml: string, baseUrl: string): string {
     const el = node as Element;
     const tag = el.tagName.toLowerCase();
 
-    if (['script', 'style', 'noscript', 'iframe', 'object', 'embed', 'svg', 'form', 'button', 'input'].includes(tag)) {
+    if (
+      [
+        'script',
+        'style',
+        'noscript',
+        'iframe',
+        'object',
+        'embed',
+        'svg',
+        'canvas',
+        'form',
+        'button',
+        'input',
+        'select',
+        'textarea',
+        'template',
+        'nav',
+        'header',
+        'footer',
+        'aside',
+      ].includes(tag) ||
+      el.hasAttribute('hidden') ||
+      el.getAttribute('aria-hidden') === 'true' ||
+      el.classList.contains('sr-only') ||
+      el.classList.contains('visually-hidden') ||
+      el.classList.contains('screen-reader-text')
+    ) {
       return null;
     }
 
@@ -137,13 +178,28 @@ export function sanitizeArticleHtml(rawHtml: string, baseUrl: string): string {
       out.setAttribute('src', safeSrc);
       out.setAttribute('referrerpolicy', 'no-referrer');
       const alt = el.getAttribute('alt');
-      if (alt) out.setAttribute('alt', alt);
+      if (alt) out.setAttribute('alt', cleanText(alt));
     }
 
     Array.from(el.childNodes).forEach((child) => {
       const cleaned = cleanNode(child);
       if (cleaned) out.appendChild(cleaned);
     });
+
+    if (['p', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'div', 'span'].includes(tag)) {
+      const hasImg = Boolean(out.querySelector('img'));
+      if (!hasImg) {
+        const txt = cleanText(out.textContent || '');
+        if (!txt) return null;
+        if (tag === 'li' && txt.length <= 2 && !/[a-zA-Z0-9]/.test(txt)) return null;
+        if ((tag === 'h1' || tag === 'h2') && normalizedTitle && txt.toLowerCase() === normalizedTitle) {
+          return null;
+        }
+      }
+    }
+    if ((tag === 'ul' || tag === 'ol') && out.querySelectorAll('li').length === 0) {
+      return null;
+    }
 
     return out;
   };
@@ -168,27 +224,32 @@ function extractReadableContent(rawHtml: string, article: Article): ArticleConte
 
   const doc = new DOMParser().parseFromString(prepared, 'text/html');
   doc
-    .querySelectorAll('script, style, nav, footer, aside, noscript, form, iframe, .ads, .advertisement, .social-share')
+    .querySelectorAll(
+      'script, style, nav, footer, aside, header, noscript, form, button, input, select, textarea, template, svg, canvas, iframe, object, embed, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden, .screen-reader-text, .ads, .advertisement, .social-share, .share-buttons, .sharedaddy, .jp-relatedposts, .related-posts, .newsletter-signup, .comments-area'
+    )
     .forEach((n) => n.remove());
 
-  const title =
-    doc.querySelector('meta[property="og:title"]')?.getAttribute('content')?.trim() ||
-    doc.querySelector('h1')?.textContent?.trim() ||
-    doc.title.trim() ||
-    article.title;
+  const title = cleanText(
+    doc.querySelector('meta[property="og:title"]')?.getAttribute('content') ||
+      doc.querySelector('h1')?.textContent ||
+      doc.title ||
+      article.title
+  );
 
-  const byline = doc.querySelector('meta[name="author"]')?.getAttribute('content')?.trim() || '';
-  const siteName = doc.querySelector('meta[property="og:site_name"]')?.getAttribute('content')?.trim() || '';
+  const byline = cleanText(doc.querySelector('meta[name="author"]')?.getAttribute('content') || '');
+  const siteName = cleanText(doc.querySelector('meta[property="og:site_name"]')?.getAttribute('content') || '');
 
   const candidates = Array.from(
-    doc.querySelectorAll('article, main, [role="main"], .post-content, .article-content, .entry-content, div, section')
+    doc.querySelectorAll(
+      'article, main, [role="main"], [itemprop="articleBody"], .post-content, .article-content, .entry-content, .article-body, div, section'
+    )
   );
 
   let bestEl: Element | null = null;
   let bestScore = -1;
 
   for (const el of candidates) {
-    const text = (el.textContent || '').trim();
+    const text = cleanText(el.textContent || '');
     const textLen = text.length;
     if (textLen < 180) continue;
 
@@ -214,9 +275,9 @@ function extractReadableContent(rawHtml: string, article: Article): ArticleConte
 
   if (!bestEl) return null;
 
-  const sanitized = sanitizeArticleHtml(bestEl.innerHTML, article.link);
+  const sanitized = sanitizeArticleHtml(bestEl.innerHTML, article.link, article.title);
   const plainDoc = new DOMParser().parseFromString(sanitized, 'text/html');
-  const plain = (plainDoc.body.textContent || '').replace(/\s+/g, ' ').trim();
+  const plain = cleanText(plainDoc.body.textContent || '');
   if (plain.length < 120) return null;
 
   return {
@@ -261,9 +322,9 @@ export async function getOrFetchArticleContent(article: Article, signal?: AbortS
   const rawFallback =
     (article.content && article.content.trim()) ||
     `<p>${article.contentSnippet || article.title}</p>`;
-  const sanitizedFallback = sanitizeArticleHtml(rawFallback, article.link);
+  const sanitizedFallback = sanitizeArticleHtml(rawFallback, article.link, article.title);
   const plainDoc = new DOMParser().parseFromString(sanitizedFallback, 'text/html');
-  const plain = (plainDoc.body.textContent || '').replace(/\s+/g, ' ').trim();
+  const plain = cleanText(plainDoc.body.textContent || '');
 
   const fallback: ArticleContentData = {
     id: article.id,

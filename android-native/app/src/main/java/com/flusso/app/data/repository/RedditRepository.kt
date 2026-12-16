@@ -6,7 +6,12 @@ import com.flusso.app.data.model.SubredditEntity
 import com.flusso.app.data.network.FlussoHttpClient
 import com.flusso.app.ui.model.RedditSort
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -14,9 +19,9 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.parser.Parser
 import java.net.URI
-import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.Locale
-import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
@@ -113,8 +118,18 @@ class RedditRepository(private val db: FlussoDatabase) {
     suspend fun refreshAllSubreddits(sort: RedditSort, retentionDays: Int = 3) = withContext(Dispatchers.IO) {
         cursorsBySubreddit.clear()
         val subs = subredditDao.getAll()
-        for (sub in subs) {
-            runCatching { fetchSubredditPosts(sub, sort, after = null) }
+        if (subs.isNotEmpty()) {
+            val existingMap = postDao.getAll().associateBy { it.id }
+            val semaphore = Semaphore(3)
+            coroutineScope {
+                subs.map { sub ->
+                    async {
+                        semaphore.withPermit {
+                            runCatching { fetchSubredditPosts(sub, sort, after = null, preloadedExistingMap = existingMap) }
+                        }
+                    }
+                }.awaitAll()
+            }
         }
         val threshold = System.currentTimeMillis() - retentionDays.toLong() * 86_400_000L
         postDao.deleteOldNonFavorites(threshold)
@@ -122,20 +137,30 @@ class RedditRepository(private val db: FlussoDatabase) {
 
     suspend fun loadMore(sort: RedditSort) = withContext(Dispatchers.IO) {
         val subs = subredditDao.getAll()
-        for (sub in subs) {
-            val after = cursorsBySubreddit[sub.name.lowercase(Locale.ROOT)] ?: continue
-            runCatching { fetchSubredditPosts(sub, sort, after = after) }
+        if (subs.isEmpty()) return@withContext
+        val existingMap = postDao.getAll().associateBy { it.id }
+        val semaphore = Semaphore(3)
+        coroutineScope {
+            subs.map { sub ->
+                async {
+                    val after = cursorsBySubreddit[sub.name.lowercase(Locale.ROOT)] ?: return@async
+                    semaphore.withPermit {
+                        runCatching { fetchSubredditPosts(sub, sort, after = after, preloadedExistingMap = existingMap) }
+                    }
+                }
+            }.awaitAll()
         }
     }
 
     private suspend fun fetchSubredditPosts(
         subreddit: SubredditEntity,
         sort: RedditSort,
-        after: String?
+        after: String?,
+        preloadedExistingMap: Map<String, RedditPostEntity>? = null
     ): List<RedditPostEntity> {
         val sortParam = if (sort == RedditSort.HOT) "hot" else "new"
         val cursor = after?.let { if (it.startsWith("t3_")) it else "t3_$it" }
-        val existingMap = postDao.getAll().associateBy { it.id }
+        val existingMap = preloadedExistingMap ?: postDao.getAll().associateBy { it.id }
 
         // Strategy 1: JSON endpoints (old.reddit -> api.reddit -> www.reddit)
         val jsonUrls = listOf(
@@ -744,18 +769,9 @@ class RedditRepository(private val db: FlussoDatabase) {
 
     private fun parseIsoDate(raw: String?): Long {
         if (raw.isNullOrBlank()) return System.currentTimeMillis()
-        val formats = listOf(
-            "yyyy-MM-dd'T'HH:mm:ssXXX",
-            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
-            "yyyy-MM-dd'T'HH:mm:ss'Z'"
-        )
-        for (pattern in formats) {
-            val sdf = SimpleDateFormat(pattern, Locale.US).apply {
-                timeZone = TimeZone.getTimeZone("UTC")
-            }
-            val parsed = runCatching { sdf.parse(raw.trim())?.time }.getOrNull()
-            if (parsed != null) return parsed
-        }
-        return System.currentTimeMillis()
+        val trimmed = raw.trim()
+        return runCatching { Instant.parse(trimmed).toEpochMilli() }.getOrNull()
+            ?: runCatching { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }.getOrNull()
+            ?: System.currentTimeMillis()
     }
 }

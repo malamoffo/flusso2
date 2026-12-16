@@ -3,14 +3,16 @@ package com.flusso.app.data.network
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 import java.net.URI
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 data class FetchResult(
@@ -23,7 +25,13 @@ data class FetchResult(
 
 object FlussoHttpClient {
     val okHttp: OkHttpClient by lazy {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 8
+        }
         OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
@@ -103,13 +111,12 @@ object FlussoHttpClient {
                     }
 
                     if (response.isSuccessful) {
-                        val bodyBytes = response.body?.bytes() ?: ByteArray(0)
-                        val bodyStr = bodyBytes.toString(Charsets.UTF_8)
+                        val bodyStr = response.body?.string() ?: ""
                         return@withContext FetchResult(
                             body = bodyStr,
                             etag = respEtag,
                             lastModified = respLastMod,
-                            bytesRead = bodyBytes.size.toLong()
+                            bytesRead = bodyStr.length.toLong()
                         )
                     }
 
@@ -149,9 +156,8 @@ object FlussoHttpClient {
         }
     }
 
-    private fun formatHttpDate(epochMs: Long): String {
-        val sdf = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", Locale.US)
-        sdf.timeZone = TimeZone.getTimeZone("GMT")
-        return sdf.format(Date(epochMs))
-    }
+    private fun formatHttpDate(epochMs: Long): String =
+        DateTimeFormatter.RFC_1123_DATE_TIME.format(
+            Instant.ofEpochMilli(epochMs).atOffset(ZoneOffset.UTC)
+        )
 }

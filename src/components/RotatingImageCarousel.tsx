@@ -18,7 +18,10 @@ export function RotatingImageCarousel({
   className = '',
   onClick,
 }: RotatingImageCarouselProps) {
-  const [index, setIndex] = useState(0);
+  const [slideState, setSlideState] = useState<{ index: number; seq: number }>({
+    index: 0,
+    seq: 0,
+  });
 
   const sanitizedUrls = useMemo(() => {
     const urlsSet = new Set<string>();
@@ -44,20 +47,24 @@ export function RotatingImageCarousel({
   }, [urls]);
 
   useEffect(() => {
-    setIndex(0);
+    setSlideState((prev) => ({ index: 0, seq: prev.seq + 1 }));
   }, [sanitizedUrls]);
 
   useEffect(() => {
     if (sanitizedUrls.length <= 1) return;
     const timer = setInterval(() => {
-      setIndex((prev) => (prev + 1) % sanitizedUrls.length);
+      setSlideState((prev) => ({
+        index: (prev.index + 1) % sanitizedUrls.length,
+        seq: prev.seq + 1,
+      }));
     }, intervalDuration);
     return () => clearInterval(timer);
   }, [sanitizedUrls.length, intervalDuration]);
 
   if (sanitizedUrls.length === 0) return null;
 
-  const currentUrl = sanitizedUrls[index % sanitizedUrls.length];
+  const activeIndex = slideState.index % sanitizedUrls.length;
+  const currentUrl = sanitizedUrls[activeIndex];
 
   if (sanitizedUrls.length === 1) {
     return (
@@ -82,7 +89,7 @@ export function RotatingImageCarousel({
     >
       <AnimatePresence initial={false} mode="popLayout">
         <motion.div
-          key={`carousel-${index}-${currentUrl}`}
+          key={`carousel-${slideState.seq}-${activeIndex}`}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -105,13 +112,13 @@ export function RotatingImageCarousel({
             type="button"
             aria-label={`Image ${i + 1}`}
             className={`w-1.5 h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
-              i === index
+              i === activeIndex
                 ? 'bg-white scale-110 shadow-[0_0_8px_rgba(255,255,255,0.8)]'
                 : 'bg-white/30 hover:bg-white/50'
             }`}
             onClick={(e) => {
               e.stopPropagation();
-              setIndex(i);
+              setSlideState((prev) => ({ index: i, seq: prev.seq + 1 }));
             }}
           />
         ))}

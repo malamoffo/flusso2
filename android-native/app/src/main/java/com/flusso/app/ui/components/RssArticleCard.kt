@@ -2,10 +2,6 @@ package com.flusso.app.ui.components
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -35,18 +31,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -56,6 +53,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import coil3.size.Precision
 import com.flusso.app.data.model.ArticleEntity
 import com.flusso.app.data.model.EvidenzaLevel
 import com.flusso.app.ui.theme.FlussoColors
@@ -63,12 +63,20 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.net.URI
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val FavoriteBorderYellow = Color(0xFFFACC15)
+private val CardShape = RoundedCornerShape(24.dp)
+private val ImageShape = RoundedCornerShape(16.dp)
+private val FaviconShape = RoundedCornerShape(3.dp)
+private val NewDotColor = Color(0xFF67E8F9)
+private val BassaBorderColor = Color(0xFF94A3B8)
+private val TimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
+private val DateFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.getDefault())
 
 @Composable
 fun RssArticleCard(
@@ -77,82 +85,99 @@ fun RssArticleCard(
     isSavedSection: Boolean,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pulseAlphaProvider: () -> Float = { 1f }
 ) {
+    val platformContext = LocalPlatformContext.current
     val haptics = LocalHapticFeedback.current
     val holdProgress = remember(article.id) { Animatable(0f) }
     var longPressHandled by remember(article.id) { mutableStateOf(false) }
 
-    val pulseTransition = rememberInfiniteTransition(label = "newPulse")
-    val newPulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1500), RepeatMode.Reverse),
-        label = "newPulseAlpha"
-    )
+    val borderPath = remember { Path() }
+    val segmentPath = remember { Path() }
+    val pathMeasure = remember { PathMeasure() }
 
-    val unreadBorderColor = when (article.evidenza) {
-        EvidenzaLevel.ALTA -> FlussoColors.InboxBlueLight.copy(alpha = 0.80f * newPulseAlpha)
-        EvidenzaLevel.MEDIA -> FlussoColors.InboxCyan.copy(alpha = 0.70f * newPulseAlpha)
-        EvidenzaLevel.BASSA -> Color(0xFF94A3B8).copy(alpha = 0.50f * newPulseAlpha)
-    }
-
-    val cardBorderColor = if (!article.isRead && !isSavedSection) {
-        unreadBorderColor
-    } else {
-        FlussoColors.InboxBlueLight.copy(alpha = 0.25f)
-    }
-
-    val sectionShadowColor = if (isSavedSection) {
-        FlussoColors.SavedAmber.copy(alpha = 0.22f)
-    } else {
-        FlussoColors.InboxBlue.copy(alpha = 0.22f)
-    }
+    val isUnreadInInbox = !article.isRead && !isSavedSection
 
     val domain = remember(article.link) {
         runCatching { URI(article.link).host?.removePrefix("www.") }.getOrNull()
+    }
+    val formattedDate = remember(article.pubDate) {
+        formatArticleDate(article.pubDate)
+    }
+    val upperFeedName = remember(feedName) {
+        feedName.uppercase(Locale.ROOT)
+    }
+    val heroImageRequest = remember(article.imageUrl, platformContext) {
+        article.imageUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            ImageRequest.Builder(platformContext)
+                .data(url)
+                .size(800, 450)
+                .precision(Precision.INEXACT)
+                .build()
+        }
+    }
+    val faviconRequest = remember(domain, platformContext) {
+        domain?.takeIf { it.isNotBlank() }?.let { host ->
+            ImageRequest.Builder(platformContext)
+                .data("https://www.google.com/s2/favicons?domain=$host&sz=64")
+                .size(64, 64)
+                .precision(Precision.INEXACT)
+                .build()
+        }
     }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp, vertical = 3.dp)
-            .shadow(
-                elevation = 16.dp,
-                shape = RoundedCornerShape(24.dp),
-                ambientColor = sectionShadowColor,
-                spotColor = sectionShadowColor
-            )
-            .clip(RoundedCornerShape(24.dp))
+            .clip(CardShape)
             .background(FlussoColors.CardGlass)
-            .border(
-                width = if (!article.isRead && !isSavedSection) 2.dp else 1.dp,
-                color = cardBorderColor,
-                shape = RoundedCornerShape(24.dp)
-            )
             .drawWithContent {
                 drawContent()
+
+                val cornerPx = 24.dp.toPx()
+                val borderWidthPx = if (isUnreadInInbox) 2.dp.toPx() else 1.dp.toPx()
+                val halfBorder = borderWidthPx / 2f
+                val borderColor = if (isUnreadInInbox) {
+                    val alphaPulse = pulseAlphaProvider()
+                    when (article.evidenza) {
+                        EvidenzaLevel.ALTA -> FlussoColors.InboxBlueLight.copy(alpha = 0.80f * alphaPulse)
+                        EvidenzaLevel.MEDIA -> FlussoColors.InboxCyan.copy(alpha = 0.70f * alphaPulse)
+                        EvidenzaLevel.BASSA -> BassaBorderColor.copy(alpha = 0.50f * alphaPulse)
+                    }
+                } else {
+                    FlussoColors.InboxBlueLight.copy(alpha = 0.25f)
+                }
+
+                val insetCorner = (cornerPx - halfBorder).coerceAtLeast(0f)
+                drawRoundRect(
+                    color = borderColor,
+                    topLeft = Offset(halfBorder, halfBorder),
+                    size = Size(size.width - borderWidthPx, size.height - borderWidthPx),
+                    cornerRadius = CornerRadius(insetCorner, insetCorner),
+                    style = Stroke(width = borderWidthPx)
+                )
+
                 val progress = holdProgress.value
                 if (progress > 0f) {
                     val strokePx = 3.5.dp.toPx()
                     val halfStroke = strokePx / 2f
-                    val cornerPx = (24.dp.toPx() - halfStroke).coerceAtLeast(0f)
-                    val borderPath = Path().apply {
-                        addRoundRect(
-                            RoundRect(
-                                rect = Rect(
-                                    left = halfStroke,
-                                    top = halfStroke,
-                                    right = size.width - halfStroke,
-                                    bottom = size.height - halfStroke
-                                ),
-                                cornerRadius = CornerRadius(cornerPx, cornerPx)
-                            )
+                    val progressCorner = (cornerPx - halfStroke).coerceAtLeast(0f)
+                    borderPath.reset()
+                    borderPath.addRoundRect(
+                        RoundRect(
+                            rect = Rect(
+                                left = halfStroke,
+                                top = halfStroke,
+                                right = size.width - halfStroke,
+                                bottom = size.height - halfStroke
+                            ),
+                            cornerRadius = CornerRadius(progressCorner, progressCorner)
                         )
-                    }
-                    val pathMeasure = PathMeasure()
+                    )
                     pathMeasure.setPath(borderPath, false)
-                    val segmentPath = Path()
+                    segmentPath.reset()
                     pathMeasure.getSegment(
                         startDistance = 0f,
                         stopDistance = pathMeasure.length * progress.coerceIn(0f, 1f),
@@ -212,18 +237,18 @@ fun RssArticleCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Hero 16:9 image
-            if (!article.imageUrl.isNullOrBlank()) {
+            if (heroImageRequest != null) {
                 AsyncImage(
-                    model = article.imageUrl,
+                    model = heroImageRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f)
                         .heightIn(min = 160.dp, max = 320.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(ImageShape)
                         .background(Color.Black.copy(alpha = 0.35f))
-                        .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(16.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.1f), ImageShape)
                 )
             }
 
@@ -238,17 +263,17 @@ fun RssArticleCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (!domain.isNullOrBlank()) {
+                    if (faviconRequest != null) {
                         AsyncImage(
-                            model = "https://www.google.com/s2/favicons?domain=$domain&sz=64",
+                            model = faviconRequest,
                             contentDescription = null,
                             modifier = Modifier
                                 .size(14.dp)
-                                .clip(RoundedCornerShape(3.dp))
+                                .clip(FaviconShape)
                         )
                     }
                     Text(
-                        text = feedName.uppercase(Locale.ROOT),
+                        text = upperFeedName,
                         color = FlussoColors.InboxBlue,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -273,7 +298,7 @@ fun RssArticleCard(
                         )
                     }
                     Text(
-                        text = formatArticleDate(article.pubDate),
+                        text = formattedDate,
                         color = FlussoColors.TextSecondary,
                         fontSize = 10.sp
                     )
@@ -305,12 +330,11 @@ fun RssArticleCard(
         }
 
         // Floating NEW pill for unread Inbox articles
-        if (!article.isRead && !isSavedSection) {
+        if (isUnreadInInbox) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 6.dp, end = 16.dp)
-                    .shadow(12.dp, CircleShape, ambientColor = FlussoColors.InboxBlue, spotColor = FlussoColors.InboxBlue)
                     .clip(CircleShape)
                     .background(FlussoColors.InboxBlueDeep.copy(alpha = 0.92f))
                     .border(1.dp, FlussoColors.InboxBlueLight, CircleShape)
@@ -321,9 +345,9 @@ fun RssArticleCard(
                 Box(
                     modifier = Modifier
                         .size(6.dp)
-                        .alpha(newPulseAlpha)
+                        .graphicsLayer { alpha = pulseAlphaProvider() }
                         .clip(CircleShape)
-                        .background(Color(0xFF67E8F9))
+                        .background(NewDotColor)
                 )
                 Text(
                     text = "NEW",
@@ -338,14 +362,8 @@ fun RssArticleCard(
 }
 
 private fun formatArticleDate(timestamp: Long): String {
-    val calItem = Calendar.getInstance().apply { timeInMillis = timestamp }
-    val calNow = Calendar.getInstance()
-    val isToday = calItem.get(Calendar.YEAR) == calNow.get(Calendar.YEAR) &&
-        calItem.get(Calendar.DAY_OF_YEAR) == calNow.get(Calendar.DAY_OF_YEAR)
-
-    return if (isToday) {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(timestamp))
-    } else {
-        SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(timestamp))
-    }
+    val zone = ZoneId.systemDefault()
+    val zdt = Instant.ofEpochMilli(timestamp).atZone(zone)
+    val isToday = zdt.toLocalDate() == LocalDate.now(zone)
+    return if (isToday) TimeFormatter.format(zdt) else DateFormatter.format(zdt)
 }

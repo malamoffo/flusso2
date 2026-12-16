@@ -27,11 +27,13 @@ import com.flusso.app.ui.model.RefreshProgress
 import com.flusso.app.util.ConsoleLogEntry
 import com.flusso.app.util.FlussoLogger
 import com.flusso.app.worker.BackgroundSyncScheduler
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -148,8 +150,45 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
         redditRepository.subredditsFlow,
         redditRepository.postsFlow
     ) { feeds, articles, progress, subreddits, redditPosts ->
-        DataSnapshot(feeds, articles, progress, subreddits, redditPosts)
-    }
+        var unreadCount = 0
+        var savedCount = 0
+        val countsByFeed = HashMap<String, Int>(feeds.size.coerceAtLeast(8))
+        val latestByFeed = HashMap<String, Long>(feeds.size.coerceAtLeast(8))
+        val articlesById = HashMap<String, ArticleEntity>(articles.size.coerceAtLeast(16))
+
+        for (art in articles) {
+            articlesById[art.id] = art
+            if (!art.isRead) unreadCount++
+            if (art.isFavorite) savedCount++
+            countsByFeed[art.feedId] = (countsByFeed[art.feedId] ?: 0) + 1
+            val prevLatest = latestByFeed[art.feedId] ?: 0L
+            if (art.pubDate > prevLatest) {
+                latestByFeed[art.feedId] = art.pubDate
+            }
+        }
+
+        var redditUnreadCount = 0
+        val redditPostsById = HashMap<String, RedditPostEntity>(redditPosts.size.coerceAtLeast(16))
+        for (post in redditPosts) {
+            redditPostsById[post.id] = post
+            if (!post.isRead) redditUnreadCount++
+        }
+
+        DataSnapshot(
+            feeds = feeds,
+            articles = articles,
+            progress = progress,
+            subreddits = subreddits,
+            redditPosts = redditPosts,
+            unreadCount = unreadCount,
+            savedCount = savedCount,
+            redditUnreadCount = redditUnreadCount,
+            articleCountByFeed = countsByFeed,
+            latestPubDateByFeed = latestByFeed,
+            articlesById = articlesById,
+            redditPostsById = redditPostsById
+        )
+    }.flowOn(Dispatchers.Default)
 
     private val diagnosticsFlow = combine(
         db.settingsDao().observeSettings(),
@@ -158,8 +197,13 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
         settingsInputs
     ) { storedSettings, refreshLogs, consoleLogs, extra ->
         val normalized = normalizeSettings(storedSettings ?: SettingsEntity())
-        DiagnosticsSnapshot(normalized, refreshLogs, consoleLogs, extra)
-    }
+        DiagnosticsSnapshot(
+            settings = normalized,
+            errorLogs = refreshLogs.filter { it.status == "error" },
+            consoleLogs = consoleLogs,
+            extra = extra
+        )
+    }.flowOn(Dispatchers.Default)
 
     val uiState: StateFlow<FlussoUiState> = combine(
         inputs,
@@ -169,32 +213,33 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
     ) { ui, reader, data, diag ->
         val settings = diag.settings
         val query = ui.searchQuery.trim().lowercase()
+        val hasQuery = query.isNotEmpty()
+        val filterEvidenza = ui.selectedEvidenza
+        val sourceId = ui.selectedSourceId
 
-        val filteredInbox = data.articles.filter { art ->
-            if (ui.inboxUnreadOnly && art.isRead) return@filter false
-            if (ui.selectedSourceId != "all" && art.feedId != ui.selectedSourceId) return@filter false
-            when (ui.selectedEvidenza) {
-                EvidenzaFilter.ALTA -> if (art.evidenza != EvidenzaLevel.ALTA) return@filter false
-                EvidenzaFilter.MEDIA -> if (art.evidenza != EvidenzaLevel.MEDIA) return@filter false
-                EvidenzaFilter.BASSA -> if (art.evidenza != EvidenzaLevel.BASSA) return@filter false
-                EvidenzaFilter.ALL -> Unit
-            }
-            if (query.isNotEmpty()) {
-                val matchesTitle = art.title.lowercase().contains(query)
-                val matchesSnippet = art.contentSnippet?.lowercase()?.contains(query) == true
-                if (!matchesTitle && !matchesSnippet) return@filter false
-            }
-            true
-        }
+        val filteredInbox = ArrayList<ArticleEntity>(data.articles.size)
+        val savedList = ArrayList<ArticleEntity>(data.savedCount.coerceAtLeast(4))
 
-        val savedList = data.articles.filter { art ->
-            if (!art.isFavorite) return@filter false
-            if (query.isNotEmpty()) {
-                val matchesTitle = art.title.lowercase().contains(query)
-                val matchesSnippet = art.contentSnippet?.lowercase()?.contains(query) == true
-                if (!matchesTitle && !matchesSnippet) return@filter false
+        for (art in data.articles) {
+            val matchesQuery = !hasQuery ||
+                art.title.contains(query, ignoreCase = true) ||
+                (art.contentSnippet?.contains(query, ignoreCase = true) == true)
+
+            if (art.isFavorite && matchesQuery) {
+                savedList.add(art)
             }
-            true
+
+            if (ui.inboxUnreadOnly && art.isRead) continue
+            if (sourceId != "all" && art.feedId != sourceId) continue
+            val matchesEvidenza = when (filterEvidenza) {
+                EvidenzaFilter.ALTA -> art.evidenza == EvidenzaLevel.ALTA
+                EvidenzaFilter.MEDIA -> art.evidenza == EvidenzaLevel.MEDIA
+                EvidenzaFilter.BASSA -> art.evidenza == EvidenzaLevel.BASSA
+                EvidenzaFilter.ALL -> true
+            }
+            if (matchesEvidenza && matchesQuery) {
+                filteredInbox.add(art)
+            }
         }
 
         val filteredReddit = data.redditPosts
@@ -202,10 +247,10 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
                 if (ui.selectedSubreddit != "all" && !post.subredditName.equals(ui.selectedSubreddit, true)) {
                     return@filter false
                 }
-                if (query.isNotEmpty()) {
-                    val hitTitle = post.title.lowercase().contains(query)
-                    val hitSub = post.subredditName.lowercase().contains(query)
-                    val hitAuthor = post.author.lowercase().contains(query)
+                if (hasQuery) {
+                    val hitTitle = post.title.contains(query, ignoreCase = true)
+                    val hitSub = post.subredditName.contains(query, ignoreCase = true)
+                    val hitAuthor = post.author.contains(query, ignoreCase = true)
                     if (!hitTitle && !hitSub && !hitAuthor) return@filter false
                 }
                 true
@@ -219,16 +264,11 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
             }
 
         val resolvedSelected = reader.selectedArticle?.let { sel ->
-            data.articles.find { it.id == sel.id } ?: sel
+            data.articlesById[sel.id] ?: sel
         }
         val resolvedRedditPost = reader.selectedRedditPost?.let { sel ->
-            data.redditPosts.find { it.id == sel.id } ?: sel
+            data.redditPostsById[sel.id] ?: sel
         }
-
-        val countsByFeed = data.articles.groupingBy { it.feedId }.eachCount()
-        val latestByFeed = data.articles
-            .groupBy { it.feedId }
-            .mapValues { (_, list) -> list.maxOfOrNull { it.pubDate } ?: 0L }
 
         FlussoUiState(
             activeSection = ui.activeSection,
@@ -243,9 +283,9 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
             feeds = data.feeds,
             inboxArticles = filteredInbox,
             savedArticles = savedList,
-            unreadCount = data.articles.count { !it.isRead },
-            savedCount = data.articles.count { it.isFavorite },
-            redditUnreadCount = data.redditPosts.count { !it.isRead },
+            unreadCount = data.unreadCount,
+            savedCount = data.savedCount,
+            redditUnreadCount = data.redditUnreadCount,
             settings = settings,
             isMarkAllDialogOpen = ui.isMarkAllDialogOpen,
             isAddFeedDialogOpen = ui.isAddFeedDialogOpen,
@@ -267,9 +307,9 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
             redditComments = reader.redditComments,
             isRedditCommentsLoading = reader.isRedditCommentsLoading,
             redditCommentsError = reader.redditCommentsError,
-            articleCountByFeed = countsByFeed,
-            latestPubDateByFeed = latestByFeed,
-            errorLogs = diag.refreshLogs.filter { it.status == "error" },
+            articleCountByFeed = data.articleCountByFeed,
+            latestPubDateByFeed = data.latestPubDateByFeed,
+            errorLogs = diag.errorLogs,
             consoleLogs = diag.consoleLogs,
             isConsoleLogsOpen = diag.extra.isConsoleLogsOpen,
             updateCheckResult = diag.extra.updateCheckResult,
@@ -279,11 +319,12 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
             xmlViewerError = diag.extra.xmlViewerError,
             statusNotice = diag.extra.statusNotice
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = FlussoUiState()
-    )
+    }.flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = FlussoUiState()
+        )
 
     init {
         viewModelScope.launch {
@@ -772,12 +813,19 @@ private data class DataSnapshot(
     val articles: List<ArticleEntity>,
     val progress: RefreshProgress?,
     val subreddits: List<SubredditEntity>,
-    val redditPosts: List<RedditPostEntity>
+    val redditPosts: List<RedditPostEntity>,
+    val unreadCount: Int,
+    val savedCount: Int,
+    val redditUnreadCount: Int,
+    val articleCountByFeed: Map<String, Int>,
+    val latestPubDateByFeed: Map<String, Long>,
+    val articlesById: Map<String, ArticleEntity>,
+    val redditPostsById: Map<String, RedditPostEntity>
 )
 
 private data class DiagnosticsSnapshot(
     val settings: SettingsEntity,
-    val refreshLogs: List<RefreshLogEntity>,
+    val errorLogs: List<RefreshLogEntity>,
     val consoleLogs: List<ConsoleLogEntry>,
     val extra: SettingsUiInputs
 )

@@ -1,32 +1,16 @@
 # Proguard rules for flusso2 (Kotlin / Jetpack Compose)
+# Kept minimal so R8 full mode can shrink, devirtualize, and inline code aggressively.
 
-# Keep Room generated classes
+# Keep Room generated database implementation
 -keep class * extends androidx.room.RoomDatabase
 -dontwarn androidx.room.paging.**
 
 # OkHttp & Okio
 -dontwarn okhttp3.**
 -dontwarn okio.**
--keepattributes Signature
--keepattributes *Annotation*
--keepclassmembers class * extends okhttp3.Response { *; }
 
-# Coil image loader
--keep class coil3.** { *; }
+# Coil image loader (consumer rules are bundled in coil AARs)
 -dontwarn coil3.**
-
-# Jsoup
--keep public class org.jsoup.** { public *; }
-
-# Kotlinx Serialization
--keepattributes *Annotation*,InnerClasses
--dontnote kotlinx.serialization.SerializationKt
--keepclassmembers class * {
-    *** Companion;
-}
--keepclasseswithmembers class * {
-    kotlinx.serialization.KSerializer serializer(...);
-}
 
 # Keep WorkManager workers
 -keep public class * extends androidx.work.ListenableWorker {

@@ -232,9 +232,13 @@ export function SettingsModal({
   const accentColor = '#4F46E5';
 
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-md">
+    <>
+      <AnimatePresence>
+        {isOpen && (
+          <div
+            key="settings-modal-overlay"
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-md"
+          >
           <motion.div
             initial={{ y: '100%', opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
@@ -991,11 +995,13 @@ export function SettingsModal({
         </div>
       )}
 
+      </AnimatePresence>
+
       {/* Embedded Console Logs Modal */}
       <ConsoleLogsModal
         isOpen={isConsoleLogsOpen}
         onClose={() => setIsConsoleLogsOpen(false)}
       />
-    </AnimatePresence>
+    </>
   );
 }

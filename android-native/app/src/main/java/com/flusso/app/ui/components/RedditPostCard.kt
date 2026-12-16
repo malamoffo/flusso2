@@ -23,7 +23,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -31,12 +30,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import coil3.size.Precision
 import com.flusso.app.data.model.RedditPostEntity
 import com.flusso.app.ui.theme.FlussoColors
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val RedditCardShape = RoundedCornerShape(24.dp)
+private val RedditImageShape = RoundedCornerShape(16.dp)
+private val RedditCardBg = Color(0xFF1A0E28).copy(alpha = 0.78f)
+private val RedditTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ITALIAN)
+private val RedditDateFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ITALIAN)
 
 @Composable
 fun RedditPostCard(
@@ -46,16 +55,26 @@ fun RedditPostCard(
     onImageClick: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val cardShape = RoundedCornerShape(24.dp)
+    val platformContext = LocalPlatformContext.current
     val isUnread = !post.isRead
 
     val formattedTime = remember(post.createdUtc) {
-        val now = Calendar.getInstance()
-        val cal = Calendar.getInstance().apply { timeInMillis = post.createdUtc }
-        val isToday = now.get(Calendar.YEAR) == cal.get(Calendar.YEAR) &&
-            now.get(Calendar.DAY_OF_YEAR) == cal.get(Calendar.DAY_OF_YEAR)
-        val pattern = if (isToday) "HH:mm" else "dd MMM yyyy"
-        SimpleDateFormat(pattern, Locale.ITALIAN).format(Date(post.createdUtc))
+        val zone = ZoneId.systemDefault()
+        val zdt = Instant.ofEpochMilli(post.createdUtc).atZone(zone)
+        if (zdt.toLocalDate() == LocalDate.now(zone)) {
+            RedditTimeFormatter.format(zdt)
+        } else {
+            RedditDateFormatter.format(zdt)
+        }
+    }
+    val imageRequest = remember(post.imageUrl, platformContext) {
+        post.imageUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            ImageRequest.Builder(platformContext)
+                .data(url)
+                .size(800, 450)
+                .precision(Precision.INEXACT)
+                .build()
+        }
     }
 
     Box(
@@ -66,14 +85,8 @@ fun RedditPostCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .shadow(
-                    elevation = if (isUnread) 16.dp else 8.dp,
-                    shape = cardShape,
-                    ambientColor = FlussoColors.RedditPurple.copy(alpha = 0.25f),
-                    spotColor = FlussoColors.RedditPurple.copy(alpha = 0.25f)
-                )
-                .clip(cardShape)
-                .background(Color(0xFF1A0E28).copy(alpha = 0.78f))
+                .clip(RedditCardShape)
+                .background(RedditCardBg)
                 .border(
                     width = if (isUnread) 2.dp else 1.dp,
                     color = if (isUnread) {
@@ -81,24 +94,24 @@ fun RedditPostCard(
                     } else {
                         FlussoColors.RedditPurpleLight.copy(alpha = 0.25f)
                     },
-                    shape = cardShape
+                    shape = RedditCardShape
                 )
                 .clickable(onClick = onClick)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (!post.imageUrl.isNullOrBlank()) {
+            if (imageRequest != null && post.imageUrl != null) {
                 AsyncImage(
-                    model = post.imageUrl,
+                    model = imageRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f)
                         .heightIn(min = 180.dp, max = 320.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RedditImageShape)
                         .background(Color.Black.copy(alpha = 0.3f))
-                        .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(16.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.1f), RedditImageShape)
                         .clickable { onImageClick(post.imageUrl) }
                 )
             }

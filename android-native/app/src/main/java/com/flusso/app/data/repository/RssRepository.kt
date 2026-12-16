@@ -74,7 +74,7 @@ class RssRepository(private val db: FlussoDatabase) {
         _progress.value = RefreshProgress(current = 0, total = total, status = "Updating feeds...", bytesDownloaded = 0L)
 
         val existingArticlesMap = db.articleDao().getAll().associateBy { it.link }
-        val semaphore = Semaphore(6)
+        val semaphore = Semaphore(8)
         val threeDaysMs = 3L * 24 * 60 * 60 * 1000
 
         try {
