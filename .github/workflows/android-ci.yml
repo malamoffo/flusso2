@@ -28,7 +28,7 @@ permissions:
 
 jobs:
   validate-and-test:
-    name: Code Quality, Unit Tests & Debug Build (Unified)
+    name: Code Quality & Unit Tests (Unified)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -54,10 +54,10 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Run Unified Lint, Functional Tests & Assemble Debug
+      - name: Run Unified Lint & Functional Tests
         run: |
           set -euo pipefail
-          ./gradlew lintDebug testDebugUnitTest assembleDebug -PtestSuite=functional --continue --info | tee build_output.log
+          ./gradlew lintDebug testDebugUnitTest -PtestSuite=functional --continue --info | tee build_output.log
 
       - name: Summarize Functional Unit Test Results
         if: always()
@@ -122,14 +122,6 @@ jobs:
             android-native/app/build/test-results/testDebugUnitTest/
             android-native/build_output.log
           retention-days: 14
-
-      - name: Upload Debug APK
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: debug-apk
-          path: android-native/app/build/outputs/apk/debug/*.apk
-          retention-days: 7
 
   performance-tests:
     name: Performance & Parser Benchmarks

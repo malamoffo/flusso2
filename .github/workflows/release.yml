@@ -356,7 +356,7 @@ jobs:
           rm -f "$RUNNER_TEMP/prev-release.apk"
 
       - name: Create GitHub Release & Upload Assets
-        uses: softprops/action-gh-release@c062e49c0c8f52829156feec613fb82608a199b7 # v2.0.4
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release_info.outputs.tag }}
           name: ${{ steps.release_info.outputs.title }}

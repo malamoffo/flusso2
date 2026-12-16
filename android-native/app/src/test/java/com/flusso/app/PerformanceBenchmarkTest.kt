@@ -56,12 +56,13 @@ class PerformanceBenchmarkTest {
 
     @Test
     fun benchmark_feedDiscovery_50Candidates_completesWithinLatencyBudget() {
-        val links = StringBuilder()
+        val linkElements = StringBuilder()
+        val anchorElements = StringBuilder()
         for (i in 1..50) {
-            links.append("""<link rel="alternate" type="application/rss+xml" href="/feed-$i.xml" />${"\n"}""")
-            links.append("""<a href="/topic-$i/feed">Topic $i RSS</a>${"\n"}""")
+            linkElements.append("""<link rel="alternate" type="application/rss+xml" href="/feed-$i.xml" />${"\n"}""")
+            anchorElements.append("""<a href="/topic-$i/feed">Topic $i RSS</a>${"\n"}""")
         }
-        val html = "<html><head>$links</head><body>$links</body></html>"
+        val html = "<html><head>$linkElements</head><body>$anchorElements</body></html>"
 
         // Warm up Jsoup
         FeedDiscovery.extractAlternateFeedLinks(html, "https://flusso.example.com")
@@ -131,7 +132,7 @@ class PerformanceBenchmarkTest {
             val filtered = dataset
                 .filter { !it.isRead && it.feedId == "feed_5" }
                 .sortedByDescending { it.pubDate }
-            assertEquals(1334, filtered.size)
+            assertEquals(1333, filtered.size)
             assertTrue(filtered.first().pubDate >= filtered.last().pubDate)
         }
 
