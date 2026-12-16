@@ -24,11 +24,10 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val viewModel: FlussoViewModel = viewModel()
-            val uiState by viewModel.uiState.collectAsState()
-            FlussoTheme(pureBlack = uiState.settings.pureBlack) {
+            FlussoTheme(pureBlack = true) {
                 MainShellScreen(
                     viewModel = viewModel,
-                    pureBlack = uiState.settings.pureBlack,
+                    pureBlack = true,
                     onExitApp = { finish() }
                 )
             }

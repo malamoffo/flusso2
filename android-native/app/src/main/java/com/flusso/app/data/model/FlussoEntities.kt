@@ -132,7 +132,7 @@ data class ArticleContentEntity(
 @Entity(tableName = "settings")
 data class SettingsEntity(
     @PrimaryKey val id: String = "user_settings",
-    val swipeLeftAction: SwipeAction = SwipeAction.TOGGLE_FAVORITE,
+    val swipeLeftAction: SwipeAction = SwipeAction.NONE,
     val swipeRightAction: SwipeAction = SwipeAction.NONE,
     val fontSize: String = "large", // "medium" | "large"
     val refreshIntervalMinutes: Int = 240,

@@ -71,18 +71,45 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
             echo "Signing APK with repository keystore..."
             echo "$KEYSTORE_BASE64" | base64 -d > keystore.jks
-            $ANDROID_HOME/build-tools/35.0.0/apksigner sign --ks keystore.jks \
+            ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -n 1)
+            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+
+            ALIGNED_APK="app-release-aligned.apk"
+            if [ -n "$ZIPALIGN" ]; then
+              "$ZIPALIGN" -p -f 4 "$APK_PATH" "$ALIGNED_APK"
+            else
+              cp "$APK_PATH" "$ALIGNED_APK"
+            fi
+
+            ALIAS_ARGS=""
+            if [ -n "$KEY_ALIAS" ]; then
+              ALIAS_ARGS="--ks-key-alias $KEY_ALIAS"
+            fi
+
+            "$APKSIGNER" sign --ks keystore.jks \
+              $ALIAS_ARGS \
               --ks-pass pass:"$KEYSTORE_PASSWORD" \
               --key-pass pass:"${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" \
-              --out ../release-artifacts/flusso2.apk "$APK_PATH"
-            rm keystore.jks
+              --out ../release-artifacts/flusso2.apk "$ALIGNED_APK"
+
+            if [ -f "$AAB_PATH" ] && [ -n "$KEY_ALIAS" ]; then
+              cp "$AAB_PATH" ../release-artifacts/flusso2.aab
+              jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
+                -keystore keystore.jks \
+                -storepass "$KEYSTORE_PASSWORD" \
+                -keypass "${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" \
+                ../release-artifacts/flusso2.aab "$KEY_ALIAS"
+            elif [ -f "$AAB_PATH" ]; then
+              cp "$AAB_PATH" ../release-artifacts/flusso2.aab
+            fi
+
+            rm -f keystore.jks "$ALIGNED_APK"
           else
-            echo "No keystore secret detected. Copying release APK..."
+            echo "No keystore secret detected. Copying unsigned release APK..."
             cp "$APK_PATH" ../release-artifacts/flusso2.apk
-          fi
-          
-          if [ -f "$AAB_PATH" ]; then
-            cp "$AAB_PATH" ../release-artifacts/flusso2.aab
+            if [ -f "$AAB_PATH" ]; then
+              cp "$AAB_PATH" ../release-artifacts/flusso2.aab
+            fi
           fi
 
       - name: Determine Tag and Name

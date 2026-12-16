@@ -52,7 +52,7 @@ const STORAGE_REDDIT_POSTS_KEY = 'flusso2_reddit_posts_v1';
 const STORAGE_SETTINGS_KEY = 'flusso2_settings_v1';
 
 const defaultSettings: AppSettings = {
-  swipeLeftAction: 'toggleFavorite',
+  swipeLeftAction: 'none',
   swipeRightAction: 'none',
   fontSize: 'large',
   refreshInterval: 0,
@@ -63,6 +63,79 @@ const defaultSettings: AppSettings = {
   redditRetentionDays: 3,
   articleRetentionDays: 3,
 };
+
+function normalizeSettings(raw: Partial<AppSettings>): AppSettings {
+  return {
+    ...defaultSettings,
+    ...raw,
+    swipeLeftAction: 'none',
+    swipeRightAction: 'none',
+    fontSize: 'large',
+    themeColor: '#4F46E5',
+    pureBlack: true,
+  };
+}
+
+function ensureUniqueFeeds(items: Feed[]): Feed[] {
+  const seenIds = new Set<string>();
+  const seenUrls = new Set<string>();
+  const result: Feed[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const urlKey = (item.feedUrl || '').toLowerCase();
+    if (urlKey && seenUrls.has(urlKey)) continue;
+    if (urlKey) seenUrls.add(urlKey);
+    const id = item.id && !seenIds.has(item.id) ? item.id : crypto.randomUUID();
+    seenIds.add(id);
+    result.push(id === item.id ? item : { ...item, id });
+  }
+  return result;
+}
+
+function ensureUniqueArticles(items: Article[]): Article[] {
+  const seenIds = new Set<string>();
+  const seenLinks = new Set<string>();
+  const result: Article[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    if (item.link) {
+      if (seenLinks.has(item.link)) continue;
+      seenLinks.add(item.link);
+    }
+    const id = item.id && !seenIds.has(item.id) ? item.id : crypto.randomUUID();
+    seenIds.add(id);
+    result.push(id === item.id ? item : { ...item, id });
+  }
+  return result;
+}
+
+function ensureUniqueSubreddits(items: Subreddit[]): Subreddit[] {
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+  const result: Subreddit[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const nameKey = (item.name || '').toLowerCase();
+    if (nameKey && seenNames.has(nameKey)) continue;
+    if (nameKey) seenNames.add(nameKey);
+    const id = item.id && !seenIds.has(item.id) ? item.id : crypto.randomUUID();
+    seenIds.add(id);
+    result.push(id === item.id ? item : { ...item, id });
+  }
+  return result;
+}
+
+function ensureUniqueRedditPosts(items: RedditPost[]): RedditPost[] {
+  const seenIds = new Set<string>();
+  const result: RedditPost[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const id = item.id && !seenIds.has(item.id) ? item.id : crypto.randomUUID();
+    seenIds.add(id);
+    result.push(id === item.id ? item : { ...item, id });
+  }
+  return result;
+}
 
 function loadStored<T>(key: string, fallback: T, legacyKey?: string): T {
   try {
@@ -79,19 +152,19 @@ export default function App() {
   const [redditSort, setRedditSort] = useState<RedditSort>('hot');
 
   const [feeds, setFeeds] = useState<Feed[]>(() =>
-    loadStored<Feed[]>(STORAGE_FEEDS_KEY, [], 'flusso_native_preview_feeds_v1')
+    ensureUniqueFeeds(loadStored<Feed[]>(STORAGE_FEEDS_KEY, [], 'flusso_native_preview_feeds_v1'))
   );
   const [articles, setArticles] = useState<Article[]>(() =>
-    loadStored<Article[]>(STORAGE_ARTICLES_KEY, [], 'flusso_native_preview_articles_v1')
+    ensureUniqueArticles(loadStored<Article[]>(STORAGE_ARTICLES_KEY, [], 'flusso_native_preview_articles_v1'))
   );
   const [subreddits, setSubreddits] = useState<Subreddit[]>(() =>
-    loadStored<Subreddit[]>(STORAGE_SUBREDDITS_KEY, [])
+    ensureUniqueSubreddits(loadStored<Subreddit[]>(STORAGE_SUBREDDITS_KEY, []))
   );
   const [redditPosts, setRedditPosts] = useState<RedditPost[]>(() =>
-    loadStored<RedditPost[]>(STORAGE_REDDIT_POSTS_KEY, [])
+    ensureUniqueRedditPosts(loadStored<RedditPost[]>(STORAGE_REDDIT_POSTS_KEY, []))
   );
   const [settings, setSettings] = useState<AppSettings>(() =>
-    loadStored<AppSettings>(STORAGE_SETTINGS_KEY, defaultSettings)
+    normalizeSettings(loadStored<AppSettings>(STORAGE_SETTINGS_KEY, defaultSettings))
   );
   const [errorLogs, setErrorLogs] = useState<string[]>([]);
 
@@ -226,8 +299,10 @@ export default function App() {
             }
             const retentionDays = Math.max(3, settings.redditRetentionDays || 3);
             const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
-            return Array.from(prevMap.values()).filter(
-              (p) => Boolean(p.isFavorite) || p.createdUtc >= cutoff
+            return ensureUniqueRedditPosts(
+              Array.from(prevMap.values()).filter(
+                (p) => Boolean(p.isFavorite) || p.createdUtc >= cutoff
+              )
             );
           });
         } else if (lastErr) {
@@ -259,7 +334,7 @@ export default function App() {
             const old = prevMap.get(p.id);
             prevMap.set(p.id, old ? { ...p, isRead: old.isRead, isFavorite: old.isFavorite } : p);
           }
-          return Array.from(prevMap.values());
+          return ensureUniqueRedditPosts(Array.from(prevMap.values()));
         });
       }
     } finally {
@@ -345,7 +420,7 @@ export default function App() {
       const retentionDays = Math.max(3, settings.articleRetentionDays || 3);
       const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
       const pruned = mergedArticles.filter((a) => Boolean(a.isFavorite) || a.pubDate >= cutoff);
-      setArticles(pruned);
+      setArticles(ensureUniqueArticles(pruned));
 
       const errs = updatedFeeds
         .filter((f) => f.lastRefreshStatus === 'error' && f.error)
@@ -377,13 +452,13 @@ export default function App() {
         etag: res.etag,
         lastModified: res.lastModified,
       };
-      setFeeds((prev) => [...prev, newFeed]);
+      setFeeds((prev) => ensureUniqueFeeds([...prev, newFeed]));
       setArticles((prev) => {
         const byLink = new Map(prev.map((a) => [a.link, a]));
         for (const art of parsed.articles) {
           if (!byLink.has(art.link)) byLink.set(art.link, art);
         }
-        return Array.from(byLink.values()).sort((a, b) => b.pubDate - a.pubDate);
+        return ensureUniqueArticles(Array.from(byLink.values())).sort((a, b) => b.pubDate - a.pubDate);
       });
       setIsAddFeedOpen(false);
     } catch (err: any) {
@@ -405,7 +480,7 @@ export default function App() {
         return;
       }
       const fetched = await fetchSubredditPosts(resolved, redditSort);
-      setSubreddits((prev) => [...prev, resolved]);
+      setSubreddits((prev) => ensureUniqueSubreddits([...prev, resolved]));
       if (fetched.after) redditCursorsRef.current[resolved.name.toLowerCase()] = fetched.after;
       if (fetched.posts.length > 0) {
         setRedditPosts((prev) => {
@@ -413,7 +488,7 @@ export default function App() {
           for (const p of fetched.posts) {
             if (!map.has(p.id)) map.set(p.id, p);
           }
-          return Array.from(map.values());
+          return ensureUniqueRedditPosts(Array.from(map.values()));
         });
       }
       setIsAddSubredditOpen(false);
@@ -458,7 +533,7 @@ export default function App() {
         feedUrl: item.feedUrl,
       });
     }
-    setFeeds((prev) => [...(replace ? [] : prev), ...newFeeds]);
+    setFeeds((prev) => ensureUniqueFeeds([...(replace ? [] : prev), ...newFeeds]));
     if (replace) {
       setArticles([]);
     }
@@ -467,10 +542,10 @@ export default function App() {
   const handleImportJsonBackup = (data: any, replace: boolean) => {
     if (!data || typeof data !== 'object') return;
     if (replace) {
-      if (Array.isArray(data.feeds)) setFeeds(data.feeds);
-      if (Array.isArray(data.articles)) setArticles(data.articles);
-      if (Array.isArray(data.subreddits)) setSubreddits(data.subreddits);
-      if (Array.isArray(data.redditPosts)) setRedditPosts(data.redditPosts);
+      if (Array.isArray(data.feeds)) setFeeds(ensureUniqueFeeds(data.feeds));
+      if (Array.isArray(data.articles)) setArticles(ensureUniqueArticles(data.articles));
+      if (Array.isArray(data.subreddits)) setSubreddits(ensureUniqueSubreddits(data.subreddits));
+      if (Array.isArray(data.redditPosts)) setRedditPosts(ensureUniqueRedditPosts(data.redditPosts));
     } else {
       if (Array.isArray(data.feeds)) {
         setFeeds((prev) => {
@@ -478,7 +553,7 @@ export default function App() {
           for (const f of data.feeds) {
             if (!map.has(f.feedUrl.toLowerCase())) map.set(f.feedUrl.toLowerCase(), f);
           }
-          return Array.from(map.values());
+          return ensureUniqueFeeds(Array.from(map.values()));
         });
       }
       if (Array.isArray(data.articles)) {
@@ -487,7 +562,7 @@ export default function App() {
           for (const a of data.articles) {
             if (!map.has(a.link)) map.set(a.link, a);
           }
-          return Array.from(map.values());
+          return ensureUniqueArticles(Array.from(map.values()));
         });
       }
       if (Array.isArray(data.subreddits)) {
@@ -496,7 +571,7 @@ export default function App() {
           for (const s of data.subreddits) {
             if (!map.has(s.name.toLowerCase())) map.set(s.name.toLowerCase(), s);
           }
-          return Array.from(map.values());
+          return ensureUniqueSubreddits(Array.from(map.values()));
         });
       }
       if (Array.isArray(data.redditPosts)) {
@@ -505,12 +580,12 @@ export default function App() {
           for (const p of data.redditPosts) {
             if (!map.has(p.id)) map.set(p.id, p);
           }
-          return Array.from(map.values());
+          return ensureUniqueRedditPosts(Array.from(map.values()));
         });
       }
     }
     if (data.settings && typeof data.settings === 'object') {
-      setSettings((prev) => ({ ...prev, ...data.settings }));
+      setSettings((prev) => normalizeSettings({ ...prev, ...data.settings }));
     }
   };
 
@@ -542,10 +617,6 @@ export default function App() {
     setArticles((prev) =>
       prev.map((a) => (a.id === id ? { ...a, isFavorite: a.isFavorite ? 0 : 1 } : a))
     );
-  }, []);
-
-  const handleRemoveFromSaved = useCallback((id: string) => {
-    setArticles((prev) => prev.map((a) => (a.id === id ? { ...a, isFavorite: 0 } : a)));
   }, []);
 
   const handleMarkAllRead = () => {
@@ -1073,7 +1144,7 @@ export default function App() {
                     <Star className="w-16 h-16 mb-4 text-yellow-500/45 drop-shadow-[0_0_20px_rgba(234,179,8,0.2)]" />
                     <p className="text-lg font-medium text-white mb-1.5">No favorites yet</p>
                     <p className="text-sm text-gray-500 leading-relaxed">
-                      Tieni premuto per 1 secondo su un articolo per salvarlo nei preferiti.
+                      Tieni premuto su un articolo per salvarlo nei preferiti.
                     </p>
                   </div>
                 ) : (
@@ -1086,7 +1157,6 @@ export default function App() {
                         isSavedSection={true}
                         onClick={handleArticleClick}
                         onToggleFavorite={handleToggleFavorite}
-                        onRemoveFromSaved={handleRemoveFromSaved}
                       />
                     ))}
                   </div>
@@ -1142,7 +1212,6 @@ export default function App() {
                         isSavedSection={false}
                         onClick={handleArticleClick}
                         onToggleFavorite={handleToggleFavorite}
-                        onRemoveFromSaved={handleRemoveFromSaved}
                       />
                     ))}
                   </div>

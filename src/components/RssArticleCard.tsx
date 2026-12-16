@@ -1,19 +1,19 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { motion, PanInfo, useAnimation, useMotionValue, useTransform } from 'motion/react';
-import { Star, Trash2 } from 'lucide-react';
-import { Article, SwipeAction } from '../types';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
+import { Star } from 'lucide-react';
+import { Article } from '../types';
 import { getSafeUrl } from '../services/rssEngine';
 
 interface RssArticleCardProps {
   article: Article;
   feedName: string;
   isSavedSection: boolean;
-  swipeLeftAction?: SwipeAction;
-  swipeRightAction?: SwipeAction;
   onClick: (article: Article) => void;
   onToggleFavorite: (id: string) => void;
-  onRemoveFromSaved: (id: string) => void;
 }
+
+const LONG_PRESS_DELAY_MS = 70;
+const LONG_PRESS_DURATION_MS = 580;
 
 const ScrollingFeedName = React.memo(function ScrollingFeedName({ feedName }: { feedName: string }) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -87,16 +87,14 @@ export const RssArticleCard = React.memo(function RssArticleCard({
   article,
   feedName,
   isSavedSection,
-  swipeLeftAction = 'toggleFavorite',
-  swipeRightAction = 'none',
   onClick,
   onToggleFavorite,
-  onRemoveFromSaved,
 }: RssArticleCardProps) {
-  const x = useMotionValue(0);
-  const controls = useAnimation();
-  const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const pressStartRef = useRef<number>(0);
+  const pointerStartPosRef = useRef<{ x: number; y: number } | null>(null);
   const longPressTriggered = useRef(false);
+  const [holdProgress, setHoldProgress] = useState(0);
   const [imgFailed, setImgFailed] = useState(false);
 
   const isUnread = !article.isRead;
@@ -108,58 +106,50 @@ export const RssArticleCard = React.memo(function RssArticleCard({
     }
   }, [article.link]);
 
-  const canSwipeLeft = isSavedSection || swipeLeftAction !== 'none';
-  const canSwipeRight = isSavedSection || swipeRightAction !== 'none';
-
-  const bgTransform = useTransform(x, (val) => {
-    if (isSavedSection && Math.abs(val) > 10) return 'rgba(255, 255, 255, 0.08)';
-    if (val > 0 && swipeRightAction === 'toggleFavorite') return 'rgba(234, 179, 8, 1)';
-    if (val < 0 && swipeLeftAction === 'toggleFavorite') return 'rgba(234, 179, 8, 1)';
-    return 'rgba(0, 0, 0, 0)';
-  });
-  const bgOpacity = useTransform(x, [-100, 0, 100], [0.8, 0, 0.8]);
-  const leftIconOpacity = useTransform(x, [10, 50], [0, 1], { clamp: true });
-  const rightIconOpacity = useTransform(x, [-50, -10], [1, 0], { clamp: true });
-
-  const clearLongPress = () => {
-    if (longPressTimer.current) {
-      clearTimeout(longPressTimer.current);
-      longPressTimer.current = null;
+  const cancelLongPress = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
     }
-  };
+    pointerStartPosRef.current = null;
+    setHoldProgress(0);
+  }, []);
 
-  const handlePointerDown = () => {
+  useEffect(() => cancelLongPress, [cancelLongPress]);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
     longPressTriggered.current = false;
-    clearLongPress();
-    longPressTimer.current = setTimeout(() => {
-      longPressTriggered.current = true;
-      onToggleFavorite(article.id);
-    }, 1000);
+    cancelLongPress();
+    pointerStartPosRef.current = { x: e.clientX, y: e.clientY };
+    pressStartRef.current = performance.now();
+
+    const step = (now: number) => {
+      const elapsed = now - pressStartRef.current;
+      if (elapsed >= LONG_PRESS_DELAY_MS) {
+        const p = Math.min(1, (elapsed - LONG_PRESS_DELAY_MS) / LONG_PRESS_DURATION_MS);
+        setHoldProgress(p);
+        if (p >= 1) {
+          longPressTriggered.current = true;
+          rafRef.current = null;
+          onToggleFavorite(article.id);
+          setTimeout(() => setHoldProgress(0), 180);
+          return;
+        }
+      }
+      rafRef.current = requestAnimationFrame(step);
+    };
+
+    rafRef.current = requestAnimationFrame(step);
   };
 
-  const handleDragEnd = (_e: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
-    clearLongPress();
-    const threshold = 95;
-    const isRight = info.offset.x > threshold;
-    const isLeft = info.offset.x < -threshold;
-
-    if ((isRight && canSwipeRight) || (isLeft && canSwipeLeft)) {
-      if (isSavedSection) {
-        controls.start({
-          x: isRight ? '100%' : '-100%',
-          opacity: 0,
-          transition: { duration: 0.2, ease: 'easeOut' },
-        });
-        onRemoveFromSaved(article.id);
-        return;
-      }
-      onToggleFavorite(article.id);
+  const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    if (!pointerStartPosRef.current) return;
+    const dx = e.clientX - pointerStartPosRef.current.x;
+    const dy = e.clientY - pointerStartPosRef.current.y;
+    if (Math.hypot(dx, dy) > 8) {
+      cancelLongPress();
     }
-
-    controls.start({
-      x: 0,
-      transition: { type: 'spring', stiffness: 400, damping: 30 },
-    });
   };
 
   const evidenzaBorder =
@@ -176,44 +166,14 @@ export const RssArticleCard = React.memo(function RssArticleCard({
       data-saved-article={isSavedSection ? 'true' : undefined}
       className="relative w-full px-1 py-0.5"
     >
-      <div className="relative w-full rounded-3xl shadow-md overflow-hidden">
-        <motion.div
-          className="absolute inset-0 z-0 border border-white/15 rounded-3xl"
-          style={{ backgroundColor: bgTransform, opacity: bgOpacity }}
-        />
-
-        <div className="absolute inset-0 flex items-center justify-between px-6 z-10 pointer-events-none">
-          <motion.div style={{ opacity: leftIconOpacity }}>
-            {isSavedSection ? (
-              <Trash2 className="w-6 h-6 text-red-500" />
-            ) : (
-              <Star className="w-6 h-6 text-yellow-500 fill-yellow-500" />
-            )}
-          </motion.div>
-          <motion.div style={{ opacity: rightIconOpacity }}>
-            {isSavedSection ? (
-              <Trash2 className="w-6 h-6 text-red-500" />
-            ) : (
-              <Star className="w-6 h-6 text-yellow-500 fill-yellow-500" />
-            )}
-          </motion.div>
-        </div>
-
-        <motion.article
-          animate={controls}
-          style={{ x }}
-          drag={canSwipeLeft || canSwipeRight ? 'x' : false}
-          dragDirectionLock
-          dragConstraints={{ left: 0, right: 0 }}
-          dragElastic={{
-            left: canSwipeLeft ? 0.8 : 0,
-            right: canSwipeRight ? 0.8 : 0,
-          }}
-          onDragStart={clearLongPress}
-          onDragEnd={handleDragEnd}
+      <div className="relative w-full rounded-3xl shadow-md">
+        <article
           onPointerDown={handlePointerDown}
-          onPointerUp={clearLongPress}
-          onPointerCancel={clearLongPress}
+          onPointerMove={handlePointerMove}
+          onPointerUp={cancelLongPress}
+          onPointerCancel={cancelLongPress}
+          onPointerLeave={cancelLongPress}
+          onContextMenu={(e) => e.preventDefault()}
           onClick={() => {
             if (longPressTriggered.current) {
               longPressTriggered.current = false;
@@ -221,7 +181,7 @@ export const RssArticleCard = React.memo(function RssArticleCard({
             }
             onClick(article);
           }}
-          className={`relative w-full p-4 flex flex-col gap-3 cursor-pointer select-none rounded-3xl border bg-[#0f1b33]/45 backdrop-blur-2xl transform-gpu ${
+          className={`relative w-full p-4 flex flex-col gap-3 cursor-pointer select-none rounded-3xl border bg-[#0f1b33]/45 backdrop-blur-2xl transform-gpu overflow-hidden ${
             isUnread && !isSavedSection ? evidenzaBorder : 'border-blue-400/25'
           } ${
             isSavedSection
@@ -229,6 +189,33 @@ export const RssArticleCard = React.memo(function RssArticleCard({
               : 'shadow-[0_0_20px_rgba(59,130,246,0.2),inset_0_1px_1px_0_rgba(255,255,255,0.15)]'
           }`}
         >
+          {/* Yellow animated long-press progress bar along the card border */}
+          {holdProgress > 0 && (
+            <svg
+              className="pointer-events-none absolute inset-0 w-full h-full z-30 overflow-visible"
+              aria-hidden="true"
+            >
+              <rect
+                x="1.5"
+                y="1.5"
+                width="calc(100% - 3px)"
+                height="calc(100% - 3px)"
+                rx="22.5"
+                ry="22.5"
+                fill="none"
+                stroke="#FACC15"
+                strokeWidth="3.5"
+                strokeLinecap="round"
+                pathLength={100}
+                strokeDasharray="100"
+                strokeDashoffset={100 - holdProgress * 100}
+                style={{
+                  filter: 'drop-shadow(0 0 8px rgba(250, 204, 21, 0.85))',
+                }}
+              />
+            </svg>
+          )}
+
           {isUnread && !isSavedSection && (
             <>
               <span className="absolute top-1.5 right-4 z-30 px-2.5 py-0.5 bg-blue-600/90 backdrop-blur-md text-[9px] font-black text-white rounded-full shadow-[0_0_12px_rgba(59,130,246,0.8)] border border-blue-400 uppercase tracking-widest animate-pulse flex items-center gap-1">
@@ -288,7 +275,7 @@ export const RssArticleCard = React.memo(function RssArticleCard({
               </p>
             )}
           </div>
-        </motion.article>
+        </article>
       </div>
     </div>
   );

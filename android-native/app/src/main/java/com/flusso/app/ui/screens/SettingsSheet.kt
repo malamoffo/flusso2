@@ -66,8 +66,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -96,7 +94,6 @@ import com.flusso.app.data.model.FeedEntity
 import com.flusso.app.data.model.RefreshLogEntity
 import com.flusso.app.data.model.SettingsEntity
 import com.flusso.app.data.model.SubredditEntity
-import com.flusso.app.data.model.SwipeAction
 import com.flusso.app.data.repository.UpdateCheckResult
 import com.flusso.app.ui.model.RefreshProgress
 import com.flusso.app.ui.theme.FlussoColors
@@ -225,10 +222,7 @@ fun SettingsSheet(
     val selectedFeed = remember(feeds, selectedFeedId) { feeds.find { it.id == selectedFeedId } }
     val sortedFeeds = remember(feeds) { feeds.sortedBy { it.title.lowercase() } }
     val sortedSubreddits = remember(subreddits) { subreddits.sortedBy { it.name.lowercase() } }
-    val accentColor = remember(settings.themeColorHex) {
-        runCatching { Color(android.graphics.Color.parseColor(settings.themeColorHex)) }
-            .getOrDefault(FlussoColors.InboxIndigo)
-    }
+    val accentColor = FlussoColors.InboxIndigo
 
     Box(
         modifier = Modifier
@@ -455,7 +449,7 @@ fun SettingsSheet(
                         MainSettingsNavCard(
                             icon = Icons.Rounded.Tune,
                             title = "General",
-                            subtitle = "OLED, colore accento, font, gesti swipe, sync",
+                            subtitle = "Sincronizzazione automatica in background",
                             accentColor = accentColor,
                             onClick = { activeTab = SettingsTab.GENERAL }
                         )
@@ -987,7 +981,6 @@ private fun GeneralSettingsPanel(
     accentColor: Color,
     onUpdateSettings: ((SettingsEntity) -> SettingsEntity) -> Unit
 ) {
-    val swatches = listOf("#4F46E5", "#2563EB", "#9333EA", "#059669", "#E11D48")
     val intervals = listOf(0 to "Manuale", 60 to "Ogni ora", 120 to "Ogni 2 ore", 240 to "Ogni 4 ore", 720 to "Ogni 12 ore", 1440 to "Ogni 24 ore")
 
     Column(
@@ -997,87 +990,6 @@ private fun GeneralSettingsPanel(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // Pure Black OLED
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xFF111827))
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Pure Black (OLED)", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text("Sfondo nero assoluto #000000 per display AMOLED", color = Color(0xFF9CA3AF), fontSize = 12.sp)
-            }
-            Switch(
-                checked = settings.pureBlack,
-                onCheckedChange = { checked -> onUpdateSettings { it.copy(pureBlack = checked) } },
-                colors = SwitchDefaults.colors(checkedTrackColor = accentColor)
-            )
-        }
-
-        // Accent Color
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("ACCENT COLOR", color = Color(0xFF9CA3AF), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                swatches.forEach { hex ->
-                    val c = Color(android.graphics.Color.parseColor(hex))
-                    val selected = settings.themeColorHex.equals(hex, ignoreCase = true)
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(c)
-                            .border(
-                                width = if (selected) 3.dp else 1.dp,
-                                color = if (selected) Color.White else Color.White.copy(alpha = 0.25f),
-                                shape = CircleShape
-                            )
-                            .clickable { onUpdateSettings { it.copy(themeColorHex = hex) } }
-                    )
-                }
-            }
-        }
-
-        // Font Size
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("FONT SIZE", color = Color(0xFF9CA3AF), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                listOf("medium" to "Medium", "large" to "Large (Default)").forEach { (key, label) ->
-                    val selected = settings.fontSize == key
-                    ChoiceChipBox(
-                        label = label,
-                        selected = selected,
-                        accentColor = accentColor,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        onUpdateSettings { it.copy(fontSize = key) }
-                    }
-                }
-            }
-        }
-
-        // Swipe Gestures
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("SWIPE GESTURES", color = Color(0xFF9CA3AF), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-            SwipeActionSelector(
-                title = "Swipe Left Action",
-                current = settings.swipeLeftAction,
-                accentColor = accentColor
-            ) { next ->
-                onUpdateSettings { it.copy(swipeLeftAction = next) }
-            }
-            SwipeActionSelector(
-                title = "Swipe Right Action",
-                current = settings.swipeRightAction,
-                accentColor = accentColor
-            ) { next ->
-                onUpdateSettings { it.copy(swipeRightAction = next) }
-            }
-        }
-
         // Background Sync
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("BACKGROUND SYNC (WORKMANAGER)", color = Color(0xFF9CA3AF), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
@@ -1095,34 +1007,6 @@ private fun GeneralSettingsPanel(
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SwipeActionSelector(
-    title: String,
-    current: SwipeAction,
-    accentColor: Color,
-    onSelect: (SwipeAction) -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title, color = Color(0xFFD1D5DB), fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(
-                SwipeAction.TOGGLE_FAVORITE to "Preferiti",
-                SwipeAction.REMOVE to "Rimuovi",
-                SwipeAction.NONE to "Nessuna"
-            ).forEach { (action, label) ->
-                ChoiceChipBox(
-                    label = label,
-                    selected = current == action,
-                    accentColor = accentColor,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    onSelect(action)
                 }
             }
         }

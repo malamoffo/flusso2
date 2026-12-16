@@ -157,7 +157,8 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
         FlussoLogger.logs,
         settingsInputs
     ) { storedSettings, refreshLogs, consoleLogs, extra ->
-        DiagnosticsSnapshot(storedSettings ?: SettingsEntity(), refreshLogs, consoleLogs, extra)
+        val normalized = normalizeSettings(storedSettings ?: SettingsEntity())
+        DiagnosticsSnapshot(normalized, refreshLogs, consoleLogs, extra)
     }
 
     val uiState: StateFlow<FlussoUiState> = combine(
@@ -632,8 +633,8 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateSettings(transform: (SettingsEntity) -> SettingsEntity) {
         viewModelScope.launch {
-            val current = db.settingsDao().getSettings() ?: SettingsEntity()
-            val updated = transform(current)
+            val current = normalizeSettings(db.settingsDao().getSettings() ?: SettingsEntity())
+            val updated = normalizeSettings(transform(current))
             db.settingsDao().save(updated)
             if (updated.refreshIntervalMinutes != current.refreshIntervalMinutes) {
                 BackgroundSyncScheduler.schedule(getApplication(), updated.refreshIntervalMinutes)
@@ -645,6 +646,14 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
     }
+
+    private fun normalizeSettings(settings: SettingsEntity): SettingsEntity = settings.copy(
+        swipeLeftAction = SwipeAction.NONE,
+        swipeRightAction = SwipeAction.NONE,
+        fontSize = "large",
+        themeColorHex = "#4F46E5",
+        pureBlack = true
+    )
 
     fun updateFeed(feedId: String, title: String, feedUrl: String) {
         viewModelScope.launch {

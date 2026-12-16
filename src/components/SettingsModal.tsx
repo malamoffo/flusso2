@@ -229,8 +229,7 @@ export function SettingsModal({
     }
   };
 
-  const accentColor = settings.themeColor || '#4F46E5';
-  const swatches = ['#4F46E5', '#2563EB', '#9333EA', '#059669', '#E11D48'];
+  const accentColor = '#4F46E5';
 
   return (
     <AnimatePresence>
@@ -534,7 +533,7 @@ export function SettingsModal({
                       <div className="text-left">
                         <p className="font-semibold text-sm text-white">General</p>
                         <p className="text-xs text-gray-400">
-                          OLED Pure Black, colore accento, font, gesti swipe
+                          Intervallo di aggiornamento automatico
                         </p>
                       </div>
                     </div>
@@ -574,117 +573,33 @@ export function SettingsModal({
               ) : activeTab === 'general' ? (
                 /* General Settings */
                 <div className="space-y-6">
-                  {/* Pure Black OLED */}
-                  <div className="flex items-center justify-between p-4 rounded-2xl bg-white/5 border border-white/5">
-                    <div>
-                      <p className="text-sm font-semibold text-white">Pure Black (OLED)</p>
-                      <p className="text-xs text-gray-400 mt-0.5">
-                        Sfondo nero assoluto #000000 per display AMOLED
-                      </p>
-                    </div>
-                    <button
-                      onClick={() =>
-                        onUpdateSettings((prev) => ({ ...prev, pureBlack: !prev.pureBlack }))
-                      }
-                      className={`w-12 h-7 rounded-full p-1 transition-colors cursor-pointer ${
-                        settings.pureBlack ? 'bg-indigo-600' : 'bg-gray-800'
-                      }`}
-                    >
-                      <div
-                        className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                          settings.pureBlack ? 'translate-x-5' : 'translate-x-0'
-                        }`}
-                      />
-                    </button>
-                  </div>
-
-                  {/* Accent Color */}
                   <div>
                     <label className="block text-xs font-bold uppercase tracking-wider text-gray-400 mb-2.5">
-                      Accent Color
+                      Background Sync
                     </label>
-                    <div className="flex gap-3">
-                      {swatches.map((hex) => (
+                    <div className="grid grid-cols-3 gap-2">
+                      {[
+                        { mins: 0, label: 'Manuale' },
+                        { mins: 60, label: 'Ogni ora' },
+                        { mins: 120, label: 'Ogni 2 ore' },
+                        { mins: 240, label: 'Ogni 4 ore' },
+                        { mins: 720, label: 'Ogni 12 ore' },
+                        { mins: 1440, label: 'Ogni 24 ore' },
+                      ].map(({ mins, label }) => (
                         <button
-                          key={hex}
-                          onClick={() => onUpdateSettings((prev) => ({ ...prev, themeColor: hex }))}
-                          className={`w-10 h-10 rounded-full cursor-pointer transition-transform ${
-                            settings.themeColor.toLowerCase() === hex.toLowerCase()
-                              ? 'scale-110 ring-2 ring-white ring-offset-2 ring-offset-black'
-                              : 'opacity-80 hover:opacity-100'
-                          }`}
-                          style={{ backgroundColor: hex }}
-                        />
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Font Size */}
-                  <div>
-                    <label className="block text-xs font-bold uppercase tracking-wider text-gray-400 mb-2.5">
-                      Font Size
-                    </label>
-                    <div className="grid grid-cols-2 gap-2.5">
-                      {(['medium', 'large'] as const).map((size) => (
-                        <button
-                          key={size}
-                          onClick={() => onUpdateSettings((prev) => ({ ...prev, fontSize: size }))}
-                          className={`p-3 rounded-xl border text-xs font-semibold capitalize cursor-pointer transition-all ${
-                            settings.fontSize === size
+                          key={mins}
+                          onClick={() =>
+                            onUpdateSettings((prev) => ({ ...prev, refreshInterval: mins }))
+                          }
+                          className={`p-2.5 rounded-xl border text-xs font-semibold cursor-pointer transition-all ${
+                            settings.refreshInterval === mins
                               ? 'bg-indigo-600/25 border-indigo-500 text-white shadow-lg shadow-indigo-500/20'
                               : 'bg-white/5 border-white/5 text-gray-400 hover:text-white'
                           }`}
                         >
-                          {size} {size === 'large' ? '(Default)' : ''}
+                          {label}
                         </button>
                       ))}
-                    </div>
-                  </div>
-
-                  {/* Swipe Gestures */}
-                  <div className="space-y-3">
-                    <label className="block text-xs font-bold uppercase tracking-wider text-gray-400">
-                      Swipe Gestures
-                    </label>
-                    <div>
-                      <p className="text-xs text-gray-400 mb-1.5">Swipe Left Action</p>
-                      <div className="grid grid-cols-3 gap-2">
-                        {(['toggleFavorite', 'remove', 'none'] as const).map((action) => (
-                          <button
-                            key={`left-${action}`}
-                            onClick={() =>
-                              onUpdateSettings((prev) => ({ ...prev, swipeLeftAction: action }))
-                            }
-                            className={`p-2.5 rounded-xl border text-[11px] font-semibold cursor-pointer ${
-                              settings.swipeLeftAction === action
-                                ? 'bg-indigo-600/25 border-indigo-500 text-white'
-                                : 'bg-white/5 border-white/5 text-gray-400 hover:text-white'
-                            }`}
-                          >
-                            {action === 'toggleFavorite' ? 'Preferiti' : action === 'remove' ? 'Rimuovi' : 'Nessuna'}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <div>
-                      <p className="text-xs text-gray-400 mb-1.5">Swipe Right Action</p>
-                      <div className="grid grid-cols-3 gap-2">
-                        {(['toggleFavorite', 'remove', 'none'] as const).map((action) => (
-                          <button
-                            key={`right-${action}`}
-                            onClick={() =>
-                              onUpdateSettings((prev) => ({ ...prev, swipeRightAction: action }))
-                            }
-                            className={`p-2.5 rounded-xl border text-[11px] font-semibold cursor-pointer ${
-                              settings.swipeRightAction === action
-                                ? 'bg-indigo-600/25 border-indigo-500 text-white'
-                                : 'bg-white/5 border-white/5 text-gray-400 hover:text-white'
-                            }`}
-                          >
-                            {action === 'toggleFavorite' ? 'Preferiti' : action === 'remove' ? 'Rimuovi' : 'Nessuna'}
-                          </button>
-                        ))}
-                      </div>
                     </div>
                   </div>
                 </div>

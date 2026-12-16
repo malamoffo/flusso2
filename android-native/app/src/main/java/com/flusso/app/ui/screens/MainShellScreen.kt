@@ -65,7 +65,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.flusso.app.data.model.ArticleEntity
 import com.flusso.app.data.model.RedditPostEntity
-import com.flusso.app.data.model.SwipeAction
 import com.flusso.app.ui.components.FlussoAmbientBackground
 import com.flusso.app.ui.components.FlussoBottomBar
 import com.flusso.app.ui.components.FlussoFloatingActions
@@ -223,18 +222,14 @@ fun MainShellScreen(
                                 articles = uiState.savedArticles,
                                 feedsMap = feedsMap,
                                 isSavedSection = true,
-                                swipeLeft = uiState.settings.swipeLeftAction,
-                                swipeRight = uiState.settings.swipeRightAction,
-                                fontSize = uiState.settings.fontSize,
                                 onArticleClick = viewModel::openArticle,
                                 onToggleFavorite = viewModel::toggleFavorite,
-                                onRemoveFromSaved = { id -> viewModel.removeFromSaved(id) },
                                 emptyContent = {
                                     EmptySectionPlaceholder(
                                         icon = Icons.Rounded.StarOutline,
                                         iconTint = FlussoColors.SavedAmber.copy(alpha = 0.45f),
                                         title = "No favorites yet",
-                                        subtitle = "Tieni premuto per 1 secondo su un articolo per salvarlo nei preferiti."
+                                        subtitle = "Tieni premuto su un articolo per salvarlo nei preferiti."
                                     )
                                 }
                             )
@@ -251,12 +246,8 @@ fun MainShellScreen(
                                     articles = uiState.inboxArticles,
                                     feedsMap = feedsMap,
                                     isSavedSection = false,
-                                    swipeLeft = uiState.settings.swipeLeftAction,
-                                    swipeRight = uiState.settings.swipeRightAction,
-                                    fontSize = uiState.settings.fontSize,
                                     onArticleClick = viewModel::openArticle,
                                     onToggleFavorite = viewModel::toggleFavorite,
-                                    onRemoveFromSaved = {},
                                     emptyContent = {
                                         EmptySectionPlaceholder(
                                             icon = Icons.Rounded.Inbox,
@@ -288,7 +279,7 @@ fun MainShellScreen(
                                     posts = uiState.redditPosts,
                                     subredditsEmpty = uiState.subreddits.isEmpty(),
                                     isLoadingMore = uiState.isLoadingMoreReddit,
-                                    fontSize = uiState.settings.fontSize,
+                                    fontSize = "large",
                                     onPostClick = { post -> viewModel.openRedditPost(post) },
                                     onImageClick = viewModel::openImageViewer,
                                     onLoadMore = viewModel::loadMoreReddit,
@@ -314,10 +305,7 @@ fun MainShellScreen(
                 .padding(end = 24.dp, bottom = 100.dp)
         )
 
-        val accentColor = remember(uiState.settings.themeColorHex) {
-            runCatching { Color(android.graphics.Color.parseColor(uiState.settings.themeColorHex)) }
-                .getOrDefault(FlussoColors.InboxIndigo)
-        }
+        val accentColor = FlussoColors.InboxIndigo
 
         FlussoBottomBar(
             activeSection = uiState.activeSection,
@@ -387,7 +375,7 @@ fun MainShellScreen(
                     feedImageUrl = feed?.imageUrl,
                     fullContent = uiState.readerContent,
                     isLoading = uiState.isReaderLoading,
-                    fontSize = uiState.settings.fontSize,
+                    fontSize = "large",
                     hasPrev = currentIdx > 0,
                     hasNext = currentIdx in 0 until (activeArticles.size - 1),
                     onClose = viewModel::closeArticle,
@@ -570,12 +558,8 @@ private fun ArticleSectionList(
     articles: List<ArticleEntity>,
     feedsMap: Map<String, com.flusso.app.data.model.FeedEntity>,
     isSavedSection: Boolean,
-    swipeLeft: SwipeAction,
-    swipeRight: SwipeAction,
-    fontSize: String,
     onArticleClick: (ArticleEntity) -> Unit,
     onToggleFavorite: (ArticleEntity) -> Unit,
-    onRemoveFromSaved: (String) -> Unit,
     emptyContent: @Composable () -> Unit
 ) {
     if (articles.isEmpty()) {
@@ -593,12 +577,8 @@ private fun ArticleSectionList(
                     article = article,
                     feedName = feed?.title ?: "Feed",
                     isSavedSection = isSavedSection,
-                    swipeLeftAction = swipeLeft,
-                    swipeRightAction = swipeRight,
-                    fontSize = fontSize,
                     onClick = { onArticleClick(article) },
-                    onToggleFavorite = { onToggleFavorite(article) },
-                    onRemoveFromSaved = { onRemoveFromSaved(article.id) }
+                    onToggleFavorite = { onToggleFavorite(article) }
                 )
             }
         }
