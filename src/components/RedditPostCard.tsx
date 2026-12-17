@@ -31,16 +31,16 @@ export const RedditPostCard: React.FC<RedditPostCardProps> = memo(({ post, scrol
 
   return (
     <motion.div
-      initial={{ opacity: 0, scale: 0.985 }}
+      initial={{ opacity: 0, scale: 0.95 }}
       whileInView={{ opacity: 1, scale: 1 }}
       viewport={{
         once: false,
         root: scrollRootRef,
         amount: 0.05,
-        margin: '-6px 0px -64px 0px',
+        margin: '-4px 0px -40px 0px',
       }}
-      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-      className={`relative w-full px-1 py-0.5 ${isUnread ? 'z-20' : 'z-10'}`}
+      transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+      className={`relative w-full px-0.5 py-0.5 ${isUnread ? 'z-20' : 'z-10'}`}
     >
       <article
         onClick={() => onClick(post)}

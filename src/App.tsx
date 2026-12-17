@@ -220,6 +220,8 @@ export default function App() {
   const savedScrollRef = useRef<HTMLDivElement>(null);
   const inboxScrollRef = useRef<HTMLDivElement>(null);
   const redditScrollRef = useRef<HTMLDivElement>(null);
+  const lastScrollTopRef = useRef(0);
+  const [navBarVisible, setNavBarVisible] = useState(true);
 
   useEffect(() => {
     try {
@@ -812,9 +814,21 @@ export default function App() {
   // Mark scrolled Inbox items as read immediately while keeping them sticky in Unread view until leaving section
   const handlePanelScroll = (e: React.UIEvent<HTMLDivElement>, section: FlussoSection) => {
     const el = e.currentTarget;
-    setHeaderScrolled(el.scrollTop > 16);
+    const scrollTop = el.scrollTop;
+    const scrollDelta = scrollTop - lastScrollTopRef.current;
 
-    if (section === 'inbox' && el.scrollTop > 24) {
+    setHeaderScrolled(scrollTop > 16);
+
+    if (Math.abs(scrollDelta) > 6) {
+      if (scrollDelta > 0 && scrollTop > 50) {
+        setNavBarVisible(false); // scrolling down -> hide bar
+      } else if (scrollDelta < 0 || scrollTop < 20) {
+        setNavBarVisible(true);  // scrolling up or near top -> show bar
+      }
+      lastScrollTopRef.current = scrollTop;
+    }
+
+    if (section === 'inbox' && scrollTop > 24) {
       const containerBottom = el.getBoundingClientRect().bottom;
       const scrolledOrVisibleIds = new Set<string>();
       el.querySelectorAll<HTMLElement>('[data-inbox-article-id]').forEach((node) => {
@@ -1462,8 +1476,14 @@ export default function App() {
           )}
         </div>
 
-        {/* Fixed Bottom Navigation Bar */}
-        <div className={`relative z-20 border-t flex justify-around pt-2 pb-3 px-3 backdrop-blur-2xl shadow-2xl transform-gpu will-change-[backdrop-filter] transition-colors duration-500 ${bottomBarChrome}`}>
+        {/* Floating Rounded Bottom Navigation Bar with Hide on Scroll */}
+        <div
+          className={`absolute bottom-5 left-4 right-4 z-40 flex justify-around py-3 px-4 rounded-3xl backdrop-blur-2xl shadow-2xl border transition-all duration-300 transform-gpu will-change-[transform,opacity,backdrop-filter] ${bottomBarChrome} ${
+            navBarVisible && !selectedArticleId && !selectedRedditPostId && !selectedImageUrl && !webViewUrl
+              ? 'translate-y-0 opacity-100'
+              : 'translate-y-24 opacity-0 pointer-events-none'
+          }`}
+        >
           <motion.button
             whileTap={{ scale: 0.9 }}
             onClick={() => handleBottomBarTap('saved')}

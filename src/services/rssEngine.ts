@@ -74,6 +74,60 @@ function resolveUrl(candidate: string, base: string): string {
   }
 }
 
+export function parseFeedDate(dateStr?: string): number {
+  const now = Date.now();
+  const clean = (dateStr || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return now;
+
+  const direct = Date.parse(clean);
+  if (!Number.isNaN(direct)) {
+    return direct > now ? now : direct;
+  }
+
+  // Fallback for RFC-822/1123 variants without weekday or seconds (e.g. "14 Oct 2026 23:19 +0000")
+  const months: Record<string, number> = {
+    jan: 0,
+    feb: 1,
+    mar: 2,
+    apr: 3,
+    may: 4,
+    jun: 5,
+    jul: 6,
+    aug: 7,
+    sep: 8,
+    oct: 9,
+    nov: 10,
+    dec: 11,
+  };
+  const rfcMatch = clean.match(
+    /^(?:[A-Za-z]{3},\s*)?(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?(?:\s*(GMT|UTC|Z|[+-]\d{2}:?\d{2}))?$/i
+  );
+  if (rfcMatch) {
+    const day = Number.parseInt(rfcMatch[1], 10);
+    const month = months[rfcMatch[2].toLowerCase()];
+    const year = Number.parseInt(rfcMatch[3], 10);
+    const hour = rfcMatch[4] ? Number.parseInt(rfcMatch[4], 10) : 0;
+    const min = rfcMatch[5] ? Number.parseInt(rfcMatch[5], 10) : 0;
+    const sec = rfcMatch[6] ? Number.parseInt(rfcMatch[6], 10) : 0;
+    if (month !== undefined) {
+      let utcMs = Date.UTC(year, month, day, hour, min, sec);
+      const tz = rfcMatch[7];
+      if (tz && /^[+-]\d{2}:?\d{2}$/.test(tz)) {
+        const sign = tz[0] === '-' ? -1 : 1;
+        const digits = tz.slice(1).replace(':', '');
+        const tzH = Number.parseInt(digits.slice(0, 2), 10);
+        const tzM = Number.parseInt(digits.slice(2, 4), 10);
+        utcMs -= sign * (tzH * 60 + tzM) * 60_000;
+      }
+      if (!Number.isNaN(utcMs)) {
+        return utcMs > now ? now : utcMs;
+      }
+    }
+  }
+
+  return now;
+}
+
 export function computeEvidenza(pubDate: number, hasImage: boolean): EvidenzaLevel {
   const ageHours = Math.max(0, Date.now() - pubDate) / 3_600_000;
   if (ageHours <= 6 && hasImage) return 'alta';
@@ -277,8 +331,7 @@ export function parseRssOrAtom(
         ) || entry.querySelector('link');
       const link = getSafeUrl(resolveUrl(linkEl?.getAttribute('href') || getFirstTagText(entry, ['id']), feedUrl)) || feedLink;
       const dateStr = getFirstTagText(entry, ['published', 'updated']);
-      let pubDate = dateStr ? new Date(dateStr).getTime() : Date.now();
-      if (isNaN(pubDate) || pubDate > Date.now()) pubDate = Date.now();
+      const pubDate = parseFeedDate(dateStr);
 
       const rawContent = getFirstTagText(entry, ['content', 'summary']);
       const thumbEl = entry.getElementsByTagNameNS('*', 'thumbnail')[0] || entry.getElementsByTagNameNS('*', 'content')[0];
@@ -332,8 +385,7 @@ export function parseRssOrAtom(
       'Untitled';
     const link = getSafeUrl(resolveUrl(getFirstTagText(item, ['link', 'guid']), feedUrl)) || feedLink;
     const dateStr = getFirstTagText(item, ['pubDate', 'published', 'updated', 'dc:date']);
-    let pubDate = dateStr ? new Date(dateStr).getTime() : Date.now();
-    if (isNaN(pubDate) || pubDate > Date.now()) pubDate = Date.now();
+    const pubDate = parseFeedDate(dateStr);
 
     let imageUrl: string | undefined;
     const mediaNodes = [

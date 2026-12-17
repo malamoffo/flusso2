@@ -96,4 +96,20 @@ class RssAtomParserTest {
         assertNotNull(result)
         assertEquals(0, result.articles.size)
     }
+
+    @Test
+    fun parseBlueskyRss_parsesPubDateWithoutWeekdayOrSeconds() {
+        val blueskyRss = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0"><channel><description>Hello&#xA;Bluesky</description><link>https://bsky.app/profile/michaelstipe.bsky.social</link><title>@michaelstipe.bsky.social - Michael Stipe</title><item><link>https://bsky.app/profile/michaelstipe.bsky.social/post/3mxuopdo3ak2i</link><description>Amazing</description><pubDate>14 Oct 2026 23:19 +0000</pubDate><guid isPermaLink="false">at://did:plc:uzsafhforjrco656ujptanqq/app.bsky.feed.post/3mxuopdo3ak2i</guid></item><item><link>https://bsky.app/profile/michaelstipe.bsky.social/post/3mic7bdltn22q</link><description>Go4 return with this banger</description><pubDate>30 Mar 2026 17:37 +0000</pubDate><guid isPermaLink="false">at://did:plc:uzsafhforjrco656ujptanqq/app.bsky.feed.post/3mic7bdltn22q</guid></item></channel></rss>
+        """.trimIndent()
+
+        val result = RssAtomParser.parse(blueskyRss, "https://bsky.app/profile/michaelstipe.bsky.social/rss")
+        assertEquals("success", result.feed.lastRefreshStatus)
+        assertEquals(2, result.articles.size)
+
+        // 2026-10-14T23:19:00Z = 1792019940000L, 2026-03-30T17:37:00Z = 1774892220000L
+        assertEquals(1792019940000L, result.articles[0].pubDate)
+        assertEquals(1774892220000L, result.articles[1].pubDate)
+    }
 }

@@ -165,18 +165,18 @@ export const RssArticleCard = React.memo(function RssArticleCard({
 
   return (
     <motion.div
-      initial={{ opacity: 0, scale: 0.985 }}
+      initial={{ opacity: 0, scale: 0.95 }}
       whileInView={{ opacity: 1, scale: 1 }}
       viewport={{
         once: false,
         root: scrollRootRef,
         amount: 0.05,
-        margin: '-6px 0px -64px 0px',
+        margin: '-4px 0px -40px 0px',
       }}
-      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+      transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
       data-saved-article={isSavedSection ? 'true' : undefined}
       data-inbox-article-id={!isSavedSection ? article.id : undefined}
-      className="relative w-full px-1 py-0.5"
+      className="relative w-full px-0.5 py-0.5"
     >
       <div className="relative w-full rounded-3xl shadow-md transform-gpu">
         <article
@@ -193,7 +193,7 @@ export const RssArticleCard = React.memo(function RssArticleCard({
             }
             onClick(article);
           }}
-          className={`relative w-full p-4 flex flex-col gap-3 cursor-pointer select-none rounded-3xl border backdrop-blur-2xl transform-gpu overflow-hidden ${
+          className={`relative w-full p-3.5 flex flex-col gap-2.5 cursor-pointer select-none rounded-3xl border backdrop-blur-2xl transform-gpu overflow-hidden ${
             isSavedSection
               ? 'bg-[#1f1709]/55 border-amber-400/25 shadow-[0_0_20px_rgba(234,179,8,0.22),inset_0_1px_1px_0_rgba(255,255,255,0.15)]'
               : `bg-[#101e3b]/55 ${

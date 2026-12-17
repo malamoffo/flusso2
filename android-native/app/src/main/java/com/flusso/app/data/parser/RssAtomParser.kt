@@ -429,24 +429,46 @@ object RssAtomParser {
 
     fun parseDate(dateStr: String): Long {
         if (dateStr.isBlank()) return System.currentTimeMillis()
-        val clean = dateStr.trim()
+        val clean = dateStr.trim().replace(Regex("\\s+"), " ")
         val patterns = listOf(
             "EEE, d MMM yyyy HH:mm:ss z",
             "EEE, d MMM yyyy HH:mm:ss Z",
+            "EEE, d MMM yyyy HH:mm:ss XXX",
             "EEE, d MMM yyyy HH:mm:ss",
+            "EEE, d MMM yyyy HH:mm z",
+            "EEE, d MMM yyyy HH:mm Z",
+            "EEE, d MMM yyyy HH:mm XXX",
+            "EEE, d MMM yyyy HH:mm",
+            "d MMM yyyy HH:mm:ss z",
             "d MMM yyyy HH:mm:ss Z",
+            "d MMM yyyy HH:mm:ss XXX",
+            "d MMM yyyy HH:mm:ss",
+            "d MMM yyyy HH:mm z",
+            "d MMM yyyy HH:mm Z",
+            "d MMM yyyy HH:mm XXX",
+            "d MMM yyyy HH:mm",
+            "d MMM yyyy",
             "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
             "yyyy-MM-dd'T'HH:mm:ss.SSSZ",
             "yyyy-MM-dd'T'HH:mm:ss'Z'",
             "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd'T'HH:mm:ssZ",
             "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd'T'HH:mm'Z'",
+            "yyyy-MM-dd'T'HH:mmXXX",
+            "yyyy-MM-dd'T'HH:mm",
             "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd HH:mm",
             "yyyy-MM-dd"
         )
         for (pattern in patterns) {
             try {
                 val sdf = SimpleDateFormat(pattern, Locale.US).apply {
-                    if (pattern.endsWith("'Z'")) timeZone = TimeZone.getTimeZone("UTC")
+                    isLenient = false
+                    if (pattern.endsWith("'Z'") || (!pattern.contains('z', ignoreCase = true) && !pattern.contains("XXX"))) {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                    }
                 }
                 val parsed = sdf.parse(clean)
                 if (parsed != null) return parsed.time
