@@ -608,7 +608,7 @@ private fun RedditSectionList(
     } else {
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(horizontal = 6.dp, top = 4.dp, bottom = 104.dp),
+            contentPadding = PaddingValues(start = 6.dp, top = 4.dp, end = 6.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.fillMaxSize()
         ) {
@@ -689,7 +689,7 @@ private fun ArticleSectionList(
 
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(horizontal = 6.dp, top = 4.dp, bottom = 104.dp),
+            contentPadding = PaddingValues(start = 6.dp, top = 4.dp, end = 6.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.fillMaxSize()
         ) {
