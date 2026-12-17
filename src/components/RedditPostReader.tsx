@@ -203,9 +203,9 @@ export const RedditPostReader: React.FC<RedditPostReaderProps> = ({
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: 20 }}
       transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-      className="absolute inset-0 z-40 bg-[#110b18]/95 backdrop-blur-3xl flex flex-col overflow-hidden text-gray-100"
+      className="absolute inset-0 z-40 bg-[#170c24]/95 backdrop-blur-3xl flex flex-col overflow-hidden text-gray-100"
     >
-      <header className="px-4 py-3.5 flex items-center justify-between bg-gradient-to-b from-[#110b18] via-[#110b18]/80 to-transparent border-b border-white/10 z-20">
+      <header className="px-4 py-3.5 flex items-center justify-between bg-[#1c0f2c]/95 backdrop-blur-xl border-b border-purple-400/20 z-20 transform-gpu">
         <button
           type="button"
           onClick={onClose}

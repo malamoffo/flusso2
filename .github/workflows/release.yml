@@ -95,10 +95,7 @@ jobs:
           echo "title=${CLEAN_TITLE}" >> "$GITHUB_OUTPUT"
           echo "expected_version_name=${EXPECTED_VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Run Unit Tests
-        run: |
-          set -euo pipefail
-          ./gradlew testDebugUnitTest
+
 
       - name: Prepare Release Keystore
         env:

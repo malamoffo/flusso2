@@ -30,9 +30,9 @@ fun FlussoAmbientBackground(
 ) {
     val primaryColor by animateColorAsState(
         targetValue = when (activeSection) {
-            FlussoSection.SAVED -> FlussoColors.SavedAmberWarm.copy(alpha = 0.24f)
-            FlussoSection.INBOX -> themeAccentColor.copy(alpha = 0.24f)
-            FlussoSection.REDDIT -> FlussoColors.RedditPurple.copy(alpha = 0.24f)
+            FlussoSection.SAVED -> FlussoColors.SavedAmberWarm.copy(alpha = 0.34f)
+            FlussoSection.INBOX -> themeAccentColor.copy(alpha = 0.36f)
+            FlussoSection.REDDIT -> FlussoColors.RedditPurple.copy(alpha = 0.36f)
         },
         animationSpec = tween(durationMillis = 700),
         label = "ambientPrimary"
@@ -40,9 +40,9 @@ fun FlussoAmbientBackground(
 
     val secondaryColor by animateColorAsState(
         targetValue = when (activeSection) {
-            FlussoSection.SAVED -> FlussoColors.SavedAmber.copy(alpha = 0.16f)
-            FlussoSection.INBOX -> FlussoColors.InboxBlue.copy(alpha = 0.16f)
-            FlussoSection.REDDIT -> FlussoColors.RedditFlame.copy(alpha = 0.18f)
+            FlussoSection.SAVED -> FlussoColors.SavedAmber.copy(alpha = 0.24f)
+            FlussoSection.INBOX -> FlussoColors.InboxBlue.copy(alpha = 0.26f)
+            FlussoSection.REDDIT -> FlussoColors.RedditFlame.copy(alpha = 0.26f)
         },
         animationSpec = tween(durationMillis = 700),
         label = "ambientSecondary"
@@ -50,9 +50,9 @@ fun FlussoAmbientBackground(
 
     val tertiaryColor by animateColorAsState(
         targetValue = when (activeSection) {
-            FlussoSection.SAVED -> FlussoColors.SavedAmberDeep.copy(alpha = 0.14f)
-            FlussoSection.INBOX -> Color(0xFF6366F1).copy(alpha = 0.15f)
-            FlussoSection.REDDIT -> FlussoColors.RedditFuchsia.copy(alpha = 0.15f)
+            FlussoSection.SAVED -> FlussoColors.SavedAmberDeep.copy(alpha = 0.20f)
+            FlussoSection.INBOX -> Color(0xFF6366F1).copy(alpha = 0.22f)
+            FlussoSection.REDDIT -> FlussoColors.RedditFuchsia.copy(alpha = 0.22f)
         },
         animationSpec = tween(durationMillis = 700),
         label = "ambientTertiary"
@@ -113,14 +113,14 @@ fun SectionGlowOverlay(
     modifier: Modifier = Modifier
 ) {
     val topGlow = when (variant) {
-        FlussoSection.SAVED -> FlussoColors.SavedAmberWarm.copy(alpha = 0.18f)
-        FlussoSection.INBOX -> themeAccentColor.copy(alpha = 0.20f)
-        FlussoSection.REDDIT -> FlussoColors.RedditPurple.copy(alpha = 0.20f)
+        FlussoSection.SAVED -> FlussoColors.SavedAmberWarm.copy(alpha = 0.28f)
+        FlussoSection.INBOX -> themeAccentColor.copy(alpha = 0.30f)
+        FlussoSection.REDDIT -> FlussoColors.RedditPurple.copy(alpha = 0.30f)
     }
     val sideGlow = when (variant) {
-        FlussoSection.SAVED -> FlussoColors.SavedAmber.copy(alpha = 0.12f)
-        FlussoSection.INBOX -> FlussoColors.InboxIndigo.copy(alpha = 0.12f)
-        FlussoSection.REDDIT -> FlussoColors.RedditFlame.copy(alpha = 0.14f)
+        FlussoSection.SAVED -> FlussoColors.SavedAmber.copy(alpha = 0.18f)
+        FlussoSection.INBOX -> FlussoColors.InboxIndigo.copy(alpha = 0.18f)
+        FlussoSection.REDDIT -> FlussoColors.RedditFlame.copy(alpha = 0.20f)
     }
 
     val gpuBlurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

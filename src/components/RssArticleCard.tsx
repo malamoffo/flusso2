@@ -8,6 +8,7 @@ interface RssArticleCardProps {
   article: Article;
   feedName: string;
   isSavedSection: boolean;
+  scrollRootRef?: React.RefObject<HTMLDivElement | null>;
   onClick: (article: Article) => void;
   onToggleFavorite: (id: string) => void;
 }
@@ -87,6 +88,7 @@ export const RssArticleCard = React.memo(function RssArticleCard({
   article,
   feedName,
   isSavedSection,
+  scrollRootRef,
   onClick,
   onToggleFavorite,
 }: RssArticleCardProps) {
@@ -163,10 +165,15 @@ export const RssArticleCard = React.memo(function RssArticleCard({
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 14 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, amount: 0.05 }}
-      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+      initial={{ opacity: 0, scale: 0.985 }}
+      whileInView={{ opacity: 1, scale: 1 }}
+      viewport={{
+        once: false,
+        root: scrollRootRef,
+        amount: 0.05,
+        margin: '-6px 0px -64px 0px',
+      }}
+      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
       data-saved-article={isSavedSection ? 'true' : undefined}
       data-inbox-article-id={!isSavedSection ? article.id : undefined}
       className="relative w-full px-1 py-0.5"
@@ -186,12 +193,12 @@ export const RssArticleCard = React.memo(function RssArticleCard({
             }
             onClick(article);
           }}
-          className={`relative w-full p-4 flex flex-col gap-3 cursor-pointer select-none rounded-3xl border bg-[#0f1b33]/45 backdrop-blur-2xl transform-gpu overflow-hidden ${
-            isUnread && !isSavedSection ? evidenzaBorder : 'border-blue-400/25'
-          } ${
+          className={`relative w-full p-4 flex flex-col gap-3 cursor-pointer select-none rounded-3xl border backdrop-blur-2xl transform-gpu overflow-hidden ${
             isSavedSection
-              ? 'shadow-[0_0_20px_rgba(234,179,8,0.2),inset_0_1px_1px_0_rgba(255,255,255,0.15)]'
-              : 'shadow-[0_0_20px_rgba(59,130,246,0.2),inset_0_1px_1px_0_rgba(255,255,255,0.15)]'
+              ? 'bg-[#1f1709]/55 border-amber-400/25 shadow-[0_0_20px_rgba(234,179,8,0.22),inset_0_1px_1px_0_rgba(255,255,255,0.15)]'
+              : `bg-[#101e3b]/55 ${
+                  isUnread ? evidenzaBorder : 'border-blue-400/25'
+                } shadow-[0_0_20px_rgba(59,130,246,0.22),inset_0_1px_1px_0_rgba(255,255,255,0.15)]`
           }`}
         >
           {/* Yellow animated long-press progress bar along the card border */}

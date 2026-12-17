@@ -164,14 +164,14 @@ fun ArticleReaderScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0C1424).copy(alpha = 0.96f))
+            .background(Color(0xF50E182E))
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Sticky opaque glass reader top bar (Back + Prev/Next)
+            // Sticky opaque sapphire glass reader top bar (Back + Prev/Next)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF0C1424).copy(alpha = 0.96f))
+                    .background(Color(0xF5101C36))
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -199,6 +199,7 @@ fun ArticleReaderScreen(
                     )
                 }
             }
+            HorizontalDivider(thickness = 1.dp, color = FlussoColors.InboxBlueLight.copy(alpha = 0.20f))
 
             // Scrollable Article Body
             Column(

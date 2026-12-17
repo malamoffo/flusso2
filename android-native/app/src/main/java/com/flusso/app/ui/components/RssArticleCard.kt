@@ -142,13 +142,11 @@ fun RssArticleCard(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                val p = enterProgress.value
-                alpha = 0.45f + (0.55f * p)
-                translationY = (1f - p) * 14.dp.toPx()
+                alpha = enterProgress.value
             }
             .padding(horizontal = 4.dp, vertical = 3.dp)
             .clip(CardShape)
-            .background(FlussoColors.CardGlass)
+            .background(if (isSavedSection) FlussoColors.SavedCardGlass else FlussoColors.InboxCardGlass)
             .drawWithContent {
                 drawContent()
 
@@ -162,6 +160,8 @@ fun RssArticleCard(
                         EvidenzaLevel.MEDIA -> FlussoColors.InboxCyan.copy(alpha = 0.70f * alphaPulse)
                         EvidenzaLevel.BASSA -> BassaBorderColor.copy(alpha = 0.50f * alphaPulse)
                     }
+                } else if (isSavedSection) {
+                    FlussoColors.SavedAmberWarm.copy(alpha = 0.28f)
                 } else {
                     FlussoColors.InboxBlueLight.copy(alpha = 0.25f)
                 }
@@ -290,7 +290,7 @@ fun RssArticleCard(
                     }
                     Text(
                         text = upperFeedName,
-                        color = FlussoColors.InboxBlue,
+                        color = if (isSavedSection) FlussoColors.SavedAmberWarm else FlussoColors.InboxBlue,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.8.sp,

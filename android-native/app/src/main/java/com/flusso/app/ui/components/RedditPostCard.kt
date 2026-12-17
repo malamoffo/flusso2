@@ -95,9 +95,7 @@ fun RedditPostCard(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                val p = enterProgress.value
-                alpha = 0.45f + (0.55f * p)
-                translationY = (1f - p) * 14.dp.toPx()
+                alpha = enterProgress.value
             }
             .padding(horizontal = 4.dp, vertical = 2.dp)
     ) {

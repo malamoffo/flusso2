@@ -10,7 +10,7 @@ data class UpdateCheckResult(
     val hasUpdate: Boolean,
     val latestVersion: String,
     val releaseNotes: String? = null,
-    val releaseUrl: String = "https://github.com/malamoffo/flusso/releases/latest",
+    val releaseUrl: String = "https://github.com/malamoffo/flusso2/releases/latest",
     val checkedAt: Long = System.currentTimeMillis()
 )
 
@@ -18,14 +18,14 @@ object UpdateCheckRepository {
     suspend fun checkLatestRelease(): UpdateCheckResult = withContext(Dispatchers.IO) {
         val current = BuildConfig.VERSION_NAME.removePrefix("v")
         val res = FlussoHttpClient.fetchText(
-            url = "https://api.github.com/repos/malamoffo/flusso/releases/latest",
+            url = "https://api.github.com/repos/malamoffo/flusso2/releases/latest",
             isRss = false
         )
         val json = JSONObject(res.body)
         val tagName = json.optString("tag_name", current).removePrefix("v")
         val notes = json.optString("body").takeIf { it.isNotBlank() && it != "null" }
         val htmlUrl = json.optString("html_url").ifBlank {
-            "https://github.com/malamoffo/flusso/releases/latest"
+            "https://github.com/malamoffo/flusso2/releases/latest"
         }
 
         UpdateCheckResult(

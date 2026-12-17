@@ -3,6 +3,7 @@ package com.flusso.app.ui.screens
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -67,6 +68,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -193,7 +195,15 @@ fun MainShellScreen(
         }
     }
 
-    val baseBg = if (pureBlack) FlussoColors.PureBlack else FlussoColors.DeepNight
+    val baseBg by animateColorAsState(
+        targetValue = when (uiState.activeSection) {
+            FlussoSection.SAVED -> FlussoColors.SavedBg
+            FlussoSection.INBOX -> FlussoColors.InboxBg
+            FlussoSection.REDDIT -> FlussoColors.RedditBg
+        },
+        animationSpec = tween(durationMillis = 450),
+        label = "sectionBaseBg"
+    )
     val feedsMap = remember(uiState.feeds) { uiState.feeds.associateBy { it.id } }
     val hasModalOverlay = uiState.isSettingsOpen ||
         uiState.isMarkAllDialogOpen ||
@@ -256,9 +266,16 @@ fun MainShellScreen(
                 val pageOffset = ((pagerState.currentPage - pageIndex) + pagerState.currentPageOffsetFraction)
                     .absoluteValue.coerceIn(0f, 1f)
 
+                val sectionPageBg = when (section) {
+                    FlussoSection.SAVED -> FlussoColors.SavedBg.copy(alpha = 0.72f)
+                    FlussoSection.INBOX -> FlussoColors.InboxBg.copy(alpha = 0.72f)
+                    FlussoSection.REDDIT -> FlussoColors.RedditBg.copy(alpha = 0.72f)
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .background(sectionPageBg)
                         .graphicsLayer {
                             val scale = 1f - (0.015f * pageOffset)
                             scaleX = scale
@@ -559,12 +576,14 @@ private fun RedditSectionList(
             modifier = Modifier.fillMaxSize()
         ) {
             items(posts, key = { it.id }, contentType = { "reddit_post" }) { post ->
-                RedditPostCard(
-                    post = post,
-                    fontSize = fontSize,
-                    onClick = { onPostClick(post) },
-                    onImageClick = onImageClick
-                )
+                Box(modifier = Modifier.scrollFadeItem(listState = listState, itemKey = post.id)) {
+                    RedditPostCard(
+                        post = post,
+                        fontSize = fontSize,
+                        onClick = { onPostClick(post) },
+                        onImageClick = onImageClick
+                    )
+                }
             }
             item(key = "reddit_load_more_footer", contentType = "footer") {
                 LaunchedEffect(posts.size) {
@@ -640,17 +659,53 @@ private fun ArticleSectionList(
         ) {
             items(articles, key = { it.id }, contentType = { "rss_article" }) { article ->
                 val feed = feedsMap[article.feedId]
-                RssArticleCard(
-                    article = article,
-                    feedName = feed?.title ?: "Feed",
-                    isSavedSection = isSavedSection,
-                    onClick = { onArticleClick(article) },
-                    onToggleFavorite = { onToggleFavorite(article) },
-                    pulseAlphaProvider = pulseAlphaProvider
-                )
+                Box(modifier = Modifier.scrollFadeItem(listState = listState, itemKey = article.id)) {
+                    RssArticleCard(
+                        article = article,
+                        feedName = feed?.title ?: "Feed",
+                        isSavedSection = isSavedSection,
+                        onClick = { onArticleClick(article) },
+                        onToggleFavorite = { onToggleFavorite(article) },
+                        pulseAlphaProvider = pulseAlphaProvider
+                    )
+                }
             }
         }
     }
+}
+
+private fun Modifier.scrollFadeItem(
+    listState: LazyListState,
+    itemKey: Any,
+    bottomObstruction: Dp = 80.dp
+): Modifier = graphicsLayer {
+    val layoutInfo = listState.layoutInfo
+    val visibleItems = layoutInfo.visibleItemsInfo
+    val visibilityAlpha = if (visibleItems.isEmpty()) {
+        1f
+    } else {
+        val itemInfo = visibleItems.firstOrNull { it.key == itemKey }
+        if (itemInfo == null || itemInfo.size <= 0) {
+            0f
+        } else {
+            val topInsetPx = 6.dp.toPx().toInt()
+            val bottomObstructionPx = bottomObstruction.toPx().toInt()
+            val effectiveStart = layoutInfo.viewportStartOffset + topInsetPx
+            val effectiveEnd = (layoutInfo.viewportEndOffset - bottomObstructionPx)
+                .coerceAtLeast(effectiveStart + 1)
+            val itemTop = itemInfo.offset
+            val itemBottom = itemInfo.offset + itemInfo.size
+            val visibleTop = maxOf(itemTop, effectiveStart)
+            val visibleBottom = minOf(itemBottom, effectiveEnd)
+            val visiblePx = (visibleBottom - visibleTop).coerceAtLeast(0)
+            val fadeZone = minOf(120.dp.toPx(), itemInfo.size * 0.42f).coerceAtLeast(1f)
+            (visiblePx / fadeZone).coerceIn(0f, 1f)
+        }
+    }
+    alpha = visibilityAlpha
+    val scale = 0.975f + (0.025f * visibilityAlpha)
+    scaleX = scale
+    scaleY = scale
 }
 
 @Composable

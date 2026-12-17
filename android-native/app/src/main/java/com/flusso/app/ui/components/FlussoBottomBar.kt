@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,13 +55,34 @@ fun FlussoBottomBar(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val barBg by animateColorAsState(
+        targetValue = when {
+            isSettingsOpen -> FlussoColors.SettingsBarGlass
+            activeSection == FlussoSection.SAVED -> FlussoColors.SavedBarGlass
+            activeSection == FlussoSection.INBOX -> FlussoColors.InboxBarGlass
+            else -> FlussoColors.RedditBarGlass
+        },
+        animationSpec = tween(280),
+        label = "bottomBarBg"
+    )
+    val barBorder by animateColorAsState(
+        targetValue = when {
+            isSettingsOpen -> FlussoColors.SettingsBarBorder
+            activeSection == FlussoSection.SAVED -> FlussoColors.SavedBarBorder
+            activeSection == FlussoSection.INBOX -> FlussoColors.InboxBarBorder
+            else -> FlussoColors.RedditBarBorder
+        },
+        animationSpec = tween(280),
+        label = "bottomBarBorder"
+    )
+
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(FlussoColors.BarGlass)
+            .background(barBg)
             .drawBehind {
                 drawLine(
-                    color = FlussoColors.BarGlassBorder,
+                    color = barBorder,
                     start = Offset(0f, 0f),
                     end = Offset(size.width, 0f),
                     strokeWidth = 1.dp.toPx()
@@ -76,6 +98,7 @@ fun FlussoBottomBar(
             contentDescription = "Saved articles",
             isSelected = !isSettingsOpen && activeSection == FlussoSection.SAVED,
             activeColor = FlussoColors.SavedAmber,
+            badgeRingColor = barBg,
             badgeCount = savedCount,
             badgeTextColor = Color.Black,
             onClick = { onSelectSection(FlussoSection.SAVED) }
@@ -86,6 +109,7 @@ fun FlussoBottomBar(
             contentDescription = "Inbox",
             isSelected = !isSettingsOpen && activeSection == FlussoSection.INBOX,
             activeColor = FlussoColors.InboxBlue,
+            badgeRingColor = barBg,
             badgeCount = unreadCount,
             badgeTextColor = Color.White,
             onClick = { onSelectSection(FlussoSection.INBOX) }
@@ -96,6 +120,7 @@ fun FlussoBottomBar(
             contentDescription = "Reddit",
             isSelected = !isSettingsOpen && activeSection == FlussoSection.REDDIT,
             activeColor = FlussoColors.RedditPurple,
+            badgeRingColor = barBg,
             badgeCount = redditUnreadCount,
             badgeTextColor = Color.White,
             onClick = { onSelectSection(FlussoSection.REDDIT) }
@@ -106,6 +131,7 @@ fun FlussoBottomBar(
             contentDescription = "Settings",
             isSelected = isSettingsOpen,
             activeColor = themeAccentColor,
+            badgeRingColor = barBg,
             badgeCount = 0,
             badgeTextColor = Color.White,
             onClick = onOpenSettings
@@ -119,6 +145,7 @@ private fun BottomNavTab(
     contentDescription: String,
     isSelected: Boolean,
     activeColor: Color,
+    badgeRingColor: Color,
     badgeCount: Int,
     badgeTextColor: Color,
     onClick: () -> Unit
@@ -184,7 +211,7 @@ private fun BottomNavTab(
                     .offset(x = 4.dp, y = (-4).dp)
                     .clip(CircleShape)
                     .background(activeColor)
-                    .border(2.dp, FlussoColors.PureBlack, CircleShape)
+                    .border(2.dp, badgeRingColor, CircleShape)
                     .padding(horizontal = 5.dp, vertical = 1.dp),
                 contentAlignment = Alignment.Center
             ) {

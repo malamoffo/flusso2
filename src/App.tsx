@@ -845,14 +845,42 @@ export default function App() {
   const blobColors = useMemo(() => {
     switch (filter) {
       case 'saved':
-        return ['bg-yellow-500/60', 'bg-amber-500/50', 'bg-yellow-400/50', 'bg-orange-500/40'];
+        return ['bg-amber-500/70', 'bg-yellow-500/60', 'bg-orange-400/55', 'bg-amber-400/45'];
       case 'reddit':
-        return ['bg-purple-500/60', 'bg-fuchsia-500/50', 'bg-violet-500/50', 'bg-purple-400/40'];
+        return ['bg-purple-500/70', 'bg-fuchsia-500/60', 'bg-violet-500/60', 'bg-orange-500/45'];
       case 'inbox':
       default:
-        return ['bg-blue-500/60', 'bg-indigo-500/50', 'bg-sky-500/50', 'bg-blue-400/40'];
+        return ['bg-blue-500/70', 'bg-indigo-500/60', 'bg-sky-500/60', 'bg-blue-400/50'];
     }
   }, [filter]);
+
+  const sectionChrome = useMemo(() => {
+    switch (filter) {
+      case 'saved':
+        return {
+          canvas: 'bg-[#140f06]',
+          bar: 'bg-[#201607]/92 border-amber-400/25',
+          drawer: 'bg-[#181106]/95 border-amber-400/20',
+        };
+      case 'reddit':
+        return {
+          canvas: 'bg-[#150a22]',
+          bar: 'bg-[#1b0c2b]/92 border-purple-400/25',
+          drawer: 'bg-[#150922]/95 border-purple-400/20',
+        };
+      case 'inbox':
+      default:
+        return {
+          canvas: 'bg-[#081122]',
+          bar: 'bg-[#0b162c]/92 border-blue-400/25',
+          drawer: 'bg-[#091224]/95 border-blue-400/20',
+        };
+    }
+  }, [filter]);
+
+  const bottomBarChrome = isSettingsOpen
+    ? 'bg-[#111532]/95 border-indigo-400/25'
+    : sectionChrome.bar;
 
   const [blob1, blob2, blob3, blob4] = blobColors;
 
@@ -946,7 +974,7 @@ export default function App() {
   return (
     <div className="min-h-[100dvh] w-full bg-black flex items-center justify-center sm:p-4 font-sans">
       <div
-        className="w-full sm:max-w-[430px] h-[100dvh] sm:h-[880px] sm:max-h-[94dvh] sm:rounded-[38px] sm:border sm:border-white/10 overflow-hidden flex flex-col relative bg-black shadow-2xl select-none"
+        className={`w-full sm:max-w-[430px] h-[100dvh] sm:h-[880px] sm:max-h-[94dvh] sm:rounded-[38px] sm:border sm:border-white/10 overflow-hidden flex flex-col relative shadow-2xl select-none transition-colors duration-500 ${sectionChrome.canvas}`}
         onTouchStart={(e) => beginSwipe(e.touches[0].clientX, e.touches[0].clientY, e.target)}
         onTouchMove={(e) => moveSwipe(e.touches[0].clientX, e.touches[0].clientY)}
         onTouchEnd={(e) => endSwipe(e.changedTouches[0]?.clientX)}
@@ -963,21 +991,21 @@ export default function App() {
         {/* Background Ambient Blobs */}
         <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden transform-gpu will-change-transform">
           <div
-            className={`absolute -top-[10%] -left-[10%] w-[70%] h-[55%] rounded-full blur-[80px] transform-gpu opacity-40 transition-colors duration-700 ${blob1}`}
+            className={`absolute -top-[10%] -left-[10%] w-[75%] h-[58%] rounded-full blur-[80px] transform-gpu opacity-55 transition-colors duration-700 ${blob1}`}
           />
           <div
-            className={`absolute top-[20%] -right-[10%] w-[60%] h-[50%] rounded-full blur-[80px] transform-gpu opacity-35 transition-colors duration-700 ${blob2}`}
+            className={`absolute top-[20%] -right-[10%] w-[65%] h-[52%] rounded-full blur-[80px] transform-gpu opacity-45 transition-colors duration-700 ${blob2}`}
           />
           <div
-            className={`absolute -bottom-[10%] left-[10%] w-[60%] h-[50%] rounded-full blur-[80px] transform-gpu opacity-30 transition-colors duration-700 ${blob3}`}
+            className={`absolute -bottom-[10%] left-[10%] w-[65%] h-[52%] rounded-full blur-[80px] transform-gpu opacity-40 transition-colors duration-700 ${blob3}`}
           />
           <div
-            className={`absolute bottom-[10%] right-[20%] w-[70%] h-[50%] rounded-full blur-[80px] transform-gpu opacity-30 transition-colors duration-700 ${blob4}`}
+            className={`absolute bottom-[10%] right-[20%] w-[72%] h-[52%] rounded-full blur-[80px] transform-gpu opacity-40 transition-colors duration-700 ${blob4}`}
           />
         </div>
 
         {/* Sticky Frosted Header */}
-        <div className="relative z-20 py-2 bg-black/90 backdrop-blur-2xl border-b border-white/10 shadow-lg transform-gpu will-change-[backdrop-filter]">
+        <div className={`relative z-20 py-2 backdrop-blur-2xl border-b shadow-lg transform-gpu will-change-[backdrop-filter] transition-colors duration-500 ${sectionChrome.bar}`}>
           <header className="px-4 flex items-center justify-between">
             <motion.button
               whileTap={{ scale: 0.95 }}
@@ -1086,7 +1114,7 @@ export default function App() {
                 initial={{ height: 0, opacity: 0 }}
                 animate={{ height: 'auto', opacity: 1 }}
                 exit={{ height: 0, opacity: 0 }}
-                className="overflow-hidden border-t border-white/10 bg-black/90 backdrop-blur-xl mt-2"
+                className={`overflow-hidden border-t backdrop-blur-xl mt-2 transition-colors duration-500 ${sectionChrome.drawer}`}
               >
                 <div className="px-4 py-3 flex flex-col gap-3">
                   <div className="flex items-center gap-2">
@@ -1173,7 +1201,7 @@ export default function App() {
                 initial={{ height: 0, opacity: 0 }}
                 animate={{ height: 'auto', opacity: 1 }}
                 exit={{ height: 0, opacity: 0 }}
-                className="overflow-hidden mt-2 bg-black/90 backdrop-blur-xl px-4 py-2 text-xs text-gray-300 flex items-center justify-between border-t border-white/10"
+                className={`overflow-hidden mt-2 backdrop-blur-xl px-4 py-2 text-xs text-gray-300 flex items-center justify-between border-t transition-colors duration-500 ${sectionChrome.drawer}`}
               >
                 <span className="font-medium tracking-wide">{progress.status}</span>
                 <div className="flex items-center gap-3">
@@ -1201,7 +1229,7 @@ export default function App() {
           >
             {/* Panel 0: Saved */}
             <div
-              className="w-full h-full flex-shrink-0 relative overflow-hidden"
+              className="w-full h-full flex-shrink-0 relative overflow-hidden bg-[#140f06]/75"
               style={{
                 opacity: filter === 'saved' ? 1 : isDragging ? 0.7 : 0.35,
                 transform: filter === 'saved' ? 'scale(1)' : 'scale(0.985)',
@@ -1232,6 +1260,7 @@ export default function App() {
                         article={art}
                         feedName={feedsMap.get(art.feedId)?.title || 'Feed'}
                         isSavedSection={true}
+                        scrollRootRef={savedScrollRef}
                         onClick={handleArticleClick}
                         onToggleFavorite={handleToggleFavorite}
                       />
@@ -1243,7 +1272,7 @@ export default function App() {
 
             {/* Panel 1: Inbox */}
             <div
-              className="w-full h-full flex-shrink-0 relative overflow-hidden"
+              className="w-full h-full flex-shrink-0 relative overflow-hidden bg-[#081122]/75"
               style={{
                 opacity: filter === 'inbox' ? 1 : isDragging ? 0.7 : 0.35,
                 transform: filter === 'inbox' ? 'scale(1)' : 'scale(0.985)',
@@ -1287,6 +1316,7 @@ export default function App() {
                         article={art}
                         feedName={feedsMap.get(art.feedId)?.title || 'Feed'}
                         isSavedSection={false}
+                        scrollRootRef={inboxScrollRef}
                         onClick={handleArticleClick}
                         onToggleFavorite={handleToggleFavorite}
                       />
@@ -1298,7 +1328,7 @@ export default function App() {
 
             {/* Panel 2: Reddit */}
             <div
-              className="w-full h-full flex-shrink-0 relative overflow-hidden"
+              className="w-full h-full flex-shrink-0 relative overflow-hidden bg-[#150a22]/75"
               style={{
                 opacity: filter === 'reddit' ? 1 : isDragging ? 0.7 : 0.35,
                 transform: filter === 'reddit' ? 'scale(1)' : 'scale(0.985)',
@@ -1355,6 +1385,7 @@ export default function App() {
                       <RedditPostCard
                         key={post.id}
                         post={post}
+                        scrollRootRef={redditScrollRef}
                         onClick={handleRedditPostClick}
                         onImageClick={(url) => setSelectedImageUrl(url)}
                       />
@@ -1432,7 +1463,7 @@ export default function App() {
         </div>
 
         {/* Fixed Bottom Navigation Bar */}
-        <div className="relative z-20 border-t border-white/10 flex justify-around pt-2 pb-3 px-3 bg-black/95 backdrop-blur-2xl shadow-2xl transform-gpu will-change-[backdrop-filter]">
+        <div className={`relative z-20 border-t flex justify-around pt-2 pb-3 px-3 backdrop-blur-2xl shadow-2xl transform-gpu will-change-[backdrop-filter] transition-colors duration-500 ${bottomBarChrome}`}>
           <motion.button
             whileTap={{ scale: 0.9 }}
             onClick={() => handleBottomBarTap('saved')}

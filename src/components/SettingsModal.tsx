@@ -214,7 +214,7 @@ export function SettingsModal({
   const handleCheckUpdates = async () => {
     setIsCheckingUpdate(true);
     try {
-      const res = await fetch('https://api.github.com/repos/malamoffo/flusso/releases/latest');
+      const res = await fetch('https://api.github.com/repos/malamoffo/flusso2/releases/latest');
       if (res.ok) {
         const data = await res.json();
         const tag = String(data.tag_name || '1.1.0').replace(/^v/, '');
@@ -924,7 +924,7 @@ export function SettingsModal({
                     )}
 
                     <a
-                      href="https://github.com/malamoffo/flusso"
+                      href="https://github.com/malamoffo/flusso2"
                       target="_blank"
                       rel="noopener noreferrer"
                       className="w-full flex items-center justify-between p-4 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 text-white transition-colors"

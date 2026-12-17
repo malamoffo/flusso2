@@ -875,7 +875,7 @@ fun SettingsSheet(
                         onClearErrorLogs = onClearErrorLogs,
                         onOpenGithub = {
                             context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/malamoffo/flusso"))
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/malamoffo/flusso2"))
                             )
                         }
                     )

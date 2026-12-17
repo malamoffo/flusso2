@@ -94,11 +94,32 @@ fun FlussoHeader(
     modifier: Modifier = Modifier
 ) {
     val headerBg by animateColorAsState(
-        targetValue = if (headerScrolled) Color(0xF505070B) else FlussoColors.BarGlass,
-        animationSpec = tween(240),
+        targetValue = when (activeSection) {
+            FlussoSection.SAVED -> if (headerScrolled) FlussoColors.SavedBarGlassScrolled else FlussoColors.SavedBarGlass
+            FlussoSection.INBOX -> if (headerScrolled) FlussoColors.InboxBarGlassScrolled else FlussoColors.InboxBarGlass
+            FlussoSection.REDDIT -> if (headerScrolled) FlussoColors.RedditBarGlassScrolled else FlussoColors.RedditBarGlass
+        },
+        animationSpec = tween(280),
         label = "headerBg"
     )
-    val headerBorder = FlussoColors.BarGlassBorder
+    val drawerBg by animateColorAsState(
+        targetValue = when (activeSection) {
+            FlussoSection.SAVED -> FlussoColors.SavedDrawerGlass
+            FlussoSection.INBOX -> FlussoColors.InboxDrawerGlass
+            FlussoSection.REDDIT -> FlussoColors.RedditDrawerGlass
+        },
+        animationSpec = tween(280),
+        label = "drawerBg"
+    )
+    val headerBorder by animateColorAsState(
+        targetValue = when (activeSection) {
+            FlussoSection.SAVED -> FlussoColors.SavedBarBorder
+            FlussoSection.INBOX -> FlussoColors.InboxBarBorder
+            FlussoSection.REDDIT -> FlussoColors.RedditBarBorder
+        },
+        animationSpec = tween(280),
+        label = "headerBorder"
+    )
 
     val sectionAccent = when (activeSection) {
         FlussoSection.SAVED -> FlussoColors.SavedAmber
@@ -254,8 +275,8 @@ fun FlussoHeader(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(FlussoColors.BarGlass)
-                    .border(0.5.dp, FlussoColors.BarGlassBorder)
+                    .background(drawerBg)
+                    .border(0.5.dp, headerBorder)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -343,8 +364,8 @@ fun FlussoHeader(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(FlussoColors.BarGlass)
-                        .border(0.5.dp, FlussoColors.BarGlassBorder)
+                        .background(drawerBg)
+                        .border(0.5.dp, headerBorder)
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically

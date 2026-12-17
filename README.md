@@ -2,8 +2,8 @@
 
 > **flusso2** is a fast, local-first, OLED Pure Black RSS and Reddit reader built natively for Android using **Kotlin & Jetpack Compose**, retaining 1:1 UI/UX fidelity with the original Flusso experience.
 
-[![Android CI & Build](https://github.com/malamoffo/flusso/actions/workflows/android-ci.yml/badge.svg)](https://github.com/malamoffo/flusso/actions)
-[![Android Release](https://github.com/malamoffo/flusso/actions/workflows/release.yml/badge.svg)](https://github.com/malamoffo/flusso/releases)
+[![Android CI & Build](https://github.com/malamoffo/flusso2/actions/workflows/android-ci.yml/badge.svg)](https://github.com/malamoffo/flusso2/actions)
+[![Android Release](https://github.com/malamoffo/flusso2/actions/workflows/release.yml/badge.svg)](https://github.com/malamoffo/flusso2/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)](LICENSE)
 [![Android Min SDK](https://img.shields.io/badge/Min%20SDK-26%2B-blue.svg)](https://developer.android.com)
 [![Target SDK](https://img.shields.io/badge/Target%20SDK-35-blue.svg)](https://developer.android.com)

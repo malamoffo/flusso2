@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,7 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -102,23 +102,14 @@ fun RedditPostReaderScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF110B18).copy(alpha = 0.96f))
+            .background(Color(0xF5170C24))
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Sticky frosted reader top bar
+            // Sticky opaque purple glass reader top bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color(0xFF110B18).copy(alpha = 0.95f),
-                                Color(0xFF110B18).copy(alpha = 0.72f),
-                                Color.Transparent
-                            )
-                        )
-                    )
-                    .border(0.5.dp, Color.White.copy(alpha = 0.08f))
+                    .background(Color(0xF51C0F2C))
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -146,6 +137,7 @@ fun RedditPostReaderScreen(
                     )
                 }
             }
+            HorizontalDivider(thickness = 1.dp, color = FlussoColors.RedditPurpleLight.copy(alpha = 0.20f))
 
             Column(
                 modifier = Modifier

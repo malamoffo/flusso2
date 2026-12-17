@@ -160,10 +160,10 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: 18 }}
       transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-      className="absolute inset-0 z-40 bg-[#0c1424]/95 backdrop-blur-2xl flex flex-col overflow-hidden"
+      className="absolute inset-0 z-40 bg-[#0e182e]/95 backdrop-blur-2xl flex flex-col overflow-hidden"
     >
       {/* Sticky Reader Top Bar */}
-      <div className="px-4 py-3 flex items-center justify-between bg-[#0c1424]/95 backdrop-blur-xl border-b border-white/10 z-20 transform-gpu">
+      <div className="px-4 py-3 flex items-center justify-between bg-[#101c36]/95 backdrop-blur-xl border-b border-blue-400/20 z-20 transform-gpu">
         <button
           type="button"
           onClick={onClose}

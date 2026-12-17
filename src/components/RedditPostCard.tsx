@@ -6,6 +6,7 @@ import { RedditPost } from '../types';
 
 interface RedditPostCardProps {
   post: RedditPost;
+  scrollRootRef?: React.RefObject<HTMLDivElement | null>;
   onClick: (post: RedditPost) => void;
   onImageClick: (url: string) => void;
 }
@@ -24,16 +25,21 @@ function formatPostDate(timestamp: number): string {
   return new Intl.DateTimeFormat('it-IT', { day: '2-digit', month: 'short', year: 'numeric' }).format(date);
 }
 
-export const RedditPostCard: React.FC<RedditPostCardProps> = memo(({ post, onClick, onImageClick }) => {
+export const RedditPostCard: React.FC<RedditPostCardProps> = memo(({ post, scrollRootRef, onClick, onImageClick }) => {
   const isUnread = !post.isRead;
   const safeImage = getSafeUrl(post.imageUrl);
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 14 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, amount: 0.05 }}
-      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+      initial={{ opacity: 0, scale: 0.985 }}
+      whileInView={{ opacity: 1, scale: 1 }}
+      viewport={{
+        once: false,
+        root: scrollRootRef,
+        amount: 0.05,
+        margin: '-6px 0px -64px 0px',
+      }}
+      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
       className={`relative w-full px-1 py-0.5 ${isUnread ? 'z-20' : 'z-10'}`}
     >
       <article
