@@ -163,10 +163,12 @@ export const RssArticleCard = React.memo(function RssArticleCard({
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 12 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+      initial={{ opacity: 0, y: 14 }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true, amount: 0.05 }}
+      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
       data-saved-article={isSavedSection ? 'true' : undefined}
+      data-inbox-article-id={!isSavedSection ? article.id : undefined}
       className="relative w-full px-1 py-0.5"
     >
       <div className="relative w-full rounded-3xl shadow-md transform-gpu">

@@ -422,7 +422,7 @@ jobs:
           BADGING=$("$BUILD_TOOLS_DIR/aapt2" dump badging "$RELEASE_APK")
           echo "$BADGING" | head -n 25
           echo "$BADGING" | grep -q "package: name='com.flusso.app'"
-          echo "$BADGING" | grep -q "sdkVersion:'26'"
+          echo "$BADGING" | grep -qE "(minSdkVersion|sdkVersion):'26'"
           echo "$BADGING" | grep -q "targetSdkVersion:'35'"
 
           echo "SMOKE_APK_PATH=$(realpath "$RELEASE_APK")" >> "$GITHUB_ENV"

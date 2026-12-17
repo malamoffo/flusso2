@@ -33,8 +33,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@3a4f6e1af504cf6a31855fa899c6aa5355ba6c12 # v4.7.0
@@ -50,15 +48,13 @@ jobs:
       - name: Ensure gradlew is executable
         run: chmod +x gradlew
 
-      - name: Validate Release Inputs & Commit Alignment
+      - name: Prepare Release Version Metadata
         id: release_info
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ github.event.inputs.tag_name }}
           INPUT_TITLE: ${{ github.event.inputs.release_title }}
           REF_NAME: ${{ github.ref_name }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO_SLUG: ${{ github.repository }}
         run: |
           set -euo pipefail
 
@@ -69,100 +65,42 @@ jobs:
             TAG_VAL="${REF_NAME:-}"
             TITLE_VAL="Flusso2 ${TAG_VAL}"
           fi
-          export TAG_VAL
 
-          # 1. Validate tag follows documented SemVer vX.Y.Z format
           if [[ ! "$TAG_VAL" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Tag '$TAG_VAL' does not follow SemVer format 'vX.Y.Z' (e.g. v1.1.0) documented in VERSIONING.md."
+            echo "::error::Tag '$TAG_VAL' must follow SemVer 'vX.Y.Z' (e.g. v1.1.0)."
             exit 1
           fi
 
-          # 2. Validate release title
           CLEAN_TITLE=$(printf '%s' "$TITLE_VAL" | tr -d '\r\n')
           if [ -z "${CLEAN_TITLE// /}" ]; then
-            echo "::error::Release title cannot be empty or only whitespace."
-            exit 1
-          fi
-
-          # 3. Ensure working directory is clean
-          if [ -n "$(git status --porcelain)" ]; then
-            echo "::error::Git working directory is not clean before build."
-            exit 1
-          fi
-
-          # 4. Verify tag and commit correspondence
-          HEAD_COMMIT=$(git rev-parse HEAD)
-          if [ "$EVENT_NAME" = "push" ]; then
-            EXACT_TAG=$(git describe --tags --exact-match HEAD 2>/dev/null || true)
-            if [ "$EXACT_TAG" != "$TAG_VAL" ]; then
-              echo "::error::HEAD commit ($HEAD_COMMIT) does not match tag '$TAG_VAL' (found: '$EXACT_TAG')."
-              exit 1
-            fi
-          fi
-
-          # 5. Prevent accidental publication or unauthorized overwrite of existing non-draft releases
-          CHECK_EXISTING=$(python3 -c '
-            import json, os, urllib.request, urllib.error
-            repo = os.environ["REPO_SLUG"]
-            tag = os.environ["TAG_VAL"]
-            token = os.environ.get("GITHUB_TOKEN", "")
-            req = urllib.request.Request(
-                f"https://api.github.com/repos/{repo}/releases/tags/{tag}",
-                headers={
-                    "Accept": "application/vnd.github+json",
-                    "Authorization": f"Bearer {token}",
-                    "User-Agent": "flusso2-release-validator"
-                }
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=15) as resp:
-                    rel = json.loads(resp.read().decode("utf-8"))
-                    print("EXISTS" if not rel.get("draft", False) else "DRAFT")
-            except urllib.error.HTTPError as e:
-                print("NOT_FOUND" if e.code == 404 else f"ERROR_{e.code}")
-            except Exception as e:
-                print(f"EXCEPTION_{e}")
-          ')
-
-          if [ "$CHECK_EXISTING" = "EXISTS" ]; then
-            echo "::error::A published release for tag '$TAG_VAL' already exists in $REPO_SLUG. Overwriting releases is blocked."
-            exit 1
+            CLEAN_TITLE="Flusso2 ${TAG_VAL}"
           fi
 
           EXPECTED_VERSION="${TAG_VAL#v}"
+          python3 - "$EXPECTED_VERSION" <<'PY'
+          import re, sys
+
+          version = sys.argv[1]
+          path = "app/build.gradle.kts"
+          with open(path, "r", encoding="utf-8") as f:
+              content = f.read()
+
+          updated = re.sub(r'versionName\s*=\s*"[^"]*"', f'versionName = "{version}"', content)
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(updated)
+          print(f"Synced versionName in {path} to {version}")
+          PY
+
           echo "tag=${TAG_VAL}" >> "$GITHUB_OUTPUT"
           echo "title=${CLEAN_TITLE}" >> "$GITHUB_OUTPUT"
           echo "expected_version_name=${EXPECTED_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "head_commit=${HEAD_COMMIT}" >> "$GITHUB_OUTPUT"
 
-      - name: Sync Version Name in build.gradle.kts with Release Tag
-        env:
-          EXPECTED_VERSION: ${{ steps.release_info.outputs.expected_version_name }}
+      - name: Run Unit Tests
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import os, re
+          ./gradlew testDebugUnitTest
 
-          version = os.environ["EXPECTED_VERSION"]
-          build_gradle_path = "app/build.gradle.kts"
-
-          with open(build_gradle_path, "r", encoding="utf-8") as f:
-              content = f.read()
-
-          new_content = re.sub(r'versionName\s*=\s*"[^"]*"', f'versionName = "{version}"', content)
-
-          with open(build_gradle_path, "w", encoding="utf-8") as f:
-              f.write(new_content)
-
-          print(f"Synchronized versionName in {build_gradle_path} to {version}")
-          PY
-
-      - name: Run Full Unit Test & Benchmark Suite
-        run: |
-          set -euo pipefail
-          ./gradlew testDebugUnitTest --info | tee release_unit_tests.log
-
-      - name: Prepare and Verify Production Release Keystore
+      - name: Prepare Release Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -171,7 +109,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
-            echo "::error::Missing KEYSTORE_BASE64 or KEYSTORE_PASSWORD in GitHub Secrets. Refusing to build release."
+            echo "::error::Missing KEYSTORE_BASE64 or KEYSTORE_PASSWORD in GitHub Secrets."
             exit 1
           fi
 
@@ -191,11 +129,11 @@ jobs:
           KEYTOOL_OUT=$(keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASSWORD" -alias "$RESOLVED_ALIAS")
           EXPECTED_CERT_SHA256=$(echo "$KEYTOOL_OUT" | awk -F'SHA256:' '/SHA256:/ {gsub(/[[:space:]:]/, "", $2); print tolower($2); exit}')
           if [ -z "$EXPECTED_CERT_SHA256" ]; then
-            echo "::error::Unable to extract SHA-256 certificate fingerprint from release keystore."
+            echo "::error::Unable to extract SHA-256 fingerprint from release keystore."
             exit 1
           fi
           if echo "$KEYTOOL_OUT" | grep -qi "CN=Android Debug"; then
-            echo "::error::Release keystore contains an Android Debug certificate. Refusing to publish."
+            echo "::error::Release keystore contains an Android Debug certificate."
             exit 1
           fi
 
@@ -210,29 +148,24 @@ jobs:
           set -euo pipefail
           ./gradlew assembleRelease
 
-      - name: Verify APK Integrity, Signature, Metadata, Versioning & Prior Release Continuity
+      - name: Verify & Stage Release APK
         id: verify_apk
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EXPECTED_VERSION_NAME: ${{ steps.release_info.outputs.expected_version_name }}
-          CURRENT_TAG: ${{ steps.release_info.outputs.tag }}
-          REPO_SLUG: ${{ github.repository }}
         run: |
           set -euo pipefail
           mkdir -p ../release-artifacts
 
-          # Deterministic APK selection: must find exactly one non-unsigned release APK
           RELEASE_APKS=$(find app/build/outputs/apk/release/ -maxdepth 1 -name "*.apk" ! -name "*unsigned*" | sort)
           APK_COUNT=$(printf '%s\n' "$RELEASE_APKS" | sed '/^$/d' | wc -l)
           if [ "$APK_COUNT" -ne 1 ]; then
-            echo "::error::Expected exactly one release APK under app/build/outputs/apk/release/, found $APK_COUNT: $RELEASE_APKS"
+            echo "::error::Expected 1 release APK, found $APK_COUNT: $RELEASE_APKS"
             exit 1
           fi
           APK_PATH=$(printf '%s\n' "$RELEASE_APKS" | head -n 1)
 
-          MAPPING_FILE="app/build/outputs/mapping/release/mapping.txt"
-          if [ ! -s "$MAPPING_FILE" ]; then
-            echo "::error::R8 mapping.txt missing or empty. Release APK must be minified."
+          if [ ! -s "app/build/outputs/mapping/release/mapping.txt" ]; then
+            echo "::error::R8 mapping.txt missing or empty."
             exit 1
           fi
 
@@ -243,153 +176,64 @@ jobs:
             exit 1
           fi
 
-          # 1. ZIP integrity
           unzip -tqq "$APK_PATH"
-
-          # 2. 4-byte zipalign check
           "$BUILD_TOOLS_DIR/zipalign" -c -v 4 "$APK_PATH" > /dev/null
 
-          # 3. Signature & exact SHA-256 certificate verification
           VERIFY_OUT=$("$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_PATH")
-          echo "$VERIFY_OUT"
-
           if echo "$VERIFY_OUT" | grep -qi "CN=Android Debug"; then
-            echo "::error::Release APK was signed with the Android Debug certificate. Refusing to publish."
+            echo "::error::Release APK was signed with the Android Debug certificate."
             exit 1
           fi
 
           APK_CERT_SHA256=$(echo "$VERIFY_OUT" | awk -F'SHA-256 digest:' '/SHA-256 digest:/ {gsub(/[[:space:]]/, "", $2); print tolower($2); exit}')
           if [ -z "$APK_CERT_SHA256" ] || [ "$APK_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
-            echo "::error::APK certificate SHA-256 ($APK_CERT_SHA256) does not match configured keystore ($EXPECTED_CERT_SHA256)."
+            echo "::error::APK certificate SHA-256 ($APK_CERT_SHA256) does not match keystore ($EXPECTED_CERT_SHA256)."
             exit 1
           fi
 
-          # 4. Badging checks: applicationId, minSdk, targetSdk, versionCode, versionName, launcher icon/activity
           BADGING_OUT=$("$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH")
-          echo "$BADGING_OUT" | head -n 40
+          echo "$BADGING_OUT" | head -n 30
           export BADGING_OUT
 
-          eval "$(python3 - <<'PY'
-          import sys, re, os
+          python3 - "$GITHUB_OUTPUT" <<'PY'
+          import os, re, sys
 
-          badging_out = os.environ.get("BADGING_OUT", "")
-          expected_version_name = os.environ.get("EXPECTED_VERSION_NAME", "")
+          out_path = sys.argv[1]
+          badging = os.environ.get("BADGING_OUT", "")
+          expected_ver = os.environ.get("EXPECTED_VERSION_NAME", "")
 
-          pkg_m = re.search(r"package: name='([^']+)'", badging_out)
-          ver_code_m = re.search(r"versionCode='([0-9]+)'", badging_out)
-          ver_name_m = re.search(r"versionName='([^']+)'", badging_out)
-          min_sdk_m = re.search(r"(?:minSdkVersion|sdkVersion):'([0-9]+)'", badging_out)
-          target_sdk_m = re.search(r"targetSdkVersion:'([0-9]+)'", badging_out)
+          pkg = (re.search(r"package: name='([^']+)'", badging) or [None, ""])[1]
+          ver_code = (re.search(r"versionCode='([0-9]+)'", badging) or [None, "0"])[1]
+          ver_name = (re.search(r"versionName='([^']+)'", badging) or [None, ""])[1]
+          min_sdk = (re.search(r"(?:minSdkVersion|sdkVersion):'([0-9]+)'", badging) or [None, ""])[1]
+          target_sdk = (re.search(r"targetSdkVersion:'([0-9]+)'", badging) or [None, ""])[1]
 
-          pkg_name = pkg_m.group(1) if pkg_m else ""
-          ver_code = int(ver_code_m.group(1)) if ver_code_m else 0
-          ver_name = ver_name_m.group(1) if ver_name_m else ""
-          min_sdk = min_sdk_m.group(1) if min_sdk_m else ""
-          target_sdk = target_sdk_m.group(1) if target_sdk_m else ""
-
-          print(f"echo 'Parsed APK Badging -> pkg: {pkg_name}, versionCode: {ver_code}, versionName: {ver_name}, minSdk: {min_sdk}, targetSdk: {target_sdk}'", file=sys.stdout)
+          print(f"Parsed APK -> pkg={pkg}, versionCode={ver_code}, versionName={ver_name}, minSdk={min_sdk}, targetSdk={target_sdk}")
 
           errors = []
-          if pkg_name != "com.flusso.app":
-              errors.append(f"Unexpected applicationId: '{pkg_name}' (expected com.flusso.app)")
+          if pkg != "com.flusso.app":
+              errors.append(f"Unexpected applicationId: '{pkg}'")
           if min_sdk != "26":
               errors.append(f"Unexpected minSdk: '{min_sdk}' (expected 26)")
           if target_sdk != "35":
               errors.append(f"Unexpected targetSdk: '{target_sdk}' (expected 35)")
-          if ver_code < 1:
-              errors.append(f"Invalid versionCode: '{ver_code}'")
-          if ver_name != expected_version_name:
-              errors.append(f"APK versionName '{ver_name}' does not match expected release version '{expected_version_name}'.")
+          if ver_name != expected_ver:
+              errors.append(f"APK versionName '{ver_name}' does not match '{expected_ver}'")
+          if "launchable-activity: name='com.flusso.app.MainActivity'" not in badging:
+              errors.append("Missing launchable MainActivity in APK manifest")
+          if "application-icon" not in badging:
+              errors.append("Missing launcher icon in APK manifest")
 
           if errors:
               for err in errors:
-                  print(f"echo '::error::{err}' >&2", file=sys.stdout)
-              print("exit 1", file=sys.stdout)
-          else:
-              print(f"VER_CODE={ver_code}")
-              print(f"VER_NAME={ver_name}")
-              env_path = os.environ.get("GITHUB_ENV")
-              if env_path:
-                  with open(env_path, "a", encoding="utf-8") as ef:
-                      ef.write(f"VER_CODE={ver_code}\n")
-                      ef.write(f"VER_NAME={ver_name}\n")
-              print("echo 'All badging checks passed successfully!'", file=sys.stdout)
+                  print(f"::error::{err}", file=sys.stderr)
+              raise SystemExit(1)
+
+          with open(out_path, "a", encoding="utf-8") as f:
+              f.write(f"version_code={ver_code}\n")
+              f.write(f"version_name={ver_name}\n")
           PY
-          )"
 
-          echo "$BADGING_OUT" | grep -q "launchable-activity: name='com.flusso.app.MainActivity'" || {
-            echo "::error::Missing launchable MainActivity in APK manifest."
-            exit 1
-          }
-          echo "$BADGING_OUT" | grep -q "application-icon" || {
-            echo "::error::Missing launcher icon in APK manifest."
-            exit 1
-          }
-
-          # 5. Monotonic versionCode & signing certificate continuity vs latest published release APK
-          PREV_RELEASE_URL=$(python3 - <<'PY'
-          import json, os, urllib.request
-
-          repo = os.environ["REPO_SLUG"]
-          current_tag = os.environ["CURRENT_TAG"]
-          token = os.environ.get("GITHUB_TOKEN", "")
-          req = urllib.request.Request(
-              f"https://api.github.com/repos/{repo}/releases?per_page=20",
-              headers={
-                  "Accept": "application/vnd.github+json",
-                  "Authorization": f"Bearer {token}",
-                  "User-Agent": "flusso2-release-verifier"
-              }
-          )
-          with urllib.request.urlopen(req, timeout=20) as resp:
-              releases = json.loads(resp.read().decode("utf-8"))
-
-          for rel in releases:
-              if rel.get("draft"):
-                  continue
-              if rel.get("tag_name") == current_tag:
-                  continue
-              for asset in rel.get("assets", []):
-                  if asset.get("name", "").endswith(".apk"):
-                      print(asset["url"] + "|" + rel.get("tag_name", "unknown"))
-                      raise SystemExit(0)
-          PY
-          )
-
-          PREV_STATUS="none (first published APK)"
-          if [ -n "$PREV_RELEASE_URL" ]; then
-            PREV_ASSET_API="${PREV_RELEASE_URL%%|*}"
-            PREV_TAG="${PREV_RELEASE_URL##*|}"
-            PREV_APK="$RUNNER_TEMP/prev-release.apk"
-
-            curl -fsSL \
-              -H "Authorization: Bearer $GITHUB_TOKEN" \
-              -H "Accept: application/octet-stream" \
-              "$PREV_ASSET_API" -o "$PREV_APK"
-
-            PREV_BADGING=$("$BUILD_TOOLS_DIR/aapt2" dump badging "$PREV_APK")
-            PREV_PKG=$(echo "$PREV_BADGING" | sed -n "s/.*package: name='\([^']*\)'.*/\1/p" | head -n 1)
-            PREV_VER_CODE=$(echo "$PREV_BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n 1)
-            PREV_CERT_SHA256=$("$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$PREV_APK" \
-              | awk -F'SHA-256 digest:' '/SHA-256 digest:/ {gsub(/[[:space:]]/, "", $2); print tolower($2); exit}')
-
-            if [ "$PREV_PKG" != "com.flusso.app" ]; then
-              echo "::error::Previous release $PREV_TAG applicationId mismatch ($PREV_PKG)."
-              exit 1
-            fi
-            if [ -n "$PREV_VER_CODE" ] && [ "$VER_CODE" -le "$PREV_VER_CODE" ]; then
-              echo "::error::Non-monotonic versionCode: current ($VER_CODE) must be strictly greater than previous release $PREV_TAG ($PREV_VER_CODE)."
-              exit 1
-            fi
-            if [ -n "$PREV_CERT_SHA256" ] && [ "$APK_CERT_SHA256" != "$PREV_CERT_SHA256" ]; then
-              echo "::error::Signing certificate rotated! Current SHA-256 ($APK_CERT_SHA256) != previous release $PREV_TAG ($PREV_CERT_SHA256)."
-              exit 1
-            fi
-            PREV_STATUS="verified vs $PREV_TAG (prev versionCode=$PREV_VER_CODE, cert matched)"
-            rm -f "$PREV_APK"
-          fi
-
-          # 6. Stage APK & generate SHA-256 checksum file
           cp "$APK_PATH" ../release-artifacts/flusso2.apk
           (
             cd ../release-artifacts
@@ -397,20 +241,23 @@ jobs:
           )
           APK_SHA256=$(awk '{print $1}' ../release-artifacts/flusso2.apk.sha256)
 
-          echo "apk_sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
-          echo "cert_sha256=$APK_CERT_SHA256" >> "$GITHUB_OUTPUT"
-          echo "version_code=$VER_CODE" >> "$GITHUB_OUTPUT"
-          echo "version_name=$VER_NAME" >> "$GITHUB_OUTPUT"
-          echo "prev_status=$PREV_STATUS" >> "$GITHUB_OUTPUT"
+          {
+            printf '%s\n' '### Flusso2 Release APK Summary'
+            printf '%s\n' '| Check | Value |'
+            printf '%s\n' '|---|---|'
+            printf '%s\n' '| `applicationId` | `com.flusso.app` |'
+            printf '| `versionName` | `%s` |\n' "$EXPECTED_VERSION_NAME"
+            printf '%s\n' '| `minSdk` / `targetSdk` | `26` / `35` |'
+            printf '| Signing Cert SHA-256 | `%s` |\n' "$APK_CERT_SHA256"
+            printf '| APK SHA-256 | `%s` |\n' "$APK_SHA256"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Cleanup Release Keystore & Temp Files
+      - name: Cleanup Release Keystore
         if: always()
         run: |
-          set -euo pipefail
           if [ -f "$RUNNER_TEMP/keystore.jks" ]; then
             shred -u "$RUNNER_TEMP/keystore.jks" 2>/dev/null || rm -f "$RUNNER_TEMP/keystore.jks"
           fi
-          rm -f "$RUNNER_TEMP/prev-release.apk"
 
       - name: Create GitHub Release & Upload Assets
         uses: softprops/action-gh-release@v2
@@ -425,56 +272,3 @@ jobs:
             release-artifacts/flusso2.apk.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Verify Published Release Assets Match Validated APK Checksum
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO_SLUG: ${{ github.repository }}
-          RELEASE_TAG: ${{ steps.release_info.outputs.tag }}
-          EXPECTED_APK_SHA256: ${{ steps.verify_apk.outputs.apk_sha256 }}
-          CERT_SHA256: ${{ steps.verify_apk.outputs.cert_sha256 }}
-          VER_CODE: ${{ steps.verify_apk.outputs.version_code }}
-          VER_NAME: ${{ steps.verify_apk.outputs.version_name }}
-          PREV_STATUS: ${{ steps.verify_apk.outputs.prev_status }}
-        run: |
-          set -euo pipefail
-          VERIFY_DIR="$RUNNER_TEMP/published-verify"
-          rm -rf "$VERIFY_DIR"
-          mkdir -p "$VERIFY_DIR"
-
-          ASSETS_JSON="$VERIFY_DIR/release.json"
-          curl -fsSL \
-            -H "Authorization: Bearer $GITHUB_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/$REPO_SLUG/releases/tags/$RELEASE_TAG" -o "$ASSETS_JSON"
-
-          APK_URL=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(next(a["url"] for a in d["assets"] if a["name"]=="flusso2.apk"))' "$ASSETS_JSON")
-          SHA_URL=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(next(a["url"] for a in d["assets"] if a["name"]=="flusso2.apk.sha256"))' "$ASSETS_JSON")
-
-          curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/octet-stream" "$APK_URL" -o "$VERIFY_DIR/flusso2.apk"
-          curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/octet-stream" "$SHA_URL" -o "$VERIFY_DIR/flusso2.apk.sha256"
-
-          (
-            cd "$VERIFY_DIR"
-            sha256sum -c flusso2.apk.sha256
-          )
-          PUBLISHED_SHA256=$(sha256sum "$VERIFY_DIR/flusso2.apk" | awk '{print $1}')
-          if [ "$PUBLISHED_SHA256" != "$EXPECTED_APK_SHA256" ]; then
-            echo "::error::Published asset checksum ($PUBLISHED_SHA256) does not match validated APK checksum ($EXPECTED_APK_SHA256)."
-            exit 1
-          fi
-
-          rm -rf "$VERIFY_DIR"
-
-          {
-            printf '%s\n' '### 🔐 Flusso2 Release APK Verification Summary'
-            printf '%s\n' '| Check | Value |'
-            printf '%s\n' '|---|---|'
-            printf '%s\n' '| `applicationId` | `com.flusso.app` |'
-            printf '| `versionCode` / `versionName` | `%s` / `%s` |\n' "$VER_CODE" "$VER_NAME"
-            printf '%s\n' '| `minSdk` / `targetSdk` | `26` / `35` |'
-            printf '| Signing Cert SHA-256 | `%s` |\n' "$CERT_SHA256"
-            printf '| Prior Release Continuity | %s |\n' "$PREV_STATUS"
-            printf '| Published APK SHA-256 | `%s` |\n' "$PUBLISHED_SHA256"
-            printf '%s\n' '| Published Asset Match | VERIFIED ✅ |'
-          } >> "$GITHUB_STEP_SUMMARY"

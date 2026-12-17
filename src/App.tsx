@@ -73,6 +73,8 @@ function normalizeSettings(raw: Partial<AppSettings>): AppSettings {
     fontSize: 'large',
     themeColor: '#4F46E5',
     pureBlack: true,
+    redditRetentionDays: 3,
+    articleRetentionDays: 3,
   };
 }
 
@@ -201,6 +203,7 @@ export default function App() {
   const [addSubredditError, setAddSubredditError] = useState<string | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [headerScrolled, setHeaderScrolled] = useState(false);
+  const [stickyUnreadIds, setStickyUnreadIds] = useState<Set<string>>(() => new Set());
   const [selectedArticleId, setSelectedArticleId] = useState<string | null>(null);
   const [selectedRedditPostId, setSelectedRedditPostId] = useState<string | null>(null);
   const [selectedImageUrl, setSelectedImageUrl] = useState<string | null>(null);
@@ -307,7 +310,7 @@ export default function App() {
                 prevMap.set(p.id, p);
               }
             }
-            const retentionDays = Math.max(3, settings.redditRetentionDays || 3);
+            const retentionDays = 3;
             const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
             return ensureUniqueRedditPosts(
               Array.from(prevMap.values()).filter(
@@ -322,7 +325,7 @@ export default function App() {
         setIsRedditRefreshing(false);
       }
     },
-    [isRedditRefreshing, subreddits, redditSort, settings.redditRetentionDays]
+    [isRedditRefreshing, subreddits, redditSort]
   );
 
   const handleLoadMoreReddit = useCallback(async () => {
@@ -352,11 +355,12 @@ export default function App() {
     }
   }, [isLoadingMoreReddit, isRedditRefreshing, subreddits, redditSort]);
 
-  // Bottom bar tap logic matching flusso2:
+  // Bottom bar tap logic matching Flusso2:
   // tapping active Inbox toggles Unread <-> All; tapping active Reddit toggles Trending <-> New
   const handleBottomBarTap = (target: FlussoSection) => {
     if (isSettingsOpen) {
       setIsSettingsOpen(false);
+      setStickyUnreadIds(new Set());
       setFilter(target);
       setHeaderScrolled(false);
       return;
@@ -364,6 +368,7 @@ export default function App() {
 
     if (target === filter) {
       if (filter === 'inbox') {
+        setStickyUnreadIds(new Set());
         setInboxUnreadOnly((prev) => !prev);
         inboxScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       } else if (filter === 'saved') {
@@ -377,6 +382,7 @@ export default function App() {
       return;
     }
 
+    setStickyUnreadIds(new Set());
     setFilter(target);
     setSourceFilter('all');
     setSubredditFilter('all');
@@ -394,6 +400,7 @@ export default function App() {
   };
 
   const handleSwipeSectionChange = (target: FlussoSection) => {
+    setStickyUnreadIds(new Set());
     setFilter(target);
     setSourceFilter('all');
     setSubredditFilter('all');
@@ -415,6 +422,7 @@ export default function App() {
     }
     if (feeds.length === 0) return;
 
+    setStickyUnreadIds(new Set());
     const controller = new AbortController();
     refreshAbortRef.current = controller;
     setIsRefreshing(true);
@@ -427,7 +435,7 @@ export default function App() {
         controller.signal
       );
       setFeeds(ensureUniqueFeeds(updatedFeeds));
-      const retentionDays = Math.max(3, settings.articleRetentionDays || 3);
+      const retentionDays = 3;
       const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
 
       setArticles((currentArticles) => {
@@ -464,7 +472,7 @@ export default function App() {
       setProgress(null);
       refreshAbortRef.current = null;
     }
-  }, [isRefreshing, feeds, articles, settings.articleRetentionDays]);
+  }, [isRefreshing, feeds, articles]);
 
   const handleAddFeed = async (rawUrl: string) => {
     setIsAddingFeed(true);
@@ -620,14 +628,20 @@ export default function App() {
     }
   };
 
-  const handleArticleClick = useCallback((article: Article) => {
-    if (!article.isRead) {
-      setArticles((prev) =>
-        prev.map((a) => (a.id === article.id ? { ...a, isRead: 1, readAt: Date.now() } : a))
-      );
-    }
-    setSelectedArticleId(article.id);
-  }, []);
+  const handleArticleClick = useCallback(
+    (article: Article) => {
+      if (!article.isRead) {
+        if (filter === 'inbox' && inboxUnreadOnly) {
+          setStickyUnreadIds((prev) => new Set(prev).add(article.id));
+        }
+        setArticles((prev) =>
+          prev.map((a) => (a.id === article.id ? { ...a, isRead: 1, readAt: Date.now() } : a))
+        );
+      }
+      setSelectedArticleId(article.id);
+    },
+    [filter, inboxUnreadOnly]
+  );
 
   const handleRedditPostClick = useCallback((post: RedditPost) => {
     if (!post.isRead) {
@@ -654,6 +668,7 @@ export default function App() {
     const now = Date.now();
     if (filter === 'inbox') {
       const visibleIds = new Set(inboxArticles.map((a) => a.id));
+      setStickyUnreadIds(new Set());
       setArticles((prev) =>
         prev.map((a) => (visibleIds.has(a.id) && !a.isRead ? { ...a, isRead: 1, readAt: now } : a))
       );
@@ -673,7 +688,7 @@ export default function App() {
     const seen = new Set<string>();
     return articles.filter((a) => {
       if (!a.id || seen.has(a.id)) return false;
-      if (inboxUnreadOnly && a.isRead) return false;
+      if (inboxUnreadOnly && a.isRead && !stickyUnreadIds.has(a.id)) return false;
       if (sourceFilter !== 'all' && a.feedId !== sourceFilter) return false;
       if (evidenzaFilter !== 'all' && a.evidenza !== evidenzaFilter) return false;
       if (q) {
@@ -684,7 +699,7 @@ export default function App() {
       seen.add(a.id);
       return true;
     });
-  }, [articles, inboxUnreadOnly, sourceFilter, evidenzaFilter, searchQuery]);
+  }, [articles, inboxUnreadOnly, stickyUnreadIds, sourceFilter, evidenzaFilter, searchQuery]);
 
   const savedArticles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -774,39 +789,58 @@ export default function App() {
     if (hasNextRedditPost) handleRedditPostClick(visibleRedditPosts[selectedRedditIndex + 1]);
   };
 
-  // Auto-mark visible unread Inbox items as read after 5s when scrolled to bottom
-  const autoMarkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Always reset scroll position to the top when opening any section
+  const hasInitializedSectionRef = useRef(false);
+  useEffect(() => {
+    if (isSettingsOpen) return;
+    if (!hasInitializedSectionRef.current) {
+      hasInitializedSectionRef.current = true;
+      return;
+    }
+    const activeRef =
+      filter === 'saved'
+        ? savedScrollRef.current
+        : filter === 'reddit'
+          ? redditScrollRef.current
+          : inboxScrollRef.current;
+    if (activeRef) {
+      activeRef.scrollTop = 0;
+    }
+    setHeaderScrolled(false);
+  }, [filter, isSettingsOpen, inboxUnreadOnly]);
+
+  // Mark scrolled Inbox items as read immediately while keeping them sticky in Unread view until leaving section
   const handlePanelScroll = (e: React.UIEvent<HTMLDivElement>, section: FlussoSection) => {
     const el = e.currentTarget;
     setHeaderScrolled(el.scrollTop > 16);
 
-    if (section === 'inbox') {
-      const atBottom = el.scrollHeight - el.scrollTop <= el.clientHeight + 40;
-      if (atBottom && inboxArticles.some((a) => !a.isRead)) {
-        if (!autoMarkTimer.current) {
-          autoMarkTimer.current = setTimeout(() => {
-            const unreadIds = new Set(inboxArticles.filter((a) => !a.isRead).map((a) => a.id));
-            if (unreadIds.size > 0) {
-              const now = Date.now();
-              setArticles((prev) =>
-                prev.map((a) => (unreadIds.has(a.id) ? { ...a, isRead: 1, readAt: now } : a))
-              );
-            }
-            autoMarkTimer.current = null;
-          }, 5000);
+    if (section === 'inbox' && el.scrollTop > 24) {
+      const containerBottom = el.getBoundingClientRect().bottom;
+      const scrolledOrVisibleIds = new Set<string>();
+      el.querySelectorAll<HTMLElement>('[data-inbox-article-id]').forEach((node) => {
+        if (node.getBoundingClientRect().top < containerBottom - 24) {
+          const id = node.dataset.inboxArticleId;
+          if (id) scrolledOrVisibleIds.add(id);
         }
-      } else if (autoMarkTimer.current) {
-        clearTimeout(autoMarkTimer.current);
-        autoMarkTimer.current = null;
+      });
+      const toMark = new Set(
+        inboxArticles.filter((a) => !a.isRead && scrolledOrVisibleIds.has(a.id)).map((a) => a.id)
+      );
+      if (toMark.size > 0) {
+        const now = Date.now();
+        if (inboxUnreadOnly) {
+          setStickyUnreadIds((prev) => {
+            const next = new Set(prev);
+            toMark.forEach((id) => next.add(id));
+            return next;
+          });
+        }
+        setArticles((prev) =>
+          prev.map((a) => (toMark.has(a.id) ? { ...a, isRead: 1, readAt: now } : a))
+        );
       }
     }
   };
-
-  useEffect(() => {
-    return () => {
-      if (autoMarkTimer.current) clearTimeout(autoMarkTimer.current);
-    };
-  }, []);
 
   const blobColors = useMemo(() => {
     switch (filter) {
@@ -907,6 +941,8 @@ export default function App() {
 
   const currentIdx = SECTIONS.indexOf(filter);
 
+  const hasModalBlur = isSettingsOpen || isMarkAllReadOpen || isAddFeedOpen || isAddSubredditOpen;
+
   return (
     <div className="min-h-[100dvh] w-full bg-black flex items-center justify-center sm:p-4 font-sans">
       <div
@@ -919,19 +955,24 @@ export default function App() {
         onMouseUp={(e) => endSwipe(e.clientX)}
         onMouseLeave={() => endSwipe()}
       >
+        <div
+          className={`flex-1 flex flex-col min-h-0 overflow-hidden relative transform-gpu transition-[filter] duration-200 ${
+            hasModalBlur ? 'blur-md' : ''
+          }`}
+        >
         {/* Background Ambient Blobs */}
-        <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden">
+        <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden transform-gpu will-change-transform">
           <div
-            className={`absolute -top-[10%] -left-[10%] w-[70%] h-[55%] rounded-full blur-[80px] opacity-40 transition-colors duration-700 ${blob1}`}
+            className={`absolute -top-[10%] -left-[10%] w-[70%] h-[55%] rounded-full blur-[80px] transform-gpu opacity-40 transition-colors duration-700 ${blob1}`}
           />
           <div
-            className={`absolute top-[20%] -right-[10%] w-[60%] h-[50%] rounded-full blur-[80px] opacity-35 transition-colors duration-700 ${blob2}`}
+            className={`absolute top-[20%] -right-[10%] w-[60%] h-[50%] rounded-full blur-[80px] transform-gpu opacity-35 transition-colors duration-700 ${blob2}`}
           />
           <div
-            className={`absolute -bottom-[10%] left-[10%] w-[60%] h-[50%] rounded-full blur-[80px] opacity-30 transition-colors duration-700 ${blob3}`}
+            className={`absolute -bottom-[10%] left-[10%] w-[60%] h-[50%] rounded-full blur-[80px] transform-gpu opacity-30 transition-colors duration-700 ${blob3}`}
           />
           <div
-            className={`absolute bottom-[10%] right-[20%] w-[70%] h-[50%] rounded-full blur-[80px] opacity-30 transition-colors duration-700 ${blob4}`}
+            className={`absolute bottom-[10%] right-[20%] w-[70%] h-[50%] rounded-full blur-[80px] transform-gpu opacity-30 transition-colors duration-700 ${blob4}`}
           />
         </div>
 
@@ -965,7 +1006,7 @@ export default function App() {
                   }`}
                 />
               </div>
-              <h1 className="text-xl font-bold text-white tracking-tight">flusso2</h1>
+              <h1 className="text-xl font-bold text-white tracking-tight">Flusso2</h1>
             </motion.button>
 
             {/* Top-right status pill: tap scrolls to top; filter switching happens in Bottom Bar */}
@@ -1045,7 +1086,7 @@ export default function App() {
                 initial={{ height: 0, opacity: 0 }}
                 animate={{ height: 'auto', opacity: 1 }}
                 exit={{ height: 0, opacity: 0 }}
-                className="overflow-hidden border-t border-white/5 bg-black/30 backdrop-blur-xl mt-2"
+                className="overflow-hidden border-t border-white/10 bg-black/90 backdrop-blur-xl mt-2"
               >
                 <div className="px-4 py-3 flex flex-col gap-3">
                   <div className="flex items-center gap-2">
@@ -1132,7 +1173,7 @@ export default function App() {
                 initial={{ height: 0, opacity: 0 }}
                 animate={{ height: 'auto', opacity: 1 }}
                 exit={{ height: 0, opacity: 0 }}
-                className="overflow-hidden mt-2 bg-black/25 backdrop-blur-xl px-4 py-2 text-xs text-gray-300 flex items-center justify-between border-t border-white/5"
+                className="overflow-hidden mt-2 bg-black/90 backdrop-blur-xl px-4 py-2 text-xs text-gray-300 flex items-center justify-between border-t border-white/10"
               >
                 <span className="font-medium tracking-wide">{progress.status}</span>
                 <div className="flex items-center gap-3">
@@ -1502,6 +1543,7 @@ export default function App() {
             )}
             <Settings className="w-6 h-6 relative z-10" />
           </motion.button>
+        </div>
         </div>
 
         {/* Mark All As Read Confirmation Dialog */}

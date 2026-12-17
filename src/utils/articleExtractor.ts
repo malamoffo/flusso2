@@ -1,3 +1,4 @@
+import DOMPurify from 'dompurify';
 import { getSafeUrl, proxyFetch } from '../services/rssEngine';
 import { Article } from '../types';
 
@@ -52,8 +53,33 @@ const ALLOWED_TAGS = new Set([
   'td',
 ]);
 
+const NOISE_ATTR_TOKEN_REGEX =
+  /(?:^|[\s_-])(ads|ad-slot|ad-unit|ad-wrapper|ad-container|advert|advertiser|advertisement|sponsored|sponsored-content|native-ad|nativead|concert|outbrain|taboola|mgid|comments?|comment-section|comment-list|comment-form|respond|disqus|coral-talk|fb-comments|join-conversation|related|related-posts|related-articles|related-stories|related-links|related-content|jp-relatedposts|more-stories|more-articles|more-from|read-next|read-more|also-read|you-might-like|recommended|trending|popular-posts|most-read|most-popular|popular-widget|top-stories|recirculation|bottom-recirc|further-reading|leggi-anche|potrebbe-interessarti|articoli-correlati|notizie-correlate|correlati|newsletter|subscribe|signup|sign-up|paywall|membership-wall|piano-offer|promo|promo-box|promotion|sharedaddy|share-buttons|share-bar|share-links|social-share|social-links|follow-us|follow-topics?|follow-authors?|follow-widget|author-follow|addthis|sharethis|sidebar|breadcrumb|breadcrumbs|tag-list|post-tags|article-tags|author-bio|author-box|author-card|article-footer|entry-footer|post-footer|story-footer|cookie-banner|cookie-consent|gdpr|masthead|site-header|site-footer|nav-links|pagination|post-navigation|prev-next|widget|popup|modal|drawer|sr-only|visually-hidden|screen-reader-text)(?:$|[\s_-])/i;
+
+const BOILERPLATE_TEXT_REGEX =
+  /^(leggi anche|potrebbe interessarti|continua a leggere|articoli correlati|notizie correlate|ti potrebbe interessare|read more|read next|also read|related articles|related stories|more from|recommended for you|subscribe to|sign up for|iscriviti alla newsletter|seguici su|follow us on|follow topics and authors|advertiser content(?:\s+from)?|this is the title for the native ad|sponsored content|contenuto sponsorizzato|most popular|popular stories|top stories|più letti|i più letti|più popolari|share this article|condividi questo articolo|the post .* appeared first on|copyright ©|all rights reserved|tutti i diritti riservati|cookie policy|privacy policy)\b/i;
+
+const RELATED_HEADING_REGEX =
+  /^(leggi anche|potrebbe interessarti|articoli correlati|notizie correlate|related|related articles|related posts|related stories|more stories|more from|recommended|trending|most popular|popular stories|top stories|più letti|i più letti|più popolari|advertiser content(?:\s+from)?|comments|commenti)\b:?$/i;
+
+const TERMINAL_SECTION_REGEX =
+  /^(most popular|popular stories|top stories|trending now|più letti|i più letti|più popolari|related articles|related stories|related posts|articoli correlati|notizie correlate|more from\b|altro da\b|follow topics and authors|advertiser content(?:\s+from)?|this is the title for the native ad|join the conversation|comments|commenti)\b/i;
+
+const NOISE_ROLES = new Set([
+  'complementary',
+  'banner',
+  'navigation',
+  'contentinfo',
+  'dialog',
+  'search',
+  'menubar',
+  'toolbar',
+]);
+
 const contentCache = new Map<string, ArticleContentData>();
-const STORAGE_CACHE_KEY = 'flusso_article_content_cache_v1';
+const STORAGE_CACHE_KEY = 'flusso2_article_content_cache_v4';
+const STALE_NOISE_MARKER_REGEX =
+  /follow topics and authors|advertiser content from|this is the title for the native ad|\bmost popular\b|where to buy:|sign up to get the best deals|posts from this author will be added/i;
 
 function loadDiskCache(): Record<string, ArticleContentData> {
   try {
@@ -97,9 +123,43 @@ function cleanText(raw: string): string {
     .trim();
 }
 
+function isNoiseElement(el: Element): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'body' || tag === 'html') return false;
+  const role = (el.getAttribute('role') || '').toLowerCase();
+  if (NOISE_ROLES.has(role)) return true;
+
+  const descriptor = [
+    el.id || '',
+    typeof el.className === 'string' ? el.className : '',
+    el.getAttribute('data-testid') || '',
+    el.getAttribute('data-component') || '',
+    el.getAttribute('aria-label') || '',
+  ]
+    .join(' ')
+    .trim();
+
+  return descriptor.length > 0 && NOISE_ATTR_TOKEN_REGEX.test(descriptor);
+}
+
+function stripExternalSections(root: Element): void {
+  root
+    .querySelectorAll(
+      'script, style, nav, footer, aside, header, noscript, form, button, input, select, textarea, template, svg, canvas, iframe, object, embed, [hidden], [aria-hidden="true"], [role="complementary"], [role="banner"], [role="navigation"], [role="contentinfo"], [role="dialog"], [role="search"], .wp-block-latest-posts, .wp-block-tag-cloud'
+    )
+    .forEach((n) => n.remove());
+
+  Array.from(root.querySelectorAll('*')).forEach((el) => {
+    if (el.isConnected && isNoiseElement(el)) {
+      el.remove();
+    }
+  });
+}
+
 export function sanitizeArticleHtml(rawHtml: string, baseUrl: string, articleTitle?: string): string {
   if (!rawHtml || !rawHtml.trim()) return '';
   const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
+  stripExternalSections(doc.body);
   const normalizedTitle = articleTitle ? cleanText(articleTitle).toLowerCase() : '';
 
   const cleanNode = (node: Node): Node | null => {
@@ -139,9 +199,7 @@ export function sanitizeArticleHtml(rawHtml: string, baseUrl: string, articleTit
       ].includes(tag) ||
       el.hasAttribute('hidden') ||
       el.getAttribute('aria-hidden') === 'true' ||
-      el.classList.contains('sr-only') ||
-      el.classList.contains('visually-hidden') ||
-      el.classList.contains('screen-reader-text')
+      isNoiseElement(el)
     ) {
       return null;
     }
@@ -195,10 +253,22 @@ export function sanitizeArticleHtml(rawHtml: string, baseUrl: string, articleTit
         if ((tag === 'h1' || tag === 'h2') && normalizedTitle && txt.toLowerCase() === normalizedTitle) {
           return null;
         }
+        if (tag === 'p' && txt.length <= 220 && BOILERPLATE_TEXT_REGEX.test(txt)) {
+          return null;
+        }
       }
     }
-    if ((tag === 'ul' || tag === 'ol') && out.querySelectorAll('li').length === 0) {
-      return null;
+    if (tag === 'ul' || tag === 'ol') {
+      const items = out.querySelectorAll('li');
+      if (items.length === 0) return null;
+      const listTextLen = cleanText(out.textContent || '').length;
+      const linkTextLen = Array.from(out.querySelectorAll('a')).reduce(
+        (sum, a) => sum + cleanText(a.textContent || '').length,
+        0
+      );
+      if (listTextLen > 0 && items.length >= 3 && linkTextLen / listTextLen > 0.85) {
+        return null;
+      }
     }
 
     return out;
@@ -208,6 +278,80 @@ export function sanitizeArticleHtml(rawHtml: string, baseUrl: string, articleTit
   Array.from(doc.body.childNodes).forEach((child) => {
     const cleaned = cleanNode(child);
     if (cleaned) container.appendChild(cleaned);
+  });
+
+  // Truncate trailing post-article widgets (e.g. Most Popular, Follow topics/authors, Advertiser Content)
+  let cumulativeTextLen = 0;
+  const blocks = Array.from(container.querySelectorAll('h1, h2, h3, h4, h5, h6, p, div, section, span'));
+  for (const el of blocks) {
+    if (!el.isConnected) continue;
+    const txt = cleanText(el.textContent || '');
+    if (!txt) continue;
+
+    if (
+      cumulativeTextLen >= 220 &&
+      txt.length <= 320 &&
+      TERMINAL_SECTION_REGEX.test(txt)
+    ) {
+      let current: Element | null = el;
+      while (current && current !== container) {
+        let sib = current.nextElementSibling;
+        while (sib) {
+          const nextSib = sib.nextElementSibling;
+          sib.remove();
+          sib = nextSib;
+        }
+        const parent: HTMLElement | null = current.parentElement;
+        current.remove();
+        if (
+          !parent ||
+          parent === container ||
+          cleanText(parent.textContent || '').length > 0 ||
+          parent.querySelector('img')
+        ) {
+          break;
+        }
+        current = parent;
+      }
+      break;
+    }
+
+    if (el.tagName.toLowerCase() === 'p' && !BOILERPLATE_TEXT_REGEX.test(txt)) {
+      cumulativeTextLen += txt.length;
+    }
+  }
+
+  // Remove related-post / follow-topic heading + following link/tag list blocks
+  Array.from(container.querySelectorAll('h2, h3, h4, h5, h6, strong, p')).forEach((heading) => {
+    if (!heading.isConnected) return;
+    const txt = cleanText(heading.textContent || '');
+    const isFollowPrompt = /^follow topics and authors\b/i.test(txt);
+    if (RELATED_HEADING_REGEX.test(txt) || isFollowPrompt) {
+      const next = heading.nextElementSibling;
+      if (next && (next.tagName.toLowerCase() === 'ul' || next.tagName.toLowerCase() === 'ol')) {
+        const items = Array.from(next.querySelectorAll('li'));
+        const nextLen = Math.max(1, cleanText(next.textContent || '').length);
+        const nextLinkLen = Array.from(next.querySelectorAll('a')).reduce(
+          (sum, a) => sum + cleanText(a.textContent || '').length,
+          0
+        );
+        const shortTagList =
+          isFollowPrompt && items.length <= 12 && items.every((li) => cleanText(li.textContent || '').length <= 60);
+        if (nextLinkLen / nextLen > 0.55 || shortTagList) {
+          next.remove();
+        }
+      }
+      heading.remove();
+    }
+  });
+
+  // Final pass removing any remaining standalone boilerplate paragraphs
+  Array.from(container.querySelectorAll('p, div, span')).forEach((el) => {
+    if (!el.isConnected || el.querySelector('img')) return;
+    const txt = cleanText(el.textContent || '');
+    if (txt.length <= 260 && BOILERPLATE_TEXT_REGEX.test(txt)) {
+      el.remove();
+    }
   });
 
   return container.innerHTML.trim();
@@ -223,11 +367,7 @@ function extractReadableContent(rawHtml: string, article: Article): ArticleConte
     );
 
   const doc = new DOMParser().parseFromString(prepared, 'text/html');
-  doc
-    .querySelectorAll(
-      'script, style, nav, footer, aside, header, noscript, form, button, input, select, textarea, template, svg, canvas, iframe, object, embed, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden, .screen-reader-text, .ads, .advertisement, .social-share, .share-buttons, .sharedaddy, .jp-relatedposts, .related-posts, .newsletter-signup, .comments-area, .sidebar, #sidebar, .widget, .nav-links, .pagination, .author-box, .bio, .cookie-banner, .popup, .modal, .menu, .nav, .footer, .header, .related, .sharing, .social'
-    )
-    .forEach((n) => n.remove());
+  stripExternalSections(doc.body);
 
   const title = cleanText(
     doc.querySelector('meta[property="og:title"]')?.getAttribute('content') ||
@@ -239,33 +379,95 @@ function extractReadableContent(rawHtml: string, article: Article): ArticleConte
   const byline = cleanText(doc.querySelector('meta[name="author"]')?.getAttribute('content') || '');
   const siteName = cleanText(doc.querySelector('meta[property="og:site_name"]')?.getAttribute('content') || '');
 
-  const candidates = Array.from(
+  // The Verge / Duet CMS: extract strictly the article body <p> paragraphs, excluding widgets/cards/CTAs
+  const vergeParagraphs = Array.from(
     doc.querySelectorAll(
-      'article, main, [role="main"], [itemprop="articleBody"], .post-content, .article-content, .entry-content, .article-body, div, section'
+      '.duet--article--article-body-component:not(.duet--article--block-placement) p, p.duet--article--standard-paragraph'
     )
+  ).filter((p) => {
+    if (p.closest('form, .duet--cta--newsletter, .duet--article--product-card, .tly2fw0')) {
+      return false;
+    }
+    const txt = cleanText(p.textContent || '');
+    return txt.length > 0 && !BOILERPLATE_TEXT_REGEX.test(txt);
+  });
+
+  if (vergeParagraphs.length > 0) {
+    const vergeWrapper = doc.createElement('div');
+    for (const p of vergeParagraphs) {
+      vergeWrapper.appendChild(p.cloneNode(true));
+    }
+    const vergeSanitized = sanitizeArticleHtml(vergeWrapper.innerHTML, article.link, article.title);
+    const vergeBody = DOMPurify.sanitize(vergeSanitized, {
+      RETURN_DOM: true,
+      ALLOWED_TAGS: [],
+      ALLOWED_ATTR: [],
+    });
+    const vergePlain = cleanText(vergeBody?.textContent || '');
+    if (vergePlain.length >= 80) {
+      return {
+        id: article.id,
+        title,
+        contentHtml: vergeSanitized,
+        textContent: vergePlain,
+        length: vergePlain.length,
+        excerpt: vergePlain.slice(0, 180),
+        byline,
+        siteName,
+        isScraped: true,
+      };
+    }
+  }
+
+  const semanticSelector =
+    '[itemprop="articleBody"], .article-body, .article-content, .entry-content, .post-content, .story-body, .post-body, .article__body, .story__body';
+  const candidates = Array.from(
+    doc.querySelectorAll(`article, main, [role="main"], ${semanticSelector}, div, section`)
   );
 
   let bestEl: Element | null = null;
   let bestScore = -1;
 
   for (const el of candidates) {
+    const tag = el.tagName.toLowerCase();
+    // Skip outer multi-article listing/grid containers
+    if (tag !== 'article' && el.querySelectorAll('article').length >= 2) continue;
+
     const text = cleanText(el.textContent || '');
     const textLen = text.length;
     if (textLen < 180) continue;
 
     const linkTextLen = Array.from(el.querySelectorAll('a')).reduce(
-      (sum, a) => sum + (a.textContent || '').length,
+      (sum, a) => sum + cleanText(a.textContent || '').length,
       0
     );
     const linkDensity = linkTextLen / Math.max(1, textLen);
-    if (linkDensity > 0.45) continue;
+    if (linkDensity > 0.38) continue;
 
-    const paragraphs = el.querySelectorAll(':scope > p, :scope > div > p').length;
+    const proseParagraphs = Array.from(el.querySelectorAll('p')).filter((p) => {
+      const pText = cleanText(p.textContent || '');
+      return pText.length >= 25 && !BOILERPLATE_TEXT_REGEX.test(pText);
+    });
+    const pTextLen = proseParagraphs.reduce((sum, p) => sum + cleanText(p.textContent || '').length, 0);
+    if (pTextLen < 100 && proseParagraphs.length === 0) continue;
+
+    const directParagraphs = el.querySelectorAll(':scope > p, :scope > div > p').length;
     const commas = (text.match(/[,.]/g) || []).length;
+    const nonProseLen = Math.max(0, textLen - pTextLen);
 
-    let score = textLen * (1 - linkDensity) + paragraphs * 45 + commas * 4;
-    const tag = el.tagName.toLowerCase();
-    if (tag === 'article' || tag === 'main') score *= 1.35;
+    let score = (pTextLen * 1.65 + nonProseLen * 0.25) * (1 - linkDensity) + directParagraphs * 45 + commas * 3.5;
+
+    if (el.matches(semanticSelector)) {
+      score *= 1.95;
+    } else if (tag === 'article') {
+      score *= 1.55;
+    } else if (tag === 'main' || el.getAttribute('role') === 'main') {
+      score *= 1.05;
+    }
+
+    if (pTextLen > 120 && textLen > pTextLen * 2.2) {
+      score *= 0.42;
+    }
 
     if (score > bestScore) {
       bestScore = score;
@@ -275,10 +477,10 @@ function extractReadableContent(rawHtml: string, article: Article): ArticleConte
 
   if (!bestEl) return null;
 
-  // Prune any lingering sidebars or widgets inside bestEl
-  bestEl.querySelectorAll('.sidebar, #sidebar, .widget, .related-posts, .comments-area, .social-share, footer, header, nav, aside').forEach(n => n.remove());
+  const workingCopy = bestEl.cloneNode(true) as Element;
+  stripExternalSections(workingCopy);
 
-  const sanitized = sanitizeArticleHtml(bestEl.innerHTML, article.link, article.title);
+  const sanitized = sanitizeArticleHtml(workingCopy.innerHTML, article.link, article.title);
   const plainDoc = new DOMParser().parseFromString(sanitized, 'text/html');
   const plain = cleanText(plainDoc.body.textContent || '');
   if (plain.length < 120) return null;
@@ -297,13 +499,31 @@ function extractReadableContent(rawHtml: string, article: Article): ArticleConte
 }
 
 export async function getOrFetchArticleContent(article: Article, signal?: AbortSignal): Promise<ArticleContentData> {
+  const isTheVergeArticle = (() => {
+    try {
+      const host = new URL(article.link).hostname.toLowerCase();
+      return host === 'theverge.com' || host.endsWith('.theverge.com');
+    } catch {
+      return false;
+    }
+  })();
+
+  const isCacheValid = (entry?: ArticleContentData): entry is ArticleContentData => {
+    if (!entry || !entry.isScraped || entry.contentHtml.length <= 120) return false;
+    if (STALE_NOISE_MARKER_REGEX.test(entry.textContent)) return false;
+    if (isTheVergeArticle && /<(h[1-6]|ul|ol|form)\b/i.test(entry.contentHtml)) {
+      return false;
+    }
+    return true;
+  };
+
   const mem = contentCache.get(article.id);
-  if (mem && mem.isScraped && mem.contentHtml.length > 200) {
+  if (isCacheValid(mem)) {
     return mem;
   }
 
   const disk = loadDiskCache()[article.id];
-  if (disk && disk.isScraped && disk.contentHtml.length > 200) {
+  if (isCacheValid(disk)) {
     contentCache.set(article.id, disk);
     return disk;
   }
@@ -312,7 +532,7 @@ export async function getOrFetchArticleContent(article: Article, signal?: AbortS
     const res = await proxyFetch(article.link, undefined, undefined, signal);
     if (res.body) {
       const scraped = extractReadableContent(res.body, article);
-      if (scraped && scraped.contentHtml.length > 200) {
+      if (scraped && scraped.contentHtml.length > 100) {
         contentCache.set(article.id, scraped);
         saveToDiskCache(scraped);
         return scraped;
@@ -342,4 +562,115 @@ export async function getOrFetchArticleContent(article: Article, signal?: AbortS
   };
   contentCache.set(article.id, fallback);
   return fallback;
+}
+
+const YOUTUBE_PATTERN =
+  /(?:youtube(?:-nocookie)?\.com\/(?:embed\/|watch\?v=|v\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i;
+
+function isValidArticleImage(url: string): string | null {
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.startsWith('data:')) return null;
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.includes('favicon') ||
+    lower.endsWith('.ico') ||
+    lower.includes('pixel.gif') ||
+    lower.includes('tracker') ||
+    lower.includes('/sprite') ||
+    lower.includes('doubleclick')
+  ) {
+    return null;
+  }
+  return getSafeUrl(trimmed) || null;
+}
+
+export function extractPrimaryArticleImage(
+  article: { imageUrl?: string; content?: string },
+  fullContentHtml?: string,
+  fallbackImageUrl?: string
+): string | null {
+  if (article.imageUrl) {
+    const valid = isValidArticleImage(article.imageUrl);
+    if (valid) return valid;
+  }
+
+  const sources = [article.content || '', fullContentHtml || ''];
+  const imgRegex = /<img[^>]+src=["']([^"'>]+)["']/gi;
+  for (const html of sources) {
+    if (!html) continue;
+    imgRegex.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = imgRegex.exec(html)) !== null) {
+      const valid = isValidArticleImage(match[1]);
+      if (valid) return valid;
+    }
+  }
+
+  const ytMatch = `${article.content || ''} ${fullContentHtml || ''}`.match(YOUTUBE_PATTERN);
+  if (ytMatch?.[1]) {
+    return `https://img.youtube.com/vi/${ytMatch[1]}/hqdefault.jpg`;
+  }
+
+  if (fallbackImageUrl) {
+    return isValidArticleImage(fallbackImageUrl);
+  }
+  return null;
+}
+
+function normalizeImageSignature(rawUrl: string): { exact: string; pathKey: string; fileStem: string } {
+  const exact = rawUrl.trim().toLowerCase();
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const path = parsed.pathname.toLowerCase().replace(/\/+$/, '');
+    const base = path.split('/').pop() || '';
+    const fileStem = base
+      .replace(/-\d+x\d+(?=\.[a-z0-9]+$)/i, '')
+      .replace(/\.[a-z0-9]+$/i, '');
+    return {
+      exact,
+      pathKey: `${host}${path}`,
+      fileStem: fileStem.length >= 10 && !/^(image|photo|cover|thumb|thumbnail|default|banner|featured)$/.test(fileStem) ? fileStem : '',
+    };
+  } catch {
+    return { exact, pathKey: exact, fileStem: '' };
+  }
+}
+
+export function stripCoverImageFromHtml(html: string, coverUrls: Array<string | null | undefined>): string {
+  if (!html) return '';
+  const coverSigs = coverUrls
+    .filter((u): u is string => Boolean(u && u.trim()))
+    .map((u) => normalizeImageSignature(u));
+  if (coverSigs.length === 0) return html;
+
+  const isCoverMatch = (candidateUrl: string): boolean => {
+    const cand = normalizeImageSignature(candidateUrl);
+    return coverSigs.some(
+      (cov) =>
+        cov.exact === cand.exact ||
+        (cov.pathKey && cov.pathKey === cand.pathKey) ||
+        (cov.fileStem && cov.fileStem === cand.fileStem)
+    );
+  };
+
+  const body = DOMPurify.sanitize(html, { RETURN_DOM: true, ADD_ATTR: ['target', 'referrerpolicy'] });
+  if (!body) return html;
+  Array.from(body.querySelectorAll('img')).forEach((img) => {
+    const src = img.getAttribute('src') || '';
+    if (!src || !isCoverMatch(src)) return;
+    const figure = img.closest('figure');
+    img.remove();
+    if (figure && !figure.querySelector('img')) {
+      figure.remove();
+    }
+  });
+
+  Array.from(body.querySelectorAll('p, div, figure')).forEach((el) => {
+    if (!el.querySelector('img') && !cleanText(el.textContent || '')) {
+      el.remove();
+    }
+  });
+
+  return body.innerHTML.trim();
 }

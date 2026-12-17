@@ -43,7 +43,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -64,7 +63,6 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.flusso.app.data.model.ArticleContentEntity
 import com.flusso.app.data.model.ArticleEntity
-import com.flusso.app.ui.components.RotatingImageCarousel
 import com.flusso.app.ui.theme.FlussoColors
 import com.flusso.app.util.BrowserHelper
 import org.jsoup.Jsoup
@@ -126,7 +124,7 @@ fun ArticleReaderScreen(
         parseReaderBlocks(htmlSource, article.title)
     }
 
-    val extractedImages = remember(article, feedImageUrl, blocks) {
+    val heroImageUrl = remember(article, feedImageUrl, blocks) {
         buildList {
             article.imageUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
             blocks.filterIsInstance<ReaderBlock.Image>().forEach { img ->
@@ -134,6 +132,17 @@ fun ArticleReaderScreen(
             }
             if (isEmpty() && !feedImageUrl.isNullOrBlank() && !feedImageUrl.contains("favicon", true)) {
                 add(feedImageUrl)
+            }
+        }.firstOrNull()
+    }
+
+    val bodyBlocks = remember(blocks, heroImageUrl, article.imageUrl) {
+        val coverUrls = listOfNotNull(heroImageUrl, article.imageUrl).filter { it.isNotBlank() }
+        if (coverUrls.isEmpty()) {
+            blocks
+        } else {
+            blocks.filterNot { block ->
+                block is ReaderBlock.Image && coverUrls.any { cov -> isSameImageIdentity(block.url, cov) }
             }
         }
     }
@@ -158,19 +167,11 @@ fun ArticleReaderScreen(
             .background(Color(0xFF0C1424).copy(alpha = 0.96f))
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Sticky frosted reader top bar (Back + Prev/Next)
+            // Sticky opaque glass reader top bar (Back + Prev/Next)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color(0xFF0C1424).copy(alpha = 0.95f),
-                                Color(0xFF0C1424).copy(alpha = 0.72f),
-                                Color.Transparent
-                            )
-                        )
-                    )
+                    .background(Color(0xFF0C1424).copy(alpha = 0.96f))
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -208,15 +209,18 @@ fun ArticleReaderScreen(
                     .navigationBarsPadding()
                     .padding(bottom = 84.dp)
             ) {
-                if (extractedImages.isNotEmpty()) {
-                    RotatingImageCarousel(
-                        urls = extractedImages,
-                        onImageClick = onImageClick,
+                heroImageUrl?.let { heroUrl ->
+                    AsyncImage(
+                        model = heroUrl,
+                        contentDescription = article.title,
+                        contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(16f / 10f)
                             .heightIn(max = 420.dp)
+                            .background(Color.Black.copy(alpha = 0.35f))
                             .border(0.5.dp, FlussoColors.InboxBlue.copy(alpha = 0.25f))
+                            .clickable { onImageClick(heroUrl) }
                     )
                     Spacer(modifier = Modifier.height(28.dp))
                 }
@@ -334,7 +338,7 @@ fun ArticleReaderScreen(
                         Spacer(modifier = Modifier.height(20.dp))
                     }
 
-                    if (blocks.isNotEmpty()) {
+                    if (bodyBlocks.isNotEmpty()) {
                         val bodySize = if (fontSize == "large") 17.sp else 15.sp
                         val bodyLineHeight = if (fontSize == "large") 30.sp else 26.sp
 
@@ -342,7 +346,7 @@ fun ArticleReaderScreen(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(18.dp)
                         ) {
-                            blocks.forEach { block ->
+                            bodyBlocks.forEach { block ->
                                 when (block) {
                                     is ReaderBlock.Heading -> {
                                         Text(
@@ -701,4 +705,26 @@ private fun buildAnnotatedParagraph(element: Element, onLinkClick: (String) -> U
     }
 
     element.childNodes().forEach(::appendNode)
+}
+
+private fun imageSignature(rawUrl: String): Triple<String, String, String> {
+    val exact = rawUrl.trim().lowercase(Locale.ROOT)
+    return runCatching {
+        val uri = URI(rawUrl.trim())
+        val host = (uri.host ?: "").lowercase(Locale.ROOT).removePrefix("www.")
+        val path = (uri.path ?: "").lowercase(Locale.ROOT).trimEnd('/')
+        val base = path.substringAfterLast('/')
+        val stem = base
+            .replace(Regex("""-\d+x\d+(?=\.[a-z0-9]+$)""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\.[a-z0-9]+$""", RegexOption.IGNORE_CASE), "")
+        val genericStems = setOf("image", "photo", "cover", "thumb", "thumbnail", "default", "banner", "featured")
+        val normalizedStem = if (stem.length >= 10 && stem !in genericStems) stem else ""
+        Triple(exact, "$host$path", normalizedStem)
+    }.getOrElse { Triple(exact, exact, "") }
+}
+
+private fun isSameImageIdentity(a: String, b: String): Boolean {
+    val (ea, pa, sa) = imageSignature(a)
+    val (eb, pb, sb) = imageSignature(b)
+    return ea == eb || (pa.isNotEmpty() && pa == pb) || (sa.isNotEmpty() && sa == sb)
 }

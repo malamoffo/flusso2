@@ -1,5 +1,6 @@
 package com.flusso.app.ui.components
 
+import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Spacer
@@ -7,16 +8,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import com.flusso.app.ui.model.FlussoSection
 import com.flusso.app.ui.theme.FlussoColors
 
 /**
- * Mirrors Flusso's ambient SectionGlow + background atmospheric blobs
- * using GPU-accelerated cached radial gradients in Compose.
+ * Mirrors Flusso2's ambient SectionGlow + background atmospheric blobs
+ * using GPU-accelerated cached radial gradients and RenderEffect blur on Android 12+.
  */
 @Composable
 fun FlussoAmbientBackground(
@@ -54,9 +58,16 @@ fun FlussoAmbientBackground(
         label = "ambientTertiary"
     )
 
+    val gpuBlurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Modifier.blur(radius = 56.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+    } else {
+        Modifier
+    }
+
     Spacer(
         modifier = modifier
             .fillMaxSize()
+            .then(gpuBlurModifier)
             .drawWithCache {
                 val w = size.width
                 val h = size.height
@@ -112,9 +123,16 @@ fun SectionGlowOverlay(
         FlussoSection.REDDIT -> FlussoColors.RedditFlame.copy(alpha = 0.14f)
     }
 
+    val gpuBlurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Modifier.blur(radius = 48.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+    } else {
+        Modifier
+    }
+
     Spacer(
         modifier = modifier
             .fillMaxSize()
+            .then(gpuBlurModifier)
             .drawWithCache {
                 val w = size.width
                 val h = size.height

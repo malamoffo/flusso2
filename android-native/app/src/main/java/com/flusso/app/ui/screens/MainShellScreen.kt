@@ -1,5 +1,6 @@
 package com.flusso.app.ui.screens
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
@@ -54,9 +55,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -83,7 +87,6 @@ import com.flusso.app.ui.model.EvidenzaFilter
 import com.flusso.app.ui.model.FlussoSection
 import com.flusso.app.ui.theme.FlussoColors
 import com.flusso.app.ui.viewmodel.FlussoViewModel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 
@@ -121,23 +124,53 @@ fun MainShellScreen(
         viewModel.onSectionSelectedFromPager(FlussoSection.fromIndex(pagerState.currentPage))
     }
 
-    // Auto-mark visible unread Inbox articles as read after 5s when scrolled to bottom
-    val inboxAtBottom by remember(inboxListState, uiState.inboxArticles) {
-        derivedStateOf {
-            val info = inboxListState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            uiState.inboxArticles.isNotEmpty() && lastVisible >= info.totalItemsCount - 1
+    // Always start at the top when opening any section (or switching Unread/All)
+    var hasInitializedSection by remember { mutableStateOf(false) }
+    LaunchedEffect(uiState.activeSection, uiState.isSettingsOpen, uiState.inboxUnreadOnly) {
+        if (!uiState.isSettingsOpen) {
+            if (!hasInitializedSection) {
+                hasInitializedSection = true
+                return@LaunchedEffect
+            }
+            when (uiState.activeSection) {
+                FlussoSection.SAVED -> savedListState.scrollToItem(0)
+                FlussoSection.INBOX -> inboxListState.scrollToItem(0)
+                FlussoSection.REDDIT -> redditListState.scrollToItem(0)
+            }
         }
     }
-    LaunchedEffect(inboxAtBottom, uiState.activeSection, uiState.inboxArticles) {
-        if (uiState.activeSection == FlussoSection.INBOX && inboxAtBottom) {
-            val visibleIndices = inboxListState.layoutInfo.visibleItemsInfo.map { it.index }.toSet()
-            val unreadVisibleIds = uiState.inboxArticles
-                .filterIndexed { idx, art -> idx in visibleIndices && !art.isRead }
-                .map { it.id }
-            if (unreadVisibleIds.isNotEmpty()) {
-                delay(5000)
-                viewModel.markVisibleArticlesAsRead(unreadVisibleIds)
+
+    // Mark visible & scrolled-past Inbox articles as read while user scrolls (sticky until leaving section)
+    val latestInboxArticles by rememberUpdatedState(uiState.inboxArticles)
+    LaunchedEffect(inboxListState, uiState.activeSection, uiState.inboxUnreadOnly) {
+        if (uiState.activeSection != FlussoSection.INBOX) return@LaunchedEffect
+        var userHasScrolled = false
+        val markedInSession = HashSet<String>()
+        snapshotFlow {
+            val info = inboxListState.layoutInfo
+            val firstIdx = inboxListState.firstVisibleItemIndex
+            val firstOffset = inboxListState.firstVisibleItemScrollOffset
+            val lastVisibleIdx = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            Triple(firstIdx, firstOffset, lastVisibleIdx)
+        }.collect { (firstIdx, firstOffset, lastVisibleIdx) ->
+            if (firstIdx > 0 || firstOffset > 24) {
+                userHasScrolled = true
+            }
+            if (userHasScrolled && lastVisibleIdx >= 0) {
+                val articles = latestInboxArticles
+                if (articles.isNotEmpty()) {
+                    val limit = lastVisibleIdx.coerceAtMost(articles.lastIndex)
+                    val toMark = ArrayList<String>()
+                    for (i in 0..limit) {
+                        val art = articles[i]
+                        if (!art.isRead && markedInSession.add(art.id)) {
+                            toMark.add(art.id)
+                        }
+                    }
+                    if (toMark.isNotEmpty()) {
+                        viewModel.markVisibleArticlesAsRead(toMark)
+                    }
+                }
             }
         }
     }
@@ -162,15 +195,30 @@ fun MainShellScreen(
 
     val baseBg = if (pureBlack) FlussoColors.PureBlack else FlussoColors.DeepNight
     val feedsMap = remember(uiState.feeds) { uiState.feeds.associateBy { it.id } }
+    val hasModalOverlay = uiState.isSettingsOpen ||
+        uiState.isMarkAllDialogOpen ||
+        uiState.isAddFeedDialogOpen ||
+        uiState.isAddSubredditDialogOpen ||
+        uiState.isConsoleLogsOpen
+    val modalBlurModifier = if (hasModalOverlay && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Modifier.blur(16.dp)
+    } else {
+        Modifier
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(baseBg)
     ) {
-        FlussoAmbientBackground(activeSection = uiState.activeSection)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(modalBlurModifier)
+        ) {
+            FlussoAmbientBackground(activeSection = uiState.activeSection)
 
-        Column(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize()) {
             FlussoHeader(
                 activeSection = uiState.activeSection,
                 headerScrolled = headerScrolled,
@@ -333,6 +381,7 @@ fun MainShellScreen(
             onOpenSettings = viewModel::toggleSettingsOpen,
             modifier = Modifier.align(Alignment.BottomCenter)
         )
+        }
 
         if (uiState.isMarkAllDialogOpen) {
             MarkAllReadDialog(

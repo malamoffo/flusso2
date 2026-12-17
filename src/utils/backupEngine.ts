@@ -1,7 +1,16 @@
 import { AppSettings, Article, Feed, RedditPost, Subreddit } from '../types';
 
+function isRedditFeedUrl(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return host === 'reddit.com' || host.endsWith('.reddit.com');
+  } catch {
+    return false;
+  }
+}
+
 export function exportOpml(feeds: Feed[]): string {
-  const filtered = feeds.filter((f) => !f.feedUrl.includes('reddit.com'));
+  const filtered = feeds.filter((f) => !isRedditFeedUrl(f.feedUrl));
   const escapeXml = (s: string) =>
     (s || '')
       .replace(/&/g, '&amp;')
@@ -19,7 +28,7 @@ export function exportOpml(feeds: Feed[]): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <opml version="1.0">
   <head>
-    <title>flusso2 Subscriptions</title>
+    <title>Flusso2 Subscriptions</title>
   </head>
   <body>
 ${outlines}

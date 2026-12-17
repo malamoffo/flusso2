@@ -11,8 +11,12 @@ import {
 } from 'lucide-react';
 import { getSafeUrl } from '../services/rssEngine';
 import { Article, Feed } from '../types';
-import { ArticleContentData, getOrFetchArticleContent } from '../utils/articleExtractor';
-import { extractArticleImages } from './RotatingImageCarousel';
+import {
+  ArticleContentData,
+  extractPrimaryArticleImage,
+  getOrFetchArticleContent,
+  stripCoverImageFromHtml,
+} from '../utils/articleExtractor';
 
 interface ArticleReaderProps {
   article: Article;
@@ -65,13 +69,17 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
     return () => controller.abort();
   }, [article.id]);
 
-  const sanitizedHtml = useMemo(() => {
+  const rawSanitizedHtml = useMemo(() => {
     return content?.contentHtml || '';
   }, [content]);
 
-  const extractedImages = useMemo(() => {
-    return extractArticleImages(article, sanitizedHtml, feed?.imageUrl);
-  }, [article, sanitizedHtml, feed?.imageUrl]);
+  const primaryImage = useMemo(() => {
+    return extractPrimaryArticleImage(article, rawSanitizedHtml, feed?.imageUrl);
+  }, [article, rawSanitizedHtml, feed?.imageUrl]);
+
+  const sanitizedHtml = useMemo(() => {
+    return stripCoverImageFromHtml(rawSanitizedHtml, [primaryImage, article.imageUrl]);
+  }, [rawSanitizedHtml, primaryImage, article.imageUrl]);
 
   const readTime = useMemo(() => {
     const wordsText = content?.textContent || article.contentSnippet || article.title;
@@ -155,7 +163,7 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
       className="absolute inset-0 z-40 bg-[#0c1424]/95 backdrop-blur-2xl flex flex-col overflow-hidden"
     >
       {/* Sticky Reader Top Bar */}
-      <div className="px-4 py-3.5 flex items-center justify-between bg-gradient-to-b from-[#0c1424] via-[#0c1424]/80 to-transparent z-20">
+      <div className="px-4 py-3 flex items-center justify-between bg-[#0c1424]/95 backdrop-blur-xl border-b border-white/10 z-20 transform-gpu">
         <button
           type="button"
           onClick={onClose}
@@ -192,13 +200,13 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
         ref={scrollContainerRef}
         className="flex-1 overflow-y-auto pb-20"
       >
-        {extractedImages.length > 0 && (
+        {primaryImage && (
           <div
-            onClick={() => onImageClick(extractedImages[0])}
+            onClick={() => onImageClick(primaryImage)}
             className="relative w-full aspect-[16/10] max-h-[380px] overflow-hidden rounded-2xl mb-6 bg-black/50 border border-white/10 shadow-lg cursor-pointer transform-gpu"
           >
             <img
-              src={extractedImages[0]}
+              src={primaryImage}
               alt=""
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover block"

@@ -104,7 +104,8 @@ private data class FilterUiInputs(
     val isAddingSubreddit: Boolean = false,
     val isRedditRefreshing: Boolean = false,
     val isLoadingMoreReddit: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val stickyReadIds: Set<String> = emptySet()
 )
 
 private data class ReaderUiInputs(
@@ -230,7 +231,7 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
                 savedList.add(art)
             }
 
-            if (ui.inboxUnreadOnly && art.isRead) continue
+            if (ui.inboxUnreadOnly && art.isRead && art.id !in ui.stickyReadIds) continue
             if (sourceId != "all" && art.feedId != sourceId) continue
             val matchesEvidenza = when (filterEvidenza) {
                 EvidenzaFilter.ALTA -> art.evidenza == EvidenzaLevel.ALTA
@@ -347,7 +348,8 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
                 activeSection = section,
                 selectedSourceId = "all",
                 isSearchOpen = false,
-                searchQuery = ""
+                searchQuery = "",
+                stickyReadIds = emptySet()
             )
         }
     }
@@ -361,14 +363,21 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
     fun onBottomBarSectionTap(target: FlussoSection) {
         val current = inputs.value
         if (current.isSettingsOpen) {
-            inputs.value = current.copy(isSettingsOpen = false, activeSection = target)
+            inputs.value = current.copy(
+                isSettingsOpen = false,
+                activeSection = target,
+                stickyReadIds = emptySet()
+            )
             return
         }
 
         if (current.activeSection == target) {
             when (target) {
                 FlussoSection.INBOX -> {
-                    inputs.value = current.copy(inboxUnreadOnly = !current.inboxUnreadOnly)
+                    inputs.value = current.copy(
+                        inboxUnreadOnly = !current.inboxUnreadOnly,
+                        stickyReadIds = emptySet()
+                    )
                 }
                 FlussoSection.REDDIT -> {
                     val nextSort = if (current.redditSort == RedditSort.NEW) RedditSort.HOT else RedditSort.NEW
@@ -385,7 +394,8 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
                 isSearchOpen = false,
                 searchQuery = "",
                 selectedSourceId = "all",
-                selectedSubreddit = "all"
+                selectedSubreddit = "all",
+                stickyReadIds = emptySet()
             )
             if (target == FlussoSection.REDDIT && uiState.value.redditPosts.isEmpty()) {
                 refreshReddit(silentIfEmpty = true)
@@ -408,8 +418,9 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
             refreshJob = null
             return
         }
+        inputs.value = inputs.value.copy(stickyReadIds = emptySet())
         refreshJob = viewModelScope.launch {
-            rssRepository.refreshAllFeeds(uiState.value.settings.articleRetentionDays)
+            rssRepository.refreshAllFeeds(3)
         }
     }
 
@@ -422,7 +433,7 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
             runCatching {
                 redditRepository.refreshAllSubreddits(
                     sort = inputs.value.redditSort,
-                    retentionDays = uiState.value.settings.redditRetentionDays
+                    retentionDays = 3
                 )
             }
             inputs.value = inputs.value.copy(isRedditRefreshing = false)
@@ -479,6 +490,11 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun markVisibleArticlesAsRead(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val current = inputs.value
+        if (current.activeSection == FlussoSection.INBOX && current.inboxUnreadOnly) {
+            inputs.value = current.copy(stickyReadIds = current.stickyReadIds + ids)
+        }
         viewModelScope.launch { rssRepository.markIdsAsRead(ids) }
     }
 
@@ -497,7 +513,10 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 rssRepository.markAllAsRead()
             }
-            inputs.value = inputs.value.copy(isMarkAllDialogOpen = false)
+            inputs.value = inputs.value.copy(
+                isMarkAllDialogOpen = false,
+                stickyReadIds = emptySet()
+            )
         }
     }
 
@@ -547,6 +566,10 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
 
     fun openArticle(article: ArticleEntity) {
         if (!article.isRead) {
+            val current = inputs.value
+            if (current.activeSection == FlussoSection.INBOX && current.inboxUnreadOnly) {
+                inputs.value = current.copy(stickyReadIds = current.stickyReadIds + article.id)
+            }
             markArticleAsRead(article.id)
         }
         readerLoadJob?.cancel()
@@ -681,11 +704,6 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
             if (updated.refreshIntervalMinutes != current.refreshIntervalMinutes) {
                 BackgroundSyncScheduler.schedule(getApplication(), updated.refreshIntervalMinutes)
             }
-            if (updated.articleRetentionDays != current.articleRetentionDays ||
-                updated.redditRetentionDays != current.redditRetentionDays
-            ) {
-                rssRepository.enforceRetention(updated.articleRetentionDays, updated.redditRetentionDays)
-            }
         }
     }
 
@@ -694,7 +712,9 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
         swipeRightAction = SwipeAction.NONE,
         fontSize = "large",
         themeColorHex = "#4F46E5",
-        pureBlack = true
+        pureBlack = true,
+        articleRetentionDays = 3,
+        redditRetentionDays = 3
     )
 
     fun updateFeed(feedId: String, title: String, feedUrl: String) {

@@ -50,7 +50,6 @@ import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
@@ -105,7 +104,7 @@ import java.util.Date
 import java.util.Locale
 
 private enum class SettingsTab {
-    MAIN, GENERAL, SUBSCRIPTIONS, RETENTION, ABOUT
+    MAIN, GENERAL, SUBSCRIPTIONS, ABOUT
 }
 
 private enum class ImportFlowState {
@@ -234,7 +233,7 @@ fun SettingsSheet(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .fillMaxHeight(0.90f)
+                .fillMaxHeight(0.58f)
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(Color(0xFF09090B).copy(alpha = 0.97f))
                 .border(
@@ -289,8 +288,7 @@ fun SettingsSheet(
                         activeTab == SettingsTab.MAIN -> "Settings"
                         activeTab == SettingsTab.GENERAL -> "General"
                         activeTab == SettingsTab.SUBSCRIPTIONS -> "Subscriptions"
-                        activeTab == SettingsTab.RETENTION -> "Retention"
-                        else -> "About flusso2"
+                        else -> "About Flusso2"
                     }
                     Text(
                         text = headerTitle,
@@ -454,15 +452,8 @@ fun SettingsSheet(
                             onClick = { activeTab = SettingsTab.GENERAL }
                         )
                         MainSettingsNavCard(
-                            icon = Icons.Rounded.Schedule,
-                            title = "Retention",
-                            subtitle = "Pulizia automatica (${settings.articleRetentionDays} giorni)",
-                            accentColor = accentColor,
-                            onClick = { activeTab = SettingsTab.RETENTION }
-                        )
-                        MainSettingsNavCard(
                             icon = Icons.Rounded.Info,
-                            title = "About flusso2",
+                            title = "About Flusso2",
                             subtitle = "Versione ${BuildConfig.VERSION_NAME}, aggiornamenti e log",
                             accentColor = accentColor,
                             onClick = { activeTab = SettingsTab.ABOUT }
@@ -487,18 +478,6 @@ fun SettingsSheet(
                                     notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 }
                                 next
-                            }
-                        }
-                    )
-                }
-
-                activeTab == SettingsTab.RETENTION -> {
-                    RetentionSettingsPanel(
-                        retentionDays = settings.articleRetentionDays,
-                        accentColor = accentColor,
-                        onSelectDays = { days ->
-                            onUpdateSettings {
-                                it.copy(articleRetentionDays = days, redditRetentionDays = days)
                             }
                         }
                     )
@@ -1014,52 +993,6 @@ private fun GeneralSettingsPanel(
 }
 
 @Composable
-private fun RetentionSettingsPanel(
-    retentionDays: Int,
-    accentColor: Color,
-    onSelectDays: (Int) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Text("DATA RETENTION", color = Color(0xFF9CA3AF), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-        listOf(3 to "3 Days (Default)", 7 to "7 Days", 14 to "14 Days", 30 to "30 Days").forEach { (days, label) ->
-            val selected = retentionDays == days
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (selected) accentColor.copy(alpha = 0.2f) else Color(0xFF1F2937))
-                    .border(
-                        1.dp,
-                        if (selected) accentColor else Color.Transparent,
-                        RoundedCornerShape(14.dp)
-                    )
-                    .clickable { onSelectDays(days) }
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                if (selected) {
-                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp))
-                }
-            }
-        }
-        Text(
-            text = "Gli articoli non salvati nei preferiti e più vecchi del periodo di retention vengono rimossi automaticamente per mantenere l'app scattante e leggera.",
-            color = Color(0xFF6B7280),
-            fontSize = 12.sp,
-            lineHeight = 18.sp
-        )
-    }
-}
-
-@Composable
 private fun FeedSubscriptionRow(
     feed: FeedEntity,
     health: FeedHealthUi,
@@ -1475,7 +1408,7 @@ private fun AboutSettingsPanel(
                 Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(36.dp))
             }
             Spacer(modifier = Modifier.height(10.dp))
-            Text("flusso2", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("Flusso2", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Text(
                 text = "VERSION ${BuildConfig.VERSION_NAME}",
                 color = Color(0xFF9CA3AF),
@@ -1559,7 +1492,7 @@ private fun AboutSettingsPanel(
         ) {
             Text("App Information", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             Text(
-                text = "flusso2 è un lettore RSS & Reddit nativo progettato per velocità, OLED Pure Black e Reader Mode completo con supporto OPML, JSON e WorkManager.",
+                text = "Flusso2 è un lettore RSS & Reddit nativo progettato per velocità, OLED Pure Black e Reader Mode completo con supporto OPML, JSON e WorkManager.",
                 color = Color(0xFF9CA3AF),
                 fontSize = 13.sp,
                 lineHeight = 19.sp

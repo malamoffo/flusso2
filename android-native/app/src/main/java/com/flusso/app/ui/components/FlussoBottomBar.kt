@@ -30,8 +30,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -56,7 +58,14 @@ fun FlussoBottomBar(
         modifier = modifier
             .fillMaxWidth()
             .background(FlussoColors.BarGlass)
-            .border(width = 0.5.dp, color = FlussoColors.BarGlassBorder)
+            .drawBehind {
+                drawLine(
+                    color = FlussoColors.BarGlassBorder,
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width, 0f),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
             .navigationBarsPadding()
             .padding(top = 8.dp, bottom = 12.dp, start = 12.dp, end = 12.dp),
         horizontalArrangement = Arrangement.SpaceAround,

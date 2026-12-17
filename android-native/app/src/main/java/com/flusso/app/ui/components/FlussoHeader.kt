@@ -53,6 +53,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
@@ -92,15 +94,11 @@ fun FlussoHeader(
     modifier: Modifier = Modifier
 ) {
     val headerBg by animateColorAsState(
-        targetValue = if (headerScrolled) FlussoColors.BarGlass else Color.Transparent,
-        animationSpec = tween(300),
+        targetValue = if (headerScrolled) Color(0xF505070B) else FlussoColors.BarGlass,
+        animationSpec = tween(240),
         label = "headerBg"
     )
-    val headerBorder by animateColorAsState(
-        targetValue = if (headerScrolled) FlussoColors.BarGlassBorder else Color.Transparent,
-        animationSpec = tween(300),
-        label = "headerBorder"
-    )
+    val headerBorder = FlussoColors.BarGlassBorder
 
     val sectionAccent = when (activeSection) {
         FlussoSection.SAVED -> FlussoColors.SavedAmber
@@ -123,7 +121,14 @@ fun FlussoHeader(
         modifier = modifier
             .fillMaxWidth()
             .background(headerBg)
-            .border(width = 0.5.dp, color = headerBorder)
+            .drawBehind {
+                drawLine(
+                    color = headerBorder,
+                    start = Offset(0f, size.height),
+                    end = Offset(size.width, size.height),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
             .statusBarsPadding()
     ) {
         Row(
@@ -155,7 +160,7 @@ fun FlussoHeader(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.RssFeed,
-                        contentDescription = "flusso2",
+                        contentDescription = "Flusso2",
                         tint = when (activeSection) {
                             FlussoSection.SAVED -> Color(0xFFFACC15)
                             FlussoSection.INBOX -> FlussoColors.InboxBlueLight
@@ -166,7 +171,7 @@ fun FlussoHeader(
                 }
 
                 Text(
-                    text = "flusso2",
+                    text = "Flusso2",
                     style = MaterialTheme.typography.headlineSmall,
                     color = Color.White
                 )

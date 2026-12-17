@@ -35,7 +35,7 @@ class BackupRepository(private val db: FlussoDatabase) {
         sb.appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
         sb.appendLine("""<opml version="1.0">""")
         sb.appendLine("  <head>")
-        sb.appendLine("    <title>flusso2 Subscriptions</title>")
+        sb.appendLine("    <title>Flusso2 Subscriptions</title>")
         sb.appendLine("  </head>")
         sb.appendLine("  <body>")
         for (feed in feeds) {

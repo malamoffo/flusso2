@@ -1,3 +1,4 @@
+import DOMPurify from 'dompurify';
 import { Article, EvidenzaLevel, Feed, RefreshProgress } from '../types';
 
 const IGNORED_IMAGE_PATTERN =
@@ -6,10 +7,50 @@ const FAVICON_PATTERN = /favicon|\.ico(\?|$)|apple-touch-icon/i;
 const YOUTUBE_PATTERN =
   /(?:youtube(?:-nocookie)?\.com\/(?:embed\/|watch\?v=|v\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i;
 
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+  rsquo: '\u2019',
+  lsquo: '\u2018',
+  rdquo: '\u201D',
+  ldquo: '\u201C',
+  mdash: '\u2014',
+  ndash: '\u2013',
+  hellip: '\u2026',
+  euro: '\u20AC',
+  copy: '\u00A9',
+  reg: '\u00AE',
+  trade: '\u2122',
+  laquo: '\u00AB',
+  raquo: '\u00BB',
+  bull: '\u2022',
+  middot: '\u00B7',
+  eacute: '\u00E9',
+  egrave: '\u00E8',
+  agrave: '\u00E0',
+  igrave: '\u00EC',
+  ograve: '\u00F2',
+  ugrave: '\u00F9',
+};
+
 export function decodeHtmlEntities(input: string): string {
   if (!input) return '';
-  const doc = new DOMParser().parseFromString(input, 'text/html');
-  return (doc.body.textContent || '').trim();
+  return input
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&([a-zA-Z]+);/g, (full, name) => NAMED_HTML_ENTITIES[name.toLowerCase()] ?? full)
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function getSafeUrl(url?: string): string {
@@ -42,8 +83,13 @@ export function computeEvidenza(pubDate: number, hasImage: boolean): EvidenzaLev
 
 function snippetFromHtml(html: string): string {
   if (!html) return '';
-  const doc = new DOMParser().parseFromString(html, 'text/html');
-  const text = (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
+  const body = DOMPurify.sanitize(html, {
+    RETURN_DOM: true,
+    ALLOWED_TAGS: [],
+    ALLOWED_ATTR: [],
+  });
+  if (!body) return '';
+  const text = (body.textContent || '').replace(/\s+/g, ' ').trim();
   return text.length > 220 ? text.slice(0, 217) + '...' : text;
 }
 
@@ -54,8 +100,13 @@ function extractBestImage(html: string, baseUrl: string): string | undefined {
     return `https://img.youtube.com/vi/${ytMatch[1]}/hqdefault.jpg`;
   }
   try {
-    const doc = new DOMParser().parseFromString(html, 'text/html');
-    const imgs = Array.from(doc.querySelectorAll('img'));
+    const body = DOMPurify.sanitize(html, {
+      RETURN_DOM: true,
+      ALLOWED_TAGS: ['img'],
+      ALLOWED_ATTR: ['src', 'data-src', 'width', 'height'],
+    });
+    if (!body) return undefined;
+    const imgs = Array.from(body.querySelectorAll('img'));
     for (const img of imgs) {
       const rawSrc = img.getAttribute('src') || img.getAttribute('data-src') || '';
       if (!rawSrc || rawSrc.startsWith('data:')) continue;

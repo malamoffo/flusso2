@@ -4,11 +4,28 @@ import { sanitizeArticleHtml } from '../utils/articleExtractor';
 
 const commentsCache = new Map<string, { comments: RedditComment[]; score?: number; numComments?: number }>();
 
+function parseHttpUrl(rawUrl: string): URL | null {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function isHostOrSubdomain(hostname: string, rootDomain: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === rootDomain || h.endsWith(`.${rootDomain}`);
+}
+
 async function redditFetch(url: string, signal?: AbortSignal): Promise<{ body: string }> {
+  const parsed = parseHttpUrl(url);
+  const host = parsed?.hostname.toLowerCase() ?? '';
+  const isRedditHost = isHostOrSubdomain(host, 'reddit.com');
   const tryDirectFirst =
-    url.includes('.json') ||
-    url.includes('arctic-shift.photon-reddit.com') ||
-    url.includes('api.rss2json.com');
+    Boolean(parsed?.pathname.toLowerCase().endsWith('.json')) ||
+    host === 'arctic-shift.photon-reddit.com' ||
+    host === 'api.rss2json.com';
 
   if (tryDirectFirst) {
     try {
@@ -26,12 +43,12 @@ async function redditFetch(url: string, signal?: AbortSignal): Promise<{ body: s
           return { body };
         }
       }
-      if (url.includes('reddit.com/') && (direct.status === 403 || direct.status === 429)) {
+      if (isRedditHost && (direct.status === 403 || direct.status === 429)) {
         throw new Error(`Reddit direct HTTP ${direct.status}`);
       }
     } catch {
       if (signal?.aborted) throw new Error('Aborted');
-      if (url.includes('reddit.com/')) {
+      if (isRedditHost) {
         // Skip slow proxy call on known datacenter-blocked Reddit hosts unless called explicitly
       }
     }

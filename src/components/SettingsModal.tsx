@@ -278,7 +278,7 @@ export function SettingsModal({
                         ? 'General'
                         : activeTab === 'subscriptions'
                           ? 'Subscriptions'
-                          : 'About flusso2'}
+                          : 'About Flusso2'}
                 </h2>
               </div>
               <button
@@ -549,7 +549,7 @@ export function SettingsModal({
                     <div className="flex items-center gap-3.5">
                       <Info className="w-5 h-5 text-indigo-400" />
                       <div className="text-left">
-                        <p className="font-semibold text-sm text-white">About flusso2</p>
+                        <p className="font-semibold text-sm text-white">About Flusso2</p>
                         <p className="text-xs text-gray-400">Versione 1.1.0, update check e console log</p>
                       </div>
                     </div>
@@ -852,7 +852,7 @@ export function SettingsModal({
                     >
                       <RefreshCw className="w-8 h-8 text-white" />
                     </div>
-                    <h3 className="text-xl font-bold text-white">flusso2</h3>
+                    <h3 className="text-xl font-bold text-white">Flusso2</h3>
                     <p className="text-gray-400 text-[10px] uppercase font-bold tracking-widest mt-0.5">
                       Version 1.1.0
                     </p>
@@ -889,7 +889,7 @@ export function SettingsModal({
                     <div className="p-4 rounded-2xl bg-white/5 border border-white/5 space-y-3">
                       <p className="text-sm font-semibold text-white">App Information</p>
                       <p className="text-xs text-gray-400 leading-relaxed">
-                        flusso2 è un lettore RSS e Reddit mobile-first focalizzato su prestazioni, OLED Pure Black, Reader Mode completo con estrazione testo/immagini e backup OPML/JSON.
+                        Flusso2 è un lettore RSS e Reddit mobile-first focalizzato su prestazioni, OLED Pure Black, Reader Mode completo con estrazione testo/immagini e backup OPML/JSON.
                       </p>
                       <button
                         onClick={() => setIsConsoleLogsOpen(true)}

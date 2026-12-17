@@ -35,9 +35,8 @@ class BackgroundSyncWorker(
 
     override suspend fun doWork(): Result {
         val db = FlussoDatabase.getInstance(applicationContext)
-        val settings = db.settingsDao().getSettings()
-        val articleRetention = settings?.articleRetentionDays ?: 3
-        val redditRetention = settings?.redditRetentionDays ?: 3
+        val articleRetention = 3
+        val redditRetention = 3
 
         return try {
             val preUnreadArticles = db.articleDao().getAll().count { !it.isRead }
@@ -99,7 +98,7 @@ class BackgroundSyncWorker(
                 "Aggiornamenti Feed",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Notifiche per nuovi articoli e post su flusso2"
+                description = "Notifiche per nuovi articoli e post su Flusso2"
             }
             manager.createNotificationChannel(channel)
         }
@@ -122,7 +121,7 @@ class BackgroundSyncWorker(
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_flusso)
-            .setContentTitle("Nuovi aggiornamenti su flusso2")
+            .setContentTitle("Nuovi aggiornamenti su Flusso2")
             .setContentText(message)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setContentIntent(pendingIntent)

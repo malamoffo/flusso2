@@ -1,5 +1,8 @@
 package com.flusso.app.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,11 +22,13 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,6 +62,15 @@ fun RedditPostCard(
 ) {
     val platformContext = LocalPlatformContext.current
     val isUnread = !post.isRead
+    val enterProgress = remember(post.id) { Animatable(0f) }
+
+    LaunchedEffect(post.id) {
+        enterProgress.snapTo(0f)
+        enterProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+        )
+    }
 
     val formattedTime = remember(post.createdUtc) {
         val zone = ZoneId.systemDefault()
@@ -80,6 +94,11 @@ fun RedditPostCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                val p = enterProgress.value
+                alpha = 0.45f + (0.55f * p)
+                translationY = (1f - p) * 14.dp.toPx()
+            }
             .padding(horizontal = 4.dp, vertical = 2.dp)
     ) {
         Column(

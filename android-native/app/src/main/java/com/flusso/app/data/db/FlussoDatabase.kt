@@ -234,6 +234,9 @@ interface ArticleContentDao {
 
     @Query("DELETE FROM article_contents WHERE id IN (SELECT id FROM articles WHERE feedId = :feedId)")
     suspend fun deleteByFeedId(feedId: String)
+
+    @Query("DELETE FROM article_contents")
+    suspend fun clearAll()
 }
 
 @Dao

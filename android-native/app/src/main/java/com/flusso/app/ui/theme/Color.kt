@@ -8,8 +8,8 @@ object FlussoColors {
     val DeepNight = Color(0xFF0A0A10)
     val CardGlass = Color(0x730F1B33)         // rgba(15, 27, 51, 0.45)
     val CardGlassBorder = Color(0x26FFFFFF)   // rgba(255, 255, 255, 0.15)
-    val BarGlass = Color(0x33000000)          // bg-black/20
-    val BarGlassBorder = Color(0x0DFFFFFF)    // border-white/5
+    val BarGlass = Color(0xEB05070B)          // ~92% opaque dark glass
+    val BarGlassBorder = Color(0x1FFFFFFF)    // crisp hairline border
     val DialogGlass = Color(0xCC0A0E17)
     val PillSurface = Color(0x1AFFFFFF)       // bg-white/10
 
