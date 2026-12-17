@@ -28,7 +28,7 @@ jobs:
 
     steps:
     - name: Checkout repository
-      uses: actions/checkout@v7
+      uses: actions/checkout@v7.0.1
 
     # Configurazione Java 17 e Gradle per l'analisi del codice nativo Kotlin
     - name: Set up JDK 17
