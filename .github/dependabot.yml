@@ -33,7 +33,7 @@ updates:
 
   # Maintain dependencies for Gradle (Android App)
   - package-ecosystem: "gradle"
-    directory: "/android"
+    directory: "/android-native"
     schedule:
       interval: "daily"
     open-pull-requests-limit: 10

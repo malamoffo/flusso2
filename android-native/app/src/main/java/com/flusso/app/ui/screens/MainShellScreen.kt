@@ -5,9 +5,12 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -25,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -63,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -90,13 +95,13 @@ import com.flusso.app.ui.model.FlussoSection
 import com.flusso.app.ui.theme.FlussoColors
 import com.flusso.app.ui.viewmodel.FlussoViewModel
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.absoluteValue
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainShellScreen(
     viewModel: FlussoViewModel = viewModel(),
-    pureBlack: Boolean = true,
     onExitApp: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -122,14 +127,36 @@ fun MainShellScreen(
         }
     }
 
+    var bottomBarVisible by remember { mutableStateOf(true) }
+    var lastFirstVisibleItemIndex by remember { mutableStateOf(0) }
+    var lastFirstVisibleItemScrollOffset by remember { mutableStateOf(0) }
+
+    LaunchedEffect(activeListState, activeListState.firstVisibleItemIndex, activeListState.firstVisibleItemScrollOffset) {
+        val currIdx = activeListState.firstVisibleItemIndex
+        val currOffset = activeListState.firstVisibleItemScrollOffset
+        val delta = (currIdx - lastFirstVisibleItemIndex) * 1000 + (currOffset - lastFirstVisibleItemScrollOffset)
+        if (abs(delta) > 12) {
+            if (delta > 0 && currIdx > 0) {
+                bottomBarVisible = false
+            } else if (delta < 0 || currIdx == 0) {
+                bottomBarVisible = true
+            }
+            lastFirstVisibleItemIndex = currIdx
+            lastFirstVisibleItemScrollOffset = currOffset
+        }
+    }
+
     LaunchedEffect(pagerState.currentPage) {
         viewModel.onSectionSelectedFromPager(FlussoSection.fromIndex(pagerState.currentPage))
     }
 
-    // Always start at the top when opening any section (or switching Unread/All)
+    // Always start at the top and restore the floating bottom bar when opening a section or switching Unread/All
     var hasInitializedSection by remember { mutableStateOf(false) }
     LaunchedEffect(uiState.activeSection, uiState.isSettingsOpen, uiState.inboxUnreadOnly) {
         if (!uiState.isSettingsOpen) {
+            bottomBarVisible = true
+            lastFirstVisibleItemIndex = 0
+            lastFirstVisibleItemScrollOffset = 0
             if (!hasInitializedSection) {
                 hasInitializedSection = true
                 return@LaunchedEffect
@@ -233,7 +260,6 @@ fun MainShellScreen(
                 activeSection = uiState.activeSection,
                 headerScrolled = headerScrolled,
                 inboxUnreadOnly = uiState.inboxUnreadOnly,
-                savedUnreadOnly = false,
                 redditSort = uiState.redditSort,
                 isSearchOpen = uiState.isSearchOpen,
                 searchQuery = uiState.searchQuery,
@@ -246,8 +272,6 @@ fun MainShellScreen(
                 onScrollToTop = {
                     scope.launch { activeListState.animateScrollToItem(0) }
                 },
-                onToggleSectionFilterMode = {},
-                onCycleRedditSort = {},
                 onSearchQueryChange = viewModel::setSearchQuery,
                 onCloseSearch = viewModel::toggleSearch,
                 onEvidenzaChange = viewModel::setEvidenzaFilter,
@@ -349,7 +373,6 @@ fun MainShellScreen(
                                     posts = uiState.redditPosts,
                                     subredditsEmpty = uiState.subreddits.isEmpty(),
                                     isLoadingMore = uiState.isLoadingMoreReddit,
-                                    fontSize = "large",
                                     onPostClick = { post -> viewModel.openRedditPost(post) },
                                     onImageClick = viewModel::openImageViewer,
                                     onLoadMore = viewModel::loadMoreReddit,
@@ -376,28 +399,44 @@ fun MainShellScreen(
         )
 
         val accentColor = FlussoColors.InboxIndigo
-
-        FlussoBottomBar(
-            activeSection = uiState.activeSection,
-            isSettingsOpen = uiState.isSettingsOpen,
-            savedCount = uiState.savedCount,
-            unreadCount = uiState.unreadCount,
-            redditUnreadCount = uiState.redditUnreadCount,
-            themeAccentColor = accentColor,
-            onSelectSection = { target ->
-                val isSame = !uiState.isSettingsOpen && uiState.activeSection == target
-                viewModel.onBottomBarSectionTap(target)
-                scope.launch {
-                    if (isSame) {
-                        activeListState.animateScrollToItem(0)
-                    } else {
-                        pagerState.animateScrollToPage(target.index)
-                    }
-                }
-            },
-            onOpenSettings = viewModel::toggleSettingsOpen,
-            modifier = Modifier.align(Alignment.BottomCenter)
+        val bottomBarOffsetY by animateDpAsState(
+            targetValue = if (bottomBarVisible && !uiState.isSettingsOpen && uiState.selectedArticle == null && uiState.selectedRedditPost == null && uiState.selectedImageUrl == null) 0.dp else 160.dp,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.8f),
+            label = "bottomBarOffset"
         )
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .offset(y = bottomBarOffsetY)
+        ) {
+            FlussoBottomBar(
+                activeSection = uiState.activeSection,
+                isSettingsOpen = uiState.isSettingsOpen,
+                savedCount = uiState.savedCount,
+                unreadCount = uiState.unreadCount,
+                redditUnreadCount = uiState.redditUnreadCount,
+                themeAccentColor = accentColor,
+                onSelectSection = { target ->
+                    val isSame = !uiState.isSettingsOpen && uiState.activeSection == target
+                    viewModel.onBottomBarSectionTap(target)
+                    scope.launch {
+                        if (isSame) {
+                            activeListState.animateScrollToItem(0)
+                        } else {
+                            pagerState.animateScrollToPage(target.index)
+                        }
+                    }
+                },
+                onOpenSettings = viewModel::toggleSettingsOpen,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .shadow(16.dp, RoundedCornerShape(32.dp))
+                    .clip(RoundedCornerShape(32.dp))
+            )
+        }
         }
 
         if (uiState.isMarkAllDialogOpen) {
@@ -446,7 +485,6 @@ fun MainShellScreen(
                     feedImageUrl = feed?.imageUrl,
                     fullContent = uiState.readerContent,
                     isLoading = uiState.isReaderLoading,
-                    fontSize = "large",
                     hasPrev = currentIdx > 0,
                     hasNext = currentIdx in 0 until (activeArticles.size - 1),
                     onClose = viewModel::closeArticle,
@@ -549,7 +587,6 @@ private fun RedditSectionList(
     posts: List<RedditPostEntity>,
     subredditsEmpty: Boolean,
     isLoadingMore: Boolean,
-    fontSize: String,
     onPostClick: (RedditPostEntity) -> Unit,
     onImageClick: (String) -> Unit,
     onLoadMore: () -> Unit,
@@ -571,15 +608,14 @@ private fun RedditSectionList(
     } else {
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 120.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(horizontal = 6.dp, top = 4.dp, bottom = 104.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.fillMaxSize()
         ) {
             items(posts, key = { it.id }, contentType = { "reddit_post" }) { post ->
                 Box(modifier = Modifier.scrollFadeItem(listState = listState, itemKey = post.id)) {
                     RedditPostCard(
                         post = post,
-                        fontSize = fontSize,
                         onClick = { onPostClick(post) },
                         onImageClick = onImageClick
                     )
@@ -653,8 +689,8 @@ private fun ArticleSectionList(
 
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 112.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(horizontal = 6.dp, top = 4.dp, bottom = 104.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.fillMaxSize()
         ) {
             items(articles, key = { it.id }, contentType = { "rss_article" }) { article ->
@@ -677,11 +713,11 @@ private fun ArticleSectionList(
 private fun Modifier.scrollFadeItem(
     listState: LazyListState,
     itemKey: Any,
-    bottomObstruction: Dp = 80.dp
+    bottomObstruction: Dp = 96.dp
 ): Modifier = graphicsLayer {
     val layoutInfo = listState.layoutInfo
     val visibleItems = layoutInfo.visibleItemsInfo
-    val visibilityAlpha = if (visibleItems.isEmpty()) {
+    val rawVisibility = if (visibleItems.isEmpty()) {
         1f
     } else {
         val itemInfo = visibleItems.firstOrNull { it.key == itemKey }
@@ -698,12 +734,13 @@ private fun Modifier.scrollFadeItem(
             val visibleTop = maxOf(itemTop, effectiveStart)
             val visibleBottom = minOf(itemBottom, effectiveEnd)
             val visiblePx = (visibleBottom - visibleTop).coerceAtLeast(0)
-            val fadeZone = minOf(120.dp.toPx(), itemInfo.size * 0.42f).coerceAtLeast(1f)
+            val fadeZone = minOf(180.dp.toPx(), itemInfo.size * 0.62f).coerceAtLeast(1f)
             (visiblePx / fadeZone).coerceIn(0f, 1f)
         }
     }
-    alpha = visibilityAlpha
-    val scale = 0.975f + (0.025f * visibilityAlpha)
+    val easedVisibility = rawVisibility * rawVisibility * (3f - 2f * rawVisibility)
+    alpha = easedVisibility
+    val scale = 0.91f + (0.09f * easedVisibility)
     scaleX = scale
     scaleY = scale
 }

@@ -107,7 +107,7 @@ class ReleaseSmokeTest {
             </rss>
         """.trimIndent()
         val parsedRss = RssAtomParser.parse(rssXml, "https://smoke.flusso.example.com/rss")
-        assertEquals("Flusso Smoke Feed", parsedRss.title)
+        assertEquals("Flusso Smoke Feed", parsedRss.feed.title)
         assertEquals(1, parsedRss.articles.size)
 
         val atomXml = """

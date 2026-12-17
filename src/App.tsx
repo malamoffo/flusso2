@@ -149,9 +149,9 @@ function ensureUniqueRedditPosts(items: RedditPost[]): RedditPost[] {
   return result;
 }
 
-function loadStored<T>(key: string, fallback: T, legacyKey?: string): T {
+function loadStored<T>(key: string, fallback: T): T {
   try {
-    const raw = localStorage.getItem(key) || (legacyKey ? localStorage.getItem(legacyKey) : null);
+    const raw = localStorage.getItem(key);
     return raw ? (JSON.parse(raw) as T) : fallback;
   } catch {
     return fallback;
@@ -164,10 +164,10 @@ export default function App() {
   const [redditSort, setRedditSort] = useState<RedditSort>('hot');
 
   const [feeds, setFeeds] = useState<Feed[]>(() =>
-    ensureUniqueFeeds(loadStored<Feed[]>(STORAGE_FEEDS_KEY, [], 'flusso_native_preview_feeds_v1'))
+    ensureUniqueFeeds(loadStored<Feed[]>(STORAGE_FEEDS_KEY, []))
   );
   const [articles, setArticles] = useState<Article[]>(() =>
-    ensureUniqueArticles(loadStored<Article[]>(STORAGE_ARTICLES_KEY, [], 'flusso_native_preview_articles_v1'))
+    ensureUniqueArticles(loadStored<Article[]>(STORAGE_ARTICLES_KEY, []))
   );
   const [subreddits, setSubreddits] = useState<Subreddit[]>(() =>
     ensureUniqueSubreddits(loadStored<Subreddit[]>(STORAGE_SUBREDDITS_KEY, []))
@@ -360,6 +360,9 @@ export default function App() {
   // Bottom bar tap logic matching Flusso2:
   // tapping active Inbox toggles Unread <-> All; tapping active Reddit toggles Trending <-> New
   const handleBottomBarTap = (target: FlussoSection) => {
+    lastScrollTopRef.current = 0;
+    setNavBarVisible(true);
+
     if (isSettingsOpen) {
       setIsSettingsOpen(false);
       setStickyUnreadIds(new Set());
@@ -402,6 +405,8 @@ export default function App() {
   };
 
   const handleSwipeSectionChange = (target: FlussoSection) => {
+    lastScrollTopRef.current = 0;
+    setNavBarVisible(true);
     setStickyUnreadIds(new Set());
     setFilter(target);
     setSourceFilter('all');
@@ -808,6 +813,8 @@ export default function App() {
     if (activeRef) {
       activeRef.scrollTop = 0;
     }
+    lastScrollTopRef.current = 0;
+    setNavBarVisible(true);
     setHeaderScrolled(false);
   }, [filter, isSettingsOpen, inboxUnreadOnly]);
 
@@ -1256,7 +1263,7 @@ export default function App() {
               <div
                 ref={savedScrollRef}
                 onScroll={(e) => handlePanelScroll(e, 'saved')}
-                className="w-full h-full overflow-y-auto pb-28 pt-2 px-2 relative z-10"
+                className="w-full h-full overflow-y-auto pb-28 pt-1.5 px-1.5 relative z-10"
               >
                 {savedArticles.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center px-6 text-center">
@@ -1267,7 +1274,7 @@ export default function App() {
                     </p>
                   </div>
                 ) : (
-                  <div className="space-y-2">
+                  <div className="space-y-1.5">
                     {savedArticles.map((art) => (
                       <RssArticleCard
                         key={`saved-${art.id}`}
@@ -1299,7 +1306,7 @@ export default function App() {
               <div
                 ref={inboxScrollRef}
                 onScroll={(e) => handlePanelScroll(e, 'inbox')}
-                className="w-full h-full overflow-y-auto pb-28 pt-2 px-2 relative z-10"
+                className="w-full h-full overflow-y-auto pb-28 pt-1.5 px-1.5 relative z-10"
               >
                 {inboxArticles.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center px-6 text-center">
@@ -1323,7 +1330,7 @@ export default function App() {
                     )}
                   </div>
                 ) : (
-                  <div className="space-y-2">
+                  <div className="space-y-1.5">
                     {inboxArticles.map((art) => (
                       <RssArticleCard
                         key={art.id}
@@ -1355,7 +1362,7 @@ export default function App() {
               <div
                 ref={redditScrollRef}
                 onScroll={(e) => handlePanelScroll(e, 'reddit')}
-                className="w-full h-full overflow-y-auto pb-28 pt-2 px-1 relative z-10"
+                className="w-full h-full overflow-y-auto pb-28 pt-1.5 px-1.5 relative z-10"
               >
                 {visibleRedditPosts.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center px-6 text-center">
@@ -1394,7 +1401,7 @@ export default function App() {
                     )}
                   </div>
                 ) : (
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     {visibleRedditPosts.map((post) => (
                       <RedditPostCard
                         key={post.id}

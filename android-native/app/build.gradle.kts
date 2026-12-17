@@ -23,13 +23,11 @@ val missingReleaseSigningVars = buildList {
 val hasReleaseKeystoreFile = releaseKeystorePath.isNotBlank() && file(releaseKeystorePath).isFile
 val hasCompleteReleaseSigning = missingReleaseSigningVars.isEmpty() && hasReleaseKeystoreFile
 
-val enableMinifiedSmokeTests = providers.gradleProperty("enableMinifiedSmokeTests").orNull == "true"
 val requestedTestSuite = providers.gradleProperty("testSuite").orNull
 
 android {
     namespace = "com.flusso.app"
     compileSdk = 35
-    testBuildType = if (enableMinifiedSmokeTests) "release" else "debug"
 
     defaultConfig {
         applicationId = "com.flusso.app"

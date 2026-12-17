@@ -56,6 +56,20 @@ interface SettingsModalProps {
 
 type TabType = 'main' | 'general' | 'subscriptions' | 'about';
 
+const APP_VERSION = '1.1.0';
+
+function isNewerVersion(remote: string, local: string): boolean {
+  const rParts = remote.split('.').map((p) => parseInt(p.replace(/\D/g, ''), 10) || 0);
+  const lParts = local.split('.').map((p) => parseInt(p.replace(/\D/g, ''), 10) || 0);
+  const maxLen = Math.max(rParts.length, lParts.length);
+  for (let i = 0; i < maxLen; i++) {
+    const r = rParts[i] ?? 0;
+    const l = lParts[i] ?? 0;
+    if (r !== l) return r > l;
+  }
+  return false;
+}
+
 export function SettingsModal({
   isOpen,
   onClose,
@@ -99,7 +113,12 @@ export function SettingsModal({
 
   const [isConsoleLogsOpen, setIsConsoleLogsOpen] = useState(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<{ hasUpdate: boolean; version?: string } | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<{
+    hasUpdate: boolean;
+    version?: string;
+    releaseNotes?: string;
+    releaseUrl?: string;
+  } | null>(null);
 
   const selectedFeed = useMemo(() => feeds.find((f) => f.id === selectedFeedId), [feeds, selectedFeedId]);
 
@@ -217,8 +236,18 @@ export function SettingsModal({
       const res = await fetch('https://api.github.com/repos/malamoffo/flusso2/releases/latest');
       if (res.ok) {
         const data = await res.json();
-        const tag = String(data.tag_name || '1.1.0').replace(/^v/, '');
-        setUpdateInfo({ hasUpdate: false, version: tag });
+        const tag = String(data.tag_name || APP_VERSION).replace(/^v/, '');
+        const notes = typeof data.body === 'string' && data.body.trim() ? data.body.trim() : undefined;
+        const releaseUrl =
+          typeof data.html_url === 'string' && data.html_url.trim()
+            ? data.html_url.trim()
+            : 'https://github.com/malamoffo/flusso2/releases/latest';
+        setUpdateInfo({
+          hasUpdate: isNewerVersion(tag, APP_VERSION),
+          version: tag,
+          releaseNotes: notes,
+          releaseUrl,
+        });
       } else {
         setUpdateInfo({ hasUpdate: false });
       }
@@ -550,7 +579,7 @@ export function SettingsModal({
                       <Info className="w-5 h-5 text-indigo-400" />
                       <div className="text-left">
                         <p className="font-semibold text-sm text-white">About Flusso2</p>
-                        <p className="text-xs text-gray-400">Versione 1.1.0, update check e console log</p>
+                        <p className="text-xs text-gray-400">Versione {APP_VERSION}, update check e console log</p>
                       </div>
                     </div>
                     <ChevronRight className="w-5 h-5 text-gray-500" />
@@ -854,37 +883,59 @@ export function SettingsModal({
                     </div>
                     <h3 className="text-xl font-bold text-white">Flusso2</h3>
                     <p className="text-gray-400 text-[10px] uppercase font-bold tracking-widest mt-0.5">
-                      Version 1.1.0
+                      Version {APP_VERSION}
                     </p>
                   </div>
 
                   {/* Updates Card */}
                   <div className="space-y-3">
-                    <button
-                      onClick={handleCheckUpdates}
-                      disabled={isCheckingUpdate}
-                      className="w-full flex items-center justify-between p-4 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 transition-colors cursor-pointer disabled:opacity-60"
-                    >
-                      <div className="flex items-center gap-3">
-                        {isCheckingUpdate ? (
-                          <RefreshCw className="w-5 h-5 text-indigo-400 animate-spin" />
-                        ) : updateInfo ? (
-                          <CheckCircle2 className="w-5 h-5 text-green-400" />
-                        ) : (
-                          <ShieldCheck className="w-5 h-5 text-gray-500" />
+                    {updateInfo?.hasUpdate ? (
+                      <div className="p-4 rounded-2xl bg-indigo-600 text-white space-y-3">
+                        <p className="font-bold text-base">
+                          Update Available ({updateInfo.version})
+                        </p>
+                        {updateInfo.releaseNotes && (
+                          <p className="text-xs text-white/85 line-clamp-4">
+                            {updateInfo.releaseNotes}
+                          </p>
                         )}
-                        <span className="text-sm font-medium text-white">
-                          {isCheckingUpdate
-                            ? 'Checking for updates...'
-                            : updateInfo
-                              ? 'App is up to date'
-                              : 'Check for updates'}
-                        </span>
+                        <a
+                          href={updateInfo.releaseUrl || 'https://github.com/malamoffo/flusso2/releases/latest'}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="w-full py-2.5 px-4 rounded-xl bg-white text-indigo-600 font-bold text-xs flex items-center justify-center gap-2 hover:bg-indigo-50 transition-colors"
+                        >
+                          <Download className="w-4 h-4" />
+                          Download Update
+                        </a>
                       </div>
-                      <span className="text-xs text-gray-400">
-                        {updateInfo ? 'Checked just now' : 'Manual check'}
-                      </span>
-                    </button>
+                    ) : (
+                      <button
+                        onClick={handleCheckUpdates}
+                        disabled={isCheckingUpdate}
+                        className="w-full flex items-center justify-between p-4 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        <div className="flex items-center gap-3">
+                          {isCheckingUpdate ? (
+                            <RefreshCw className="w-5 h-5 text-indigo-400 animate-spin" />
+                          ) : updateInfo ? (
+                            <CheckCircle2 className="w-5 h-5 text-green-400" />
+                          ) : (
+                            <ShieldCheck className="w-5 h-5 text-gray-500" />
+                          )}
+                          <span className="text-sm font-medium text-white">
+                            {isCheckingUpdate
+                              ? 'Checking for updates...'
+                              : updateInfo
+                                ? 'App is up to date'
+                                : 'Check for updates'}
+                          </span>
+                        </div>
+                        <span className="text-xs text-gray-400">
+                          {updateInfo ? 'Checked' : 'Manual'}
+                        </span>
+                      </button>
+                    )}
 
                     <div className="p-4 rounded-2xl bg-white/5 border border-white/5 space-y-3">
                       <p className="text-sm font-semibold text-white">App Information</p>

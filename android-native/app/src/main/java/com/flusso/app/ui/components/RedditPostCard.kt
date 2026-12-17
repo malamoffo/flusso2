@@ -1,8 +1,5 @@
 package com.flusso.app.ui.components
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,13 +19,11 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,22 +50,12 @@ private val RedditDateFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy", Loc
 @Composable
 fun RedditPostCard(
     post: RedditPostEntity,
-    fontSize: String = "large",
     onClick: () -> Unit,
     onImageClick: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val platformContext = LocalPlatformContext.current
     val isUnread = !post.isRead
-    val enterProgress = remember(post.id) { Animatable(0f) }
-
-    LaunchedEffect(post.id) {
-        enterProgress.snapTo(0f)
-        enterProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
-        )
-    }
 
     val formattedTime = remember(post.createdUtc) {
         val zone = ZoneId.systemDefault()
@@ -92,12 +77,7 @@ fun RedditPostCard(
     }
 
     Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                alpha = enterProgress.value
-            }
-            .padding(horizontal = 4.dp, vertical = 2.dp)
+        modifier = modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
@@ -114,7 +94,7 @@ fun RedditPostCard(
                     shape = RedditCardShape
                 )
                 .clickable(onClick = onClick)
-                .padding(16.dp),
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (imageRequest != null && post.imageUrl != null) {
@@ -171,7 +151,7 @@ fun RedditPostCard(
             Text(
                 text = post.title,
                 color = FlussoColors.TextPrimary,
-                fontSize = if (fontSize == "large") 18.sp else 16.sp,
+                fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
                 lineHeight = 23.sp
             )

@@ -1,7 +1,6 @@
 package com.flusso.app.ui.components
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -26,7 +25,6 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,16 +91,7 @@ fun RssArticleCard(
     val platformContext = LocalPlatformContext.current
     val haptics = LocalHapticFeedback.current
     val holdProgress = remember(article.id) { Animatable(0f) }
-    val enterProgress = remember(article.id) { Animatable(0f) }
     var longPressHandled by remember(article.id) { mutableStateOf(false) }
-
-    LaunchedEffect(article.id) {
-        enterProgress.snapTo(0f)
-        enterProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
-        )
-    }
 
     val borderPath = remember { Path() }
     val segmentPath = remember { Path() }
@@ -141,10 +130,6 @@ fun RssArticleCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                alpha = enterProgress.value
-            }
-            .padding(horizontal = 4.dp, vertical = 3.dp)
             .clip(CardShape)
             .background(if (isSavedSection) FlussoColors.SavedCardGlass else FlussoColors.InboxCardGlass)
             .drawWithContent {
@@ -249,7 +234,7 @@ fun RssArticleCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Hero 16:9 image

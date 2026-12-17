@@ -165,18 +165,18 @@ export const RssArticleCard = React.memo(function RssArticleCard({
 
   return (
     <motion.div
-      initial={{ opacity: 0, scale: 0.95 }}
-      whileInView={{ opacity: 1, scale: 1 }}
+      initial={{ opacity: 0, scale: 0.92, y: 12 }}
+      whileInView={{ opacity: 1, scale: 1, y: 0 }}
       viewport={{
         once: false,
         root: scrollRootRef,
-        amount: 0.05,
-        margin: '-4px 0px -40px 0px',
+        amount: 0.14,
+        margin: '-8px 0px -48px 0px',
       }}
-      transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+      transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
       data-saved-article={isSavedSection ? 'true' : undefined}
       data-inbox-article-id={!isSavedSection ? article.id : undefined}
-      className="relative w-full px-0.5 py-0.5"
+      className="relative w-full"
     >
       <div className="relative w-full rounded-3xl shadow-md transform-gpu">
         <article

@@ -12,21 +12,19 @@
 
 ## ✨ Features
 
-- 🖤 **OLED Pure Black Design**: True `#000000` dark theme with ambient glowing section headers, custom accent colors, smooth bottom sheet navigation, and immersive edge-to-edge layout.
+- 🖤 **OLED Pure Black Design**: True `#000000` dark theme with tinted ambient section glows, floating rounded bottom navigation bar with hide-on-scroll behavior, smooth bottom sheet navigation, and edge-to-edge layout.
 - 📡 **Universal Feed Engine**: Robust RSS 2.0, Atom 1.0, and RDF parsing with URL auto-discovery, HTTP caching headers (ETag, If-Modified-Since), and live feed health indicators (Green / Yellow / Red).
-- 💬 **Reddit Engine**: Integrated Reddit reading with multi-strategy fallback (Reddit JSON API, RSS feeds, and Arctic Shift fallback), custom subreddits, Hot / New / Top sort modes, and collapsible nested comment trees.
-- 📖 **Distraction-Free Reader Mode**: Clean typography hierarchy, responsive content extraction, rotating image carousel, full-screen pinch-to-zoom image viewer, and Chrome Custom Tabs fallback.
-- ⚙️ **Comprehensive Settings**:
-  - Theme accent palette and Pure Black toggle.
-  - Font size scale and typography options.
-  - Customizable swipe gestures (mark read / star / save).
-  - Configurable retention cleaner (3, 7, 14, or 30 days).
-  - Raw XML feed viewer with live syntax inspection.
+- 💬 **Reddit Engine**: Integrated Reddit reading with multi-strategy fallback (Reddit JSON API, RSS feeds, and Arctic Shift fallback), custom subreddits, Hot / New sort modes, and collapsible nested comment trees.
+- 📖 **Distraction-Free Reader Mode**: Clean typography hierarchy, responsive content extraction, reading time estimation, full-screen pinch-to-zoom image viewer, and Chrome Custom Tabs fallback.
+- ⚙️ **Focused Settings & Diagnostics**:
+  - Configurable background sync interval (`Manuale` or 1h / 2h / 4h / 12h / 24h via WorkManager).
+  - Automatic 3-day retention pruning (never removes favorited articles).
+  - Live release update checker and raw XML feed viewer with search and copy.
 - 💾 **OPML & JSON Backup**:
   - Full OPML import and export (`outline[xmlUrl]`).
   - Complete JSON database backup & restore across feeds, articles, subreddits, and preferences.
 - 🛠️ **Diagnostics & Logs**: In-memory ring-buffer console log modal with level filtering (`LOG`, `INFO`, `WARN`, `ERROR`), real-time search, and one-tap copy/export.
-- 🔄 **WorkManager Background Sync**: Periodic battery-friendly background refresh, automatic retention pruning, and native notification badges.
+- 🔄 **WorkManager Background Sync**: Periodic battery-friendly background refresh, automatic retention pruning, and native notification alerts.
 
 ---
 
@@ -36,9 +34,10 @@
 .
 ├── .github/
 │   └── workflows/
-│       ├── android-ci.yml       # Builds debug APK & runs unit tests on PRs/pushes
-│       ├── release.yml          # Builds release APK & publishes GitHub Releases on tags
-│       └── web-ci.yml           # Validates web preview compilation & linting
+│       ├── android-ci.yml       # Runs Android Lint, functional unit tests & performance benchmarks
+│       ├── release.yml          # Builds signed release APK & publishes GitHub Releases on tags
+│       ├── codeql.yml           # Scheduled & manual CodeQL security analysis
+│       └── cleanup.yml          # Automated cleanup of old workflow runs and artifacts
 ├── android-native/              # Complete Android Studio project (Kotlin + Compose)
 │   ├── app/
 │   │   ├── src/main/java/com/flusso/app/
@@ -50,7 +49,7 @@
 │   │   └── proguard-rules.pro   # Optimized release rules for Room, OkHttp, Coil & WorkManager
 │   ├── gradle/
 │   │   ├── libs.versions.toml   # Central Gradle version catalog
-│   │   └── wrapper/             # Gradle wrapper configuration (Gradle 8.11)
+│   │   └── wrapper/             # Gradle wrapper configuration (Gradle 8.14.9)
 │   ├── build.gradle.kts         # Root project build configuration
 │   ├── settings.gradle.kts      # Project name & module settings
 │   ├── gradlew                  # Linux / macOS wrapper script
@@ -114,11 +113,10 @@ The repository comes pre-configured with automated GitHub workflows:
 
 | Workflow | Trigger | Description |
 |---|---|---|
-| **`android-ci.yml`** | Push / PR to `main` | Runs Android Lint, unit tests, and performance benchmarks. |
-| **`release.yml`** | Tag push (`v*`) or manual trigger | Builds and verifies the signed release APK, attaching it to a new GitHub Release with release notes. |
-| **`web-ci.yml`** | Push / PR on web files | Validates TypeScript types and bundles the web preview app. |
-| **`cleanup.yml`** | Domenica 00:00 UTC o manuale | Pulizia unificata di vecchie esecuzioni di workflow e artefatti di build con parametri personalizzabili. |
-| **`codeql.yml`** | Sabato 22:26 UTC o manuale | Analisi di sicurezza statica CodeQL (Kotlin, TypeScript, GitHub Actions). |
+| **`android-ci.yml`** | Push / PR to `main`/`master` | Runs `lintDebug`, functional unit tests, and conditional performance benchmarks. |
+| **`release.yml`** | Tag push (`v*`) or manual trigger | Syncs `versionName`, builds and verifies the signed release APK, and publishes `flusso2.apk` + `flusso2.apk.sha256` to GitHub Releases. |
+| **`cleanup.yml`** | Sunday 00:00 UTC or manual | Automated cleanup of old workflow runs and build artifacts. |
+| **`codeql.yml`** | Saturday 22:26 UTC or manual | Static CodeQL security analysis (Kotlin, JavaScript/TypeScript, GitHub Actions). |
 
 ### Setting up Release Signing & Versioning (Required for Releases)
 
@@ -128,7 +126,7 @@ In your GitHub repository settings under **Settings > Secrets and variables > Ac
 - `KEY_ALIAS`: Key alias name (defaults to `flusso2` if omitted).
 - `KEY_PASSWORD`: Key password (defaults to `KEYSTORE_PASSWORD` if omitted).
 
-Release builds (`assembleRelease` / `bundleRelease`) fail immediately if signing credentials are missing, while debug builds and local unit tests work without secrets. Every release enforces monotonic `versionCode` and publishes `flusso2.apk.sha256` alongside `flusso2.apk` (see [`android-native/VERSIONING.md`](android-native/VERSIONING.md)).
+Release builds (`assembleRelease` / `bundleRelease`) fail immediately if signing credentials are missing, while debug builds and local unit tests work without secrets. Each release verifies signing certificate integrity and publishes `flusso2.apk.sha256` alongside `flusso2.apk` (see [`android-native/VERSIONING.md`](android-native/VERSIONING.md)).
 
 ---
 

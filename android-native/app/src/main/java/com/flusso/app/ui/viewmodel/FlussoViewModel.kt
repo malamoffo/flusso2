@@ -144,8 +144,6 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
     private var readerLoadJob: Job? = null
     private var redditCommentsJob: Job? = null
 
-    val refreshProgress: StateFlow<RefreshProgress?> = rssRepository.progress
-
     private val dataFlow = combine(
         rssRepository.feedsFlow,
         rssRepository.articlesFlow,
@@ -334,9 +332,6 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
                 db.settingsDao().save(it)
             }
             BackgroundSyncScheduler.schedule(getApplication(), saved.refreshIntervalMinutes)
-            if (saved.autoCheckUpdates) {
-                checkForUpdates()
-            }
         }
         refreshFeeds()
         refreshReddit(silentIfEmpty = true)
@@ -500,10 +495,6 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleFavorite(article: ArticleEntity) {
         viewModelScope.launch { rssRepository.toggleFavorite(article) }
-    }
-
-    fun removeFromSaved(articleId: String) {
-        viewModelScope.launch { rssRepository.removeFromSaved(articleId) }
     }
 
     fun markAllAsRead() {

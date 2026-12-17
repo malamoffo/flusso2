@@ -13,14 +13,7 @@ enum class FlussoSection(val index: Int) {
 
 enum class RedditSort(val label: String) {
     HOT("Hot"),
-    TOP("Top"),
-    NEW("New");
-
-    fun next(): RedditSort = when (this) {
-        HOT -> TOP
-        TOP -> NEW
-        NEW -> HOT
-    }
+    NEW("New")
 }
 
 enum class EvidenzaFilter(val label: String) {
@@ -35,21 +28,4 @@ data class RefreshProgress(
     val total: Int,
     val status: String = "Updating feeds...",
     val bytesDownloaded: Long = 0L
-)
-
-data class MainShellUiState(
-    val activeSection: FlussoSection = FlussoSection.INBOX,
-    val inboxUnreadOnly: Boolean = true,
-    val savedUnreadOnly: Boolean = false,
-    val redditSort: RedditSort = RedditSort.HOT,
-    val isSearchOpen: Boolean = false,
-    val searchQuery: String = "",
-    val selectedEvidenzaFilter: EvidenzaFilter = EvidenzaFilter.ALL,
-    val isRefreshing: Boolean = false,
-    val refreshProgress: RefreshProgress? = null,
-    val unreadCount: Int = 0,
-    val savedCount: Int = 0,
-    val redditUnreadCount: Int = 0,
-    val isMarkAllDialogOpen: Boolean = false,
-    val isSettingsOpen: Boolean = false
 )

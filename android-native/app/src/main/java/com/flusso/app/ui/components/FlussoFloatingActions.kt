@@ -93,9 +93,9 @@ fun FlussoFloatingActions(
             )
         }
 
-        // 2. Refresh / Abort FAB (only on INBOX, 40.dp)
+        // 2. Refresh / Abort FAB (INBOX and REDDIT, 40.dp)
         AnimatedVisibility(
-            visible = activeSection == FlussoSection.INBOX,
+            visible = activeSection != FlussoSection.SAVED,
             enter = fadeIn() + scaleIn(),
             exit = fadeOut() + scaleOut()
         ) {
@@ -131,7 +131,7 @@ fun FlussoFloatingActions(
                 } else {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Aggiorna feed",
+                        contentDescription = if (activeSection == FlussoSection.REDDIT) "Aggiorna Reddit" else "Aggiorna feed",
                         tint = FlussoColors.InboxIndigoLight,
                         modifier = Modifier.size(20.dp)
                     )

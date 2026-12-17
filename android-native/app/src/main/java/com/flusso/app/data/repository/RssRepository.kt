@@ -26,8 +26,6 @@ import java.util.concurrent.atomic.AtomicLong
 class RssRepository(private val db: FlussoDatabase) {
     val feedsFlow: Flow<List<FeedEntity>> = db.feedDao().observeAll()
     val articlesFlow: Flow<List<ArticleEntity>> = db.articleDao().observeAll()
-    val unreadCountFlow: Flow<Int> = db.articleDao().observeUnreadCount()
-    val savedCountFlow: Flow<Int> = db.articleDao().observeSavedCount()
 
     private val _progress = MutableStateFlow<RefreshProgress?>(null)
     val progress: StateFlow<RefreshProgress?> = _progress.asStateFlow()
@@ -41,21 +39,6 @@ class RssRepository(private val db: FlussoDatabase) {
             etag = fetchResult.etag,
             lastModified = fetchResult.lastModified
         )
-
-        val existingByLink = db.articleDao().getAll().associateBy { it.link }
-        val mergedArticles = parsed.articles.map { art ->
-            val existing = existingByLink[art.link]
-            if (existing != null) {
-                art.copy(
-                    id = existing.id,
-                    isRead = existing.isRead,
-                    readAt = existing.readAt,
-                    isFavorite = existing.isFavorite
-                )
-            } else {
-                art
-            }
-        }
 
         db.feedDao().upsert(feedToSave)
         if (parsed.articles.isNotEmpty()) {
@@ -178,17 +161,8 @@ class RssRepository(private val db: FlussoDatabase) {
         }
     }
 
-    suspend fun toggleRead(article: ArticleEntity) = withContext(Dispatchers.IO) {
-        val next = !article.isRead
-        db.articleDao().setRead(article.id, next, if (next) System.currentTimeMillis() else null)
-    }
-
     suspend fun toggleFavorite(article: ArticleEntity) = withContext(Dispatchers.IO) {
         db.articleDao().setFavorite(article.id, !article.isFavorite)
-    }
-
-    suspend fun removeFromSaved(articleId: String) = withContext(Dispatchers.IO) {
-        db.articleDao().setFavorite(articleId, false)
     }
 
     suspend fun markAllAsRead() = withContext(Dispatchers.IO) {
@@ -207,13 +181,6 @@ class RssRepository(private val db: FlussoDatabase) {
 
     suspend fun fetchRawXml(feedUrl: String): String = withContext(Dispatchers.IO) {
         FlussoHttpClient.fetchText(feedUrl, isRss = true).body
-    }
-
-    suspend fun enforceRetention(articleDays: Int, redditDays: Int) = withContext(Dispatchers.IO) {
-        val artCutoff = System.currentTimeMillis() - articleDays.coerceAtLeast(3) * 24L * 60 * 60 * 1000
-        val redCutoff = System.currentTimeMillis() - redditDays.coerceAtLeast(3) * 24L * 60 * 60 * 1000
-        db.articleDao().deleteOldNonFavorites(artCutoff)
-        db.redditPostDao().deleteOldNonFavorites(redCutoff)
     }
 
     suspend fun removeFeed(feedId: String) = withContext(Dispatchers.IO) {

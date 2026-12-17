@@ -94,7 +94,6 @@ fun ArticleReaderScreen(
     feedImageUrl: String?,
     fullContent: ArticleContentEntity?,
     isLoading: Boolean,
-    fontSize: String = "large",
     hasPrev: Boolean,
     hasNext: Boolean,
     onClose: () -> Unit,
@@ -279,9 +278,9 @@ fun ArticleReaderScreen(
                     Text(
                         text = article.title,
                         color = Color.White,
-                        fontSize = if (fontSize == "large") 28.sp else 24.sp,
+                        fontSize = 28.sp,
                         fontWeight = FontWeight.Black,
-                        lineHeight = if (fontSize == "large") 32.sp else 28.sp,
+                        lineHeight = 32.sp,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -340,8 +339,8 @@ fun ArticleReaderScreen(
                     }
 
                     if (bodyBlocks.isNotEmpty()) {
-                        val bodySize = if (fontSize == "large") 17.sp else 15.sp
-                        val bodyLineHeight = if (fontSize == "large") 30.sp else 26.sp
+                        val bodySize = 17.sp
+                        val bodyLineHeight = 30.sp
 
                         Column(
                             modifier = Modifier.fillMaxWidth(),

@@ -31,20 +31,20 @@ export const RedditPostCard: React.FC<RedditPostCardProps> = memo(({ post, scrol
 
   return (
     <motion.div
-      initial={{ opacity: 0, scale: 0.95 }}
-      whileInView={{ opacity: 1, scale: 1 }}
+      initial={{ opacity: 0, scale: 0.92, y: 12 }}
+      whileInView={{ opacity: 1, scale: 1, y: 0 }}
       viewport={{
         once: false,
         root: scrollRootRef,
-        amount: 0.05,
-        margin: '-4px 0px -40px 0px',
+        amount: 0.14,
+        margin: '-8px 0px -48px 0px',
       }}
-      transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-      className={`relative w-full px-0.5 py-0.5 ${isUnread ? 'z-20' : 'z-10'}`}
+      transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
+      className={`relative w-full ${isUnread ? 'z-20' : 'z-10'}`}
     >
       <article
         onClick={() => onClick(post)}
-        className={`relative w-full p-4 flex flex-col gap-2.5 cursor-pointer select-none rounded-3xl transition-colors duration-200 border bg-[#1a0e28]/75 backdrop-blur-md shadow-[0_6px_20px_0_rgba(0,0,0,0.32),inset_0_1px_1px_0_rgba(255,255,255,0.12)] ${
+        className={`relative w-full p-3.5 flex flex-col gap-2.5 cursor-pointer select-none rounded-3xl transition-colors duration-200 border bg-[#1a0e28]/75 backdrop-blur-md shadow-[0_6px_20px_0_rgba(0,0,0,0.32),inset_0_1px_1px_0_rgba(255,255,255,0.12)] ${
           isUnread
             ? 'border-purple-400/75 shadow-[0_0_20px_rgba(168,85,247,0.35),inset_0_1px_1px_0_rgba(255,255,255,0.15)]'
             : 'border-purple-400/25 shadow-[0_0_20px_rgba(168,85,247,0.15)]'
