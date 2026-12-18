@@ -94,6 +94,7 @@ import com.flusso.app.ui.model.EvidenzaFilter
 import com.flusso.app.ui.model.FlussoSection
 import com.flusso.app.ui.theme.FlussoColors
 import com.flusso.app.ui.viewmodel.FlussoViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.absoluteValue
@@ -169,7 +170,61 @@ fun MainShellScreen(
         }
     }
 
-    // Mark visible & scrolled-past Inbox articles as read while user scrolls (sticky until leaving section)
+    var lastSelectedArticleId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(uiState.selectedArticle) {
+        if (uiState.selectedArticle != null) {
+            lastSelectedArticleId = uiState.selectedArticle?.id
+        } else if (lastSelectedArticleId != null) {
+            val id = lastSelectedArticleId
+            lastSelectedArticleId = null
+            val articles = when (uiState.activeSection) {
+                FlussoSection.SAVED -> uiState.savedArticles
+                FlussoSection.INBOX -> uiState.inboxArticles
+                else -> emptyList()
+            }
+            val idx = articles.indexOfFirst { it.id == id }
+            if (idx >= 0) {
+                val state = when (uiState.activeSection) {
+                    FlussoSection.SAVED -> savedListState
+                    else -> inboxListState
+                }
+                state.animateScrollToItem(idx)
+            }
+        }
+    }
+
+    var lastSelectedRedditPostId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(uiState.selectedRedditPost) {
+        if (uiState.selectedRedditPost != null) {
+            lastSelectedRedditPostId = uiState.selectedRedditPost?.id
+        } else if (lastSelectedRedditPostId != null) {
+            val id = lastSelectedRedditPostId
+            lastSelectedRedditPostId = null
+            val idx = uiState.redditPosts.indexOfFirst { it.id == id }
+            if (idx >= 0) {
+                redditListState.animateScrollToItem(idx)
+            }
+        }
+    }
+
+    var wasRefreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(uiState.isRefreshing) {
+        if (wasRefreshing && !uiState.isRefreshing) {
+            inboxListState.scrollToItem(0)
+            savedListState.scrollToItem(0)
+        }
+        wasRefreshing = uiState.isRefreshing
+    }
+
+    var wasRedditRefreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(uiState.isRedditRefreshing) {
+        if (wasRedditRefreshing && !uiState.isRedditRefreshing) {
+            redditListState.scrollToItem(0)
+        }
+        wasRedditRefreshing = uiState.isRedditRefreshing
+    }
+
+    // Mark visible & scrolled-past Inbox articles as read after 2 seconds dwell time (sticky until leaving section)
     val latestInboxArticles by rememberUpdatedState(uiState.inboxArticles)
     LaunchedEffect(inboxListState, uiState.activeSection, uiState.inboxUnreadOnly) {
         if (uiState.activeSection != FlussoSection.INBOX) return@LaunchedEffect
@@ -186,6 +241,7 @@ fun MainShellScreen(
                 userHasScrolled = true
             }
             if (userHasScrolled && lastVisibleIdx >= 0) {
+                delay(2000L)
                 val articles = latestInboxArticles
                 if (articles.isNotEmpty()) {
                     val limit = lastVisibleIdx.coerceAtMost(articles.lastIndex)

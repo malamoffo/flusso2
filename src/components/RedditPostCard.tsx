@@ -40,6 +40,7 @@ export const RedditPostCard: React.FC<RedditPostCardProps> = memo(({ post, scrol
         margin: '-8px 0px -48px 0px',
       }}
       transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
+      data-reddit-post-id={post.id}
       className={`relative w-full ${isUnread ? 'z-20' : 'z-10'}`}
     >
       <article

@@ -273,6 +273,59 @@ export default function App() {
     activeRef?.scrollTo({ top: 0, behavior: 'smooth' });
   }, [filter]);
 
+  const prevSelectedArticleIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (prevSelectedArticleIdRef.current && !selectedArticleId) {
+      const id = prevSelectedArticleIdRef.current;
+      const el = document.querySelector(`[data-inbox-article-id="${id}"], [data-saved-article-id="${id}"]`);
+      el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    prevSelectedArticleIdRef.current = selectedArticleId;
+  }, [selectedArticleId]);
+
+  const prevSelectedRedditPostIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (prevSelectedRedditPostIdRef.current && !selectedRedditPostId) {
+      const id = prevSelectedRedditPostIdRef.current;
+      const el = document.querySelector(`[data-reddit-post-id="${id}"]`);
+      el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    prevSelectedRedditPostIdRef.current = selectedRedditPostId;
+  }, [selectedRedditPostId]);
+
+  const pendingReadIdsRef = useRef<Set<string>>(new Set());
+  const readTimeoutRef = useRef<number | null>(null);
+
+  const scheduleMarkRead = useCallback((ids: string[]) => {
+    let added = false;
+    for (const id of ids) {
+      if (!pendingReadIdsRef.current.has(id)) {
+        pendingReadIdsRef.current.add(id);
+        added = true;
+      }
+    }
+    if (added && !readTimeoutRef.current) {
+      readTimeoutRef.current = window.setTimeout(() => {
+        readTimeoutRef.current = null;
+        const idsToMark = Array.from(pendingReadIdsRef.current);
+        pendingReadIdsRef.current.clear();
+        if (idsToMark.length > 0) {
+          const now = Date.now();
+          if (inboxUnreadOnly) {
+            setStickyUnreadIds((prev) => {
+              const next = new Set(prev);
+              idsToMark.forEach((id) => next.add(id));
+              return next;
+            });
+          }
+          setArticles((prev) =>
+            prev.map((a) => (idsToMark.includes(a.id) ? { ...a, isRead: 1, readAt: now } : a))
+          );
+        }
+      }, 2000);
+    }
+  }, [inboxUnreadOnly]);
+
   const handleRefreshReddit = useCallback(
     async (sortOverride?: RedditSort) => {
       if (isRedditRefreshing || subreddits.length === 0) return;
@@ -325,6 +378,7 @@ export default function App() {
         }
       } finally {
         setIsRedditRefreshing(false);
+        scrollToTop();
       }
     },
     [isRedditRefreshing, subreddits, redditSort]
@@ -478,6 +532,7 @@ export default function App() {
       setIsRefreshing(false);
       setProgress(null);
       refreshAbortRef.current = null;
+      scrollToTop();
     }
   }, [isRefreshing, feeds, articles]);
 
@@ -844,21 +899,9 @@ export default function App() {
           if (id) scrolledOrVisibleIds.add(id);
         }
       });
-      const toMark = new Set(
-        inboxArticles.filter((a) => !a.isRead && scrolledOrVisibleIds.has(a.id)).map((a) => a.id)
-      );
-      if (toMark.size > 0) {
-        const now = Date.now();
-        if (inboxUnreadOnly) {
-          setStickyUnreadIds((prev) => {
-            const next = new Set(prev);
-            toMark.forEach((id) => next.add(id));
-            return next;
-          });
-        }
-        setArticles((prev) =>
-          prev.map((a) => (toMark.has(a.id) ? { ...a, isRead: 1, readAt: now } : a))
-        );
+      const toMark = inboxArticles.filter((a) => !a.isRead && scrolledOrVisibleIds.has(a.id)).map((a) => a.id);
+      if (toMark.length > 0) {
+        scheduleMarkRead(toMark);
       }
     }
   };

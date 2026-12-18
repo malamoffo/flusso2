@@ -174,7 +174,7 @@ export const RssArticleCard = React.memo(function RssArticleCard({
         margin: '-8px 0px -48px 0px',
       }}
       transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
-      data-saved-article={isSavedSection ? 'true' : undefined}
+      data-saved-article-id={isSavedSection ? article.id : undefined}
       data-inbox-article-id={!isSavedSection ? article.id : undefined}
       className="relative w-full"
     >
