@@ -27,7 +27,7 @@ val requestedTestSuite = providers.gradleProperty("testSuite").orNull
 
 android {
     namespace = "com.flusso.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.flusso.app"
