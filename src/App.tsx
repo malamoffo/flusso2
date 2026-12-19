@@ -1474,7 +1474,13 @@ export default function App() {
         </div>
 
         {/* Floating Action Stack */}
-        <div className="absolute right-6 bottom-24 flex flex-col gap-4 z-30 items-center">
+        <div
+          className={`absolute right-6 bottom-24 flex flex-col gap-4 z-30 items-center transition-all duration-300 transform-gpu will-change-[transform,opacity] ${
+            navBarVisible && !selectedArticleId && !selectedRedditPostId && !selectedImageUrl && !webViewUrl
+              ? 'translate-x-0 opacity-100'
+              : 'translate-x-24 opacity-0 pointer-events-none'
+          }`}
+        >
           <motion.button
             whileTap={{ scale: 0.9 }}
             onClick={() => setIsSearchOpen((prev) => !prev)}

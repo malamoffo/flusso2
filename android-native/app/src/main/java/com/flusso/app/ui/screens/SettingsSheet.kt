@@ -153,8 +153,8 @@ fun SettingsSheet(
     var editUrl by remember { mutableStateOf("") }
     var showXml by remember { mutableStateOf(false) }
     var isConfirmingDelete by remember { mutableStateOf(false) }
-    var expandArticles by remember { mutableStateOf(true) }
-    var expandSubreddits by remember { mutableStateOf(true) }
+    var expandArticles by remember { mutableStateOf(false) }
+    var expandSubreddits by remember { mutableStateOf(false) }
     var importFlow by remember { mutableStateOf(ImportFlowState.NONE) }
     var showExportMenu by remember { mutableStateOf(false) }
     var pendingReplaceImport by remember { mutableStateOf(false) }
@@ -442,7 +442,11 @@ fun SettingsSheet(
                             title = "Subscriptions",
                             subtitle = "${feeds.size} feed RSS · ${subreddits.size} subreddit · OPML/JSON",
                             accentColor = accentColor,
-                            onClick = { activeTab = SettingsTab.SUBSCRIPTIONS }
+                            onClick = {
+                                expandArticles = false
+                                expandSubreddits = false
+                                activeTab = SettingsTab.SUBSCRIPTIONS
+                            }
                         )
                         MainSettingsNavCard(
                             icon = Icons.Rounded.Tune,

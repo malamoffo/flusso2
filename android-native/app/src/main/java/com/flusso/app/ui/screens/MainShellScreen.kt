@@ -8,6 +8,7 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -441,6 +442,18 @@ fun MainShellScreen(
             }
         }
 
+        val controlsVisible = bottomBarVisible && !uiState.isSettingsOpen && uiState.selectedArticle == null && uiState.selectedRedditPost == null && uiState.selectedImageUrl == null
+        val fabOffsetX by animateDpAsState(
+            targetValue = if (controlsVisible) 0.dp else 120.dp,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.8f),
+            label = "fabOffsetX"
+        )
+        val fabAlpha by animateFloatAsState(
+            targetValue = if (controlsVisible) 1f else 0f,
+            animationSpec = tween(durationMillis = 250),
+            label = "fabAlpha"
+        )
+
         FlussoFloatingActions(
             activeSection = uiState.activeSection,
             isSearchOpen = uiState.isSearchOpen,
@@ -452,11 +465,13 @@ fun MainShellScreen(
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
                 .padding(end = 24.dp, bottom = 100.dp)
+                .offset(x = fabOffsetX)
+                .graphicsLayer { alpha = fabAlpha }
         )
 
         val accentColor = FlussoColors.InboxIndigo
         val bottomBarOffsetY by animateDpAsState(
-            targetValue = if (bottomBarVisible && !uiState.isSettingsOpen && uiState.selectedArticle == null && uiState.selectedRedditPost == null && uiState.selectedImageUrl == null) 0.dp else 160.dp,
+            targetValue = if (controlsVisible) 0.dp else 160.dp,
             animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.8f),
             label = "bottomBarOffset"
         )

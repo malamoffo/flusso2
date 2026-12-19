@@ -95,8 +95,8 @@ export function SettingsModal({
   const [editUrl, setEditUrl] = useState('');
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
 
-  const [expandedArticles, setExpandedArticles] = useState(true);
-  const [expandedSubreddits, setExpandedSubreddits] = useState(true);
+  const [expandedArticles, setExpandedArticles] = useState(false);
+  const [expandedSubreddits, setExpandedSubreddits] = useState(false);
 
   const [importFlowState, setImportFlowState] = useState<'none' | 'menu' | 'mode_opml' | 'mode_json'>('none');
   const [exportFlowState, setExportFlowState] = useState<'none' | 'menu'>('none');
@@ -540,7 +540,11 @@ export function SettingsModal({
                 /* Main Menu */
                 <div className="space-y-3">
                   <button
-                    onClick={() => setActiveTab('subscriptions')}
+                    onClick={() => {
+                      setExpandedArticles(false);
+                      setExpandedSubreddits(false);
+                      setActiveTab('subscriptions');
+                    }}
                     className="w-full flex items-center justify-between p-4 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 transition-colors cursor-pointer"
                   >
                     <div className="flex items-center gap-3.5">
