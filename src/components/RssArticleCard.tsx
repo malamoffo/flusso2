@@ -242,14 +242,14 @@ export const RssArticleCard = React.memo(function RssArticleCard({
           )}
 
           {safeImageUrl && (
-            <div className="relative overflow-hidden w-full rounded-2xl bg-black/30 border border-white/10 aspect-[16/9] min-h-[160px] max-h-[320px]">
+            <div className="relative overflow-hidden w-full rounded-2xl bg-black/30 border border-white/10">
               <img
                 src={safeImageUrl}
                 alt=""
                 referrerPolicy="no-referrer"
                 loading="lazy"
                 onError={() => setImgFailed(true)}
-                className="w-full h-full object-cover block"
+                className="w-full h-auto block"
               />
             </div>
           )}

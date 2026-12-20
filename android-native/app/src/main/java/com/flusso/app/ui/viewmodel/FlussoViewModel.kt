@@ -26,6 +26,7 @@ import com.flusso.app.ui.model.RedditSort
 import com.flusso.app.ui.model.RefreshProgress
 import com.flusso.app.util.ConsoleLogEntry
 import com.flusso.app.util.FlussoLogger
+import com.flusso.app.widget.FlussoLatestWidgetProvider
 import com.flusso.app.worker.BackgroundSyncScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -331,7 +332,11 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
             val saved = db.settingsDao().getSettings() ?: SettingsEntity().also {
                 db.settingsDao().save(it)
             }
-            BackgroundSyncScheduler.schedule(getApplication(), saved.refreshIntervalMinutes)
+            BackgroundSyncScheduler.schedule(
+                context = getApplication(),
+                intervalMinutes = saved.refreshIntervalMinutes,
+                replaceExisting = false
+            )
         }
         refreshFeeds()
         refreshReddit(silentIfEmpty = true)
@@ -416,6 +421,7 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
         inputs.value = inputs.value.copy(stickyReadIds = emptySet())
         refreshJob = viewModelScope.launch {
             rssRepository.refreshAllFeeds(3)
+            FlussoLatestWidgetProvider.updateAll(getApplication())
         }
     }
 
@@ -450,6 +456,7 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
             inputs.value = inputs.value.copy(isAddingFeed = true, errorMessage = null)
             try {
                 rssRepository.addFeed(url)
+                FlussoLatestWidgetProvider.updateAll(getApplication())
                 inputs.value = inputs.value.copy(isAddingFeed = false, isAddFeedDialogOpen = false)
             } catch (e: Exception) {
                 inputs.value = inputs.value.copy(
@@ -481,7 +488,10 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun markArticleAsRead(articleId: String) {
-        viewModelScope.launch { rssRepository.markAsRead(articleId) }
+        viewModelScope.launch {
+            rssRepository.markAsRead(articleId)
+            FlussoLatestWidgetProvider.updateAll(getApplication())
+        }
     }
 
     fun markVisibleArticlesAsRead(ids: List<String>) {
@@ -490,7 +500,10 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
         if (current.activeSection == FlussoSection.INBOX && current.inboxUnreadOnly) {
             inputs.value = current.copy(stickyReadIds = current.stickyReadIds + ids)
         }
-        viewModelScope.launch { rssRepository.markIdsAsRead(ids) }
+        viewModelScope.launch {
+            rssRepository.markIdsAsRead(ids)
+            FlussoLatestWidgetProvider.updateAll(getApplication())
+        }
     }
 
     fun toggleFavorite(article: ArticleEntity) {
@@ -503,6 +516,7 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
                 redditRepository.markAllAsRead()
             } else {
                 rssRepository.markAllAsRead()
+                FlussoLatestWidgetProvider.updateAll(getApplication())
             }
             inputs.value = inputs.value.copy(
                 isMarkAllDialogOpen = false,
@@ -687,13 +701,45 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
         readerInputs.value = readerInputs.value.copy(selectedImageUrl = null)
     }
 
+    fun openArticleById(articleId: String) {
+        viewModelScope.launch {
+            val article = db.articleDao().getById(articleId) ?: return@launch
+            inputs.value = inputs.value.copy(
+                activeSection = FlussoSection.INBOX,
+                isSettingsOpen = false
+            )
+            openArticle(article)
+        }
+    }
+
+    fun openSectionFromIntent(sectionName: String) {
+        val target = when (sectionName.lowercase()) {
+            "reddit" -> FlussoSection.REDDIT
+            "saved" -> FlussoSection.SAVED
+            else -> FlussoSection.INBOX
+        }
+        inputs.value = inputs.value.copy(
+            activeSection = target,
+            isSettingsOpen = false,
+            stickyReadIds = emptySet()
+        )
+    }
+
+    fun triggerBackgroundSyncNow() {
+        BackgroundSyncScheduler.runNow(getApplication())
+    }
+
     fun updateSettings(transform: (SettingsEntity) -> SettingsEntity) {
         viewModelScope.launch {
             val current = normalizeSettings(db.settingsDao().getSettings() ?: SettingsEntity())
             val updated = normalizeSettings(transform(current))
             db.settingsDao().save(updated)
             if (updated.refreshIntervalMinutes != current.refreshIntervalMinutes) {
-                BackgroundSyncScheduler.schedule(getApplication(), updated.refreshIntervalMinutes)
+                BackgroundSyncScheduler.schedule(
+                    context = getApplication(),
+                    intervalMinutes = updated.refreshIntervalMinutes,
+                    replaceExisting = true
+                )
             }
         }
     }
@@ -718,6 +764,7 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
     fun removeFeed(feedId: String) {
         viewModelScope.launch {
             rssRepository.removeFeed(feedId)
+            FlussoLatestWidgetProvider.updateAll(getApplication())
         }
     }
 

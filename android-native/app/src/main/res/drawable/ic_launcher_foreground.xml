@@ -5,64 +5,81 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Subtle circular container inside adaptive safe zone -->
+    <!-- Subtle ring centered cleanly inside the 66dp adaptive icon safe zone -->
     <path
-        android:pathData="M54,27A27,27 0,1 1,27 54A27,27 0,0 1,54 27Z"
         android:fillColor="#1A3B82F6"
+        android:pathData="M54,28A26,26 0,1 1,28 54A26,26 0,0 1,54 28Z"
         android:strokeWidth="1.2"
         android:strokeColor="#4D60A5FA" />
 
-    <!-- RSS Dot -->
-    <path
-        android:pathData="M41.5,66.5m-4.2,0a4.2,4.2 0,1 1,8.4 0a4.2,4.2 0,1 1,-8.4 0">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="linear"
-                android:startX="37"
-                android:startY="40"
-                android:endX="70"
-                android:endY="71">
-                <item android:offset="0.0" android:color="#93C5FD" />
-                <item android:offset="1.0" android:color="#3B82F6" />
-            </gradient>
-        </aapt:attr>
-    </path>
+    <!-- Optically centered RSS mark around (54, 54) -->
+    <group
+        android:translateX="0.75"
+        android:translateY="-0.75">
 
-    <!-- Inner RSS Arc -->
-    <path
-        android:pathData="M39,52.5C47.56,52.5 54.5,59.44 54.5,68"
-        android:fillColor="@android:color/transparent"
-        android:strokeWidth="5.2"
-        android:strokeLineCap="round">
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:type="linear"
-                android:startX="38"
-                android:startY="52"
-                android:endX="56"
-                android:endY="69">
-                <item android:offset="0.0" android:color="#BFDBFE" />
-                <item android:offset="1.0" android:color="#60A5FA" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        <!-- RSS Dot -->
+        <path android:pathData="M44,64m-3.8,0a3.8,3.8 0,1 1,7.6 0a3.8,3.8 0,1 1,-7.6 0">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="67"
+                    android:endY="68"
+                    android:startX="40"
+                    android:startY="41"
+                    android:type="linear">
+                    <item
+                        android:color="#93C5FD"
+                        android:offset="0.0" />
+                    <item
+                        android:color="#3B82F6"
+                        android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
 
-    <!-- Outer RSS Arc -->
-    <path
-        android:pathData="M39,40.5C54.19,40.5 66.5,52.81 66.5,68"
-        android:fillColor="@android:color/transparent"
-        android:strokeWidth="5.2"
-        android:strokeLineCap="round">
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:type="linear"
-                android:startX="38"
-                android:startY="40"
-                android:endX="68"
-                android:endY="70">
-                <item android:offset="0.0" android:color="#FFFFFF" />
-                <item android:offset="1.0" android:color="#60A5FA" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        <!-- Inner RSS Arc -->
+        <path
+            android:fillColor="@android:color/transparent"
+            android:pathData="M41.5,53A13.5,13.5 0,0 1,55 66.5"
+            android:strokeWidth="4.6"
+            android:strokeLineCap="round">
+            <aapt:attr name="android:strokeColor">
+                <gradient
+                    android:endX="57"
+                    android:endY="68"
+                    android:startX="40"
+                    android:startY="51"
+                    android:type="linear">
+                    <item
+                        android:color="#BFDBFE"
+                        android:offset="0.0" />
+                    <item
+                        android:color="#60A5FA"
+                        android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Outer RSS Arc -->
+        <path
+            android:fillColor="@android:color/transparent"
+            android:pathData="M41.5,43A23.5,23.5 0,0 1,65 66.5"
+            android:strokeWidth="4.6"
+            android:strokeLineCap="round">
+            <aapt:attr name="android:strokeColor">
+                <gradient
+                    android:endX="67"
+                    android:endY="68"
+                    android:startX="40"
+                    android:startY="41"
+                    android:type="linear">
+                    <item
+                        android:color="#FFFFFF"
+                        android:offset="0.0" />
+                    <item
+                        android:color="#60A5FA"
+                        android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
 </vector>

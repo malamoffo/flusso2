@@ -30,3 +30,9 @@
 # Serialization / TypeConverters: keep enum constant names resolved via Enum.valueOf(...)
 -keepclassmembers enum com.flusso.app.data.model.EvidenzaLevel { *; }
 -keepclassmembers enum com.flusso.app.data.model.SwipeAction { *; }
+
+# AppWidget & BootReceiver entry points
+-keep public class com.flusso.app.widget.FlussoLatestWidgetProvider { public <init>(); }
+-keep public class com.flusso.app.widget.FlussoWidgetService { public <init>(); }
+-keep public class com.flusso.app.worker.BootReceiver { public <init>(); }
+

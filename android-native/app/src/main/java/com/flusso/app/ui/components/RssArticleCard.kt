@@ -12,12 +12,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -112,7 +111,6 @@ fun RssArticleCard(
         article.imageUrl?.takeIf { it.isNotBlank() }?.let { url ->
             ImageRequest.Builder(platformContext)
                 .data(url)
-                .size(800, 450)
                 .precision(Precision.INEXACT)
                 .build()
         }
@@ -237,16 +235,15 @@ fun RssArticleCard(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Hero 16:9 image
+            // Full uncropped hero image
             if (heroImageRequest != null) {
                 AsyncImage(
                     model = heroImageRequest,
                     contentDescription = null,
-                    contentScale = ContentScale.Crop,
+                    contentScale = ContentScale.FillWidth,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
-                        .heightIn(min = 160.dp, max = 320.dp)
+                        .wrapContentHeight()
                         .clip(ImageShape)
                         .background(Color.Black.copy(alpha = 0.35f))
                         .border(1.dp, Color.White.copy(alpha = 0.1f), ImageShape)

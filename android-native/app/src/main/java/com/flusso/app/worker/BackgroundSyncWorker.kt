@@ -1,30 +1,24 @@
 package com.flusso.app.worker
 
-import android.Manifest
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.flusso.app.MainActivity
-import com.flusso.app.R
 import com.flusso.app.data.db.FlussoDatabase
 import com.flusso.app.data.model.RefreshLogEntity
 import com.flusso.app.data.repository.RedditRepository
 import com.flusso.app.data.repository.RssRepository
 import com.flusso.app.ui.model.RedditSort
+import com.flusso.app.util.FeedNotificationManager
 import com.flusso.app.util.FlussoLogger
+import com.flusso.app.widget.FlussoLatestWidgetProvider
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -39,7 +33,8 @@ class BackgroundSyncWorker(
         val redditRetention = 3
 
         return try {
-            val preUnreadArticles = db.articleDao().getAll().count { !it.isRead }
+            val preArticleIds = db.articleDao().getAll().mapTo(HashSet()) { it.id }
+            val preRedditIds = db.redditPostDao().getAll().mapTo(HashSet()) { it.id }
 
             val rssRepo = RssRepository(db)
             rssRepo.refreshAllFeeds(retentionDays = articleRetention)
@@ -47,8 +42,15 @@ class BackgroundSyncWorker(
             val redditRepo = RedditRepository(db)
             redditRepo.refreshAllSubreddits(sort = RedditSort.NEW, retentionDays = redditRetention)
 
-            val postUnreadArticles = db.articleDao().getAll().count { !it.isRead }
-            val newArticlesCount = (postUnreadArticles - preUnreadArticles).coerceAtLeast(0)
+            val newArticles = db.articleDao().getAll()
+                .filter { !it.isRead && it.id !in preArticleIds }
+                .sortedByDescending { it.pubDate }
+
+            val newRedditCount = db.redditPostDao().getAll()
+                .count { !it.isRead && it.id !in preRedditIds }
+
+            val summary = "OK: ${newArticles.size} nuovi articoli, $newRedditCount nuovi post Reddit"
+            FeedNotificationManager.recordSyncResult(applicationContext, summary)
 
             db.refreshLogDao().insertAll(
                 listOf(
@@ -56,90 +58,51 @@ class BackgroundSyncWorker(
                         id = UUID.randomUUID().toString(),
                         timestamp = System.currentTimeMillis(),
                         status = "success",
-                        message = "Background sync completed ($newArticlesCount new articles)"
+                        message = "Background sync: ${newArticles.size} RSS, $newRedditCount Reddit"
                     )
                 )
             )
-            FlussoLogger.info("WorkManager", "Background sync OK: $newArticlesCount new articles")
+            FlussoLogger.info("WorkManager", summary)
 
-            if (newArticlesCount > 0) {
-                sendNotification(applicationContext, newArticlesCount)
+            // Refresh home screen widgets with the latest synced articles
+            FlussoLatestWidgetProvider.updateAll(applicationContext)
+
+            if (newArticles.isNotEmpty() || newRedditCount > 0) {
+                FeedNotificationManager.showNewContentNotification(
+                    context = applicationContext,
+                    newArticles = newArticles,
+                    newRedditCount = newRedditCount
+                )
             }
             Result.success()
         } catch (e: Exception) {
-            FlussoLogger.error("WorkManager", "Background sync failed: ${e.message}")
+            val errMsg = e.message ?: "Errore sincronizzazione background"
+            FeedNotificationManager.recordSyncResult(applicationContext, "Errore: $errMsg")
+            FlussoLogger.error("WorkManager", "Background sync failed: $errMsg")
             db.refreshLogDao().insertAll(
                 listOf(
                     RefreshLogEntity(
                         id = UUID.randomUUID().toString(),
                         timestamp = System.currentTimeMillis(),
                         status = "error",
-                        message = e.message ?: "Background sync error"
+                        message = errMsg
                     )
                 )
             )
-            Result.retry()
+            if (runAttemptCount < 3) Result.retry() else Result.failure()
         }
-    }
-
-    private fun sendNotification(context: Context, count: Int) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) return
-        }
-
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Aggiornamenti Feed",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Notifiche per nuovi articoli e post su Flusso2"
-            }
-            manager.createNotificationChannel(channel)
-        }
-
-        val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            context,
-            0,
-            intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        val message = if (count == 1) {
-            "C'è 1 nuovo contenuto disponibile!"
-        } else {
-            "Ci sono $count nuovi contenuti disponibili!"
-        }
-
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_flusso)
-            .setContentTitle("Nuovi aggiornamenti su Flusso2")
-            .setContentText(message)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
-            .build()
-
-        manager.notify(1001, notification)
-    }
-
-    companion object {
-        private const val CHANNEL_ID = "flusso2_feed_updates"
     }
 }
 
 object BackgroundSyncScheduler {
     private const val WORK_NAME = "flusso2_periodic_sync"
+    private const val ONE_TIME_WORK_NAME = "flusso2_immediate_sync"
 
-    fun schedule(context: Context, intervalMinutes: Int) {
+    fun schedule(
+        context: Context,
+        intervalMinutes: Int,
+        replaceExisting: Boolean = false
+    ) {
         val wm = WorkManager.getInstance(context.applicationContext)
         if (intervalMinutes <= 0) {
             wm.cancelUniqueWork(WORK_NAME)
@@ -157,13 +120,40 @@ object BackgroundSyncScheduler {
             TimeUnit.MINUTES
         )
             .setConstraints(constraints)
+            .setBackoffCriteria(
+                BackoffPolicy.EXPONENTIAL,
+                15,
+                TimeUnit.MINUTES
+            )
             .build()
 
-        wm.enqueueUniquePeriodicWork(
-            WORK_NAME,
-            ExistingPeriodicWorkPolicy.UPDATE,
-            request
+        val policy = if (replaceExisting) {
+            ExistingPeriodicWorkPolicy.UPDATE
+        } else {
+            ExistingPeriodicWorkPolicy.KEEP
+        }
+
+        wm.enqueueUniquePeriodicWork(WORK_NAME, policy, request)
+        FlussoLogger.info(
+            "WorkManager",
+            "Background sync scheduled every $effectiveMinutes min (policy=${policy.name})"
         )
-        FlussoLogger.info("WorkManager", "Background sync scheduled every $effectiveMinutes minutes")
+    }
+
+    fun runNow(context: Context) {
+        val wm = WorkManager.getInstance(context.applicationContext)
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val request = OneTimeWorkRequestBuilder<BackgroundSyncWorker>()
+            .setConstraints(constraints)
+            .setBackoffCriteria(
+                BackoffPolicy.EXPONENTIAL,
+                10,
+                TimeUnit.SECONDS
+            )
+            .build()
+        wm.enqueueUniqueWork(ONE_TIME_WORK_NAME, ExistingWorkPolicy.KEEP, request)
+        FlussoLogger.info("WorkManager", "Immediate background sync enqueued")
     }
 }

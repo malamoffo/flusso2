@@ -82,6 +82,9 @@ interface ArticleDao {
     @Query("SELECT * FROM articles")
     suspend fun getAll(): List<ArticleEntity>
 
+    @Query("SELECT * FROM articles ORDER BY pubDate DESC, id DESC LIMIT :limit")
+    suspend fun getLatest(limit: Int): List<ArticleEntity>
+
     @Query("SELECT * FROM articles WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): ArticleEntity?
 

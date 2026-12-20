@@ -63,14 +63,14 @@ export const RedditPostCard: React.FC<RedditPostCardProps> = memo(({ post, scrol
               e.stopPropagation();
               onImageClick(safeImage);
             }}
-            className="relative overflow-hidden w-full rounded-2xl bg-black/30 border border-white/10 aspect-[16/9] min-h-[160px] max-h-[300px]"
+            className="relative overflow-hidden w-full rounded-2xl bg-black/30 border border-white/10"
           >
             <img
               src={safeImage}
               alt=""
               loading="lazy"
               referrerPolicy="no-referrer"
-              className="w-full h-full object-cover block rounded-[inherit]"
+              className="w-full h-auto block rounded-[inherit]"
             />
           </div>
         )}

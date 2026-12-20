@@ -1,0 +1,30 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Matches foreground geometry inside the 66dp safe zone for Android 13+ themed icons -->
+    <group
+        android:translateX="0.75"
+        android:translateY="-0.75">
+
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M44,64m-3.8,0a3.8,3.8 0,1 1,7.6 0a3.8,3.8 0,1 1,-7.6 0" />
+
+        <path
+            android:fillColor="@android:color/transparent"
+            android:pathData="M41.5,53A13.5,13.5 0,0 1,55 66.5"
+            android:strokeWidth="4.6"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round" />
+
+        <path
+            android:fillColor="@android:color/transparent"
+            android:pathData="M41.5,43A23.5,23.5 0,0 1,65 66.5"
+            android:strokeWidth="4.6"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round" />
+    </group>
+</vector>

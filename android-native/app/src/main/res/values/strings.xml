@@ -1,3 +1,6 @@
 <resources>
     <string name="app_name">Flusso2</string>
+    <string name="widget_description">Ultimi articoli aggiornati dai tuoi feed RSS</string>
+    <string name="widget_empty">Nessun articolo recente. Tocca per aprire o premi aggiorna.</string>
+    <string name="widget_refresh">Aggiorna feed</string>
 </resources>
