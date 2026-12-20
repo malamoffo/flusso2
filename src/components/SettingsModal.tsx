@@ -24,7 +24,6 @@ import {
   Search,
   ShieldCheck,
   Sliders,
-  Terminal,
   Trash2,
   Upload,
   X,
@@ -32,7 +31,6 @@ import {
 import { AppSettings, Article, Feed, RedditPost, Subreddit } from '../types';
 import { downloadFile, exportJsonBackup, exportOpml, parseOpml } from '../utils/backupEngine';
 import { proxyFetch } from '../services/rssEngine';
-import { ConsoleLogsModal } from './ConsoleLogsModal';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -111,7 +109,6 @@ export function SettingsModal({
   const [xmlSearch, setXmlSearch] = useState('');
   const [xmlCopied, setXmlCopied] = useState(false);
 
-  const [isConsoleLogsOpen, setIsConsoleLogsOpen] = useState(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<{
     hasUpdate: boolean;
@@ -999,13 +996,6 @@ export function SettingsModal({
                       <p className="text-xs text-gray-400 leading-relaxed">
                         Flusso2 è un lettore RSS e Reddit mobile-first focalizzato su prestazioni, OLED Pure Black, Reader Mode completo con estrazione testo/immagini e backup OPML/JSON.
                       </p>
-                      <button
-                        onClick={() => setIsConsoleLogsOpen(true)}
-                        className="w-full flex items-center justify-center gap-2 p-3 rounded-xl bg-black border border-white/10 text-gray-300 hover:text-white text-xs font-bold uppercase tracking-wider cursor-pointer"
-                      >
-                        <Terminal className="w-4 h-4 text-indigo-400" />
-                        View Console Logs
-                      </button>
                     </div>
 
                     {errorLogs.length > 0 && (
@@ -1049,12 +1039,6 @@ export function SettingsModal({
       )}
 
       </AnimatePresence>
-
-      {/* Embedded Console Logs Modal */}
-      <ConsoleLogsModal
-        isOpen={isConsoleLogsOpen}
-        onClose={() => setIsConsoleLogsOpen(false)}
-      />
     </>
   );
 }

@@ -28,7 +28,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -114,7 +114,7 @@ fun RedditPostCard(
                         .background(Color.Black.copy(alpha = 0.3f))
                         .border(1.dp, Color.White.copy(alpha = 0.1f), RedditImageShape)
                         .clickable { onImageClick(post.imageUrl) }
-                        .onPlaced { coords ->
+                        .onGloballyPositioned { coords ->
                             val height = coords.size.height.toFloat()
                             imageHeightPx = height
                             imageCenterY = coords.positionInRoot().y + height * 0.5f
@@ -129,12 +129,13 @@ fun RedditPostCard(
                             .wrapContentHeight()
                             .graphicsLayer {
                                 val viewportH = hostView.height.toFloat().coerceAtLeast(1f)
-                                val progress = ((imageCenterY - viewportH * 0.5f) / (viewportH * 0.65f))
+                                val travelRange = ((viewportH + imageHeightPx) * 0.5f).coerceAtLeast(1f)
+                                val progress = ((imageCenterY - viewportH * 0.5f) / travelRange)
                                     .coerceIn(-1f, 1f)
-                                // 3.5% max drift paired with 1.08x scale prevents empty edges for any image height
-                                val maxShift = imageHeightPx * 0.035f
-                                scaleX = 1.08f
-                                scaleY = 1.08f
+                                // 7.5% max drift paired with 1.17x scale (+8.5% bleed) gives visible smooth parallax with zero gaps
+                                val maxShift = imageHeightPx * 0.075f
+                                scaleX = 1.17f
+                                scaleY = 1.17f
                                 translationY = -progress * maxShift
                             }
                     )

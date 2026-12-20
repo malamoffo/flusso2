@@ -1,5 +1,7 @@
 package com.flusso.app.ui.screens
 
+import android.graphics.RenderEffect as AndroidRenderEffect
+import android.graphics.Shader
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -70,6 +72,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -264,7 +267,6 @@ fun MainShellScreen(
     BackHandler {
         when {
             uiState.selectedImageUrl != null -> viewModel.closeImageViewer()
-            uiState.isConsoleLogsOpen -> viewModel.setConsoleLogsOpen(false)
             uiState.selectedRedditPost != null -> viewModel.closeRedditPost()
             uiState.selectedArticle != null -> viewModel.closeArticle()
             uiState.isAddSubredditDialogOpen -> viewModel.setAddSubredditDialogOpen(false)
@@ -292,8 +294,7 @@ fun MainShellScreen(
     val hasModalOverlay = uiState.isSettingsOpen ||
         uiState.isMarkAllDialogOpen ||
         uiState.isAddFeedDialogOpen ||
-        uiState.isAddSubredditDialogOpen ||
-        uiState.isConsoleLogsOpen
+        uiState.isAddSubredditDialogOpen
     val modalBlurModifier = if (hasModalOverlay && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         Modifier.blur(16.dp)
     } else {
@@ -623,17 +624,8 @@ fun MainShellScreen(
                 onImportOpml = viewModel::importOpml,
                 onImportJsonBackup = viewModel::importJsonBackup,
                 onCheckUpdates = viewModel::checkForUpdates,
-                onOpenConsoleLogs = { viewModel.setConsoleLogsOpen(true) },
                 onClearErrorLogs = viewModel::clearRefreshErrorLogs,
                 onClearStatusNotice = viewModel::clearStatusNotice
-            )
-        }
-
-        if (uiState.isConsoleLogsOpen) {
-            ConsoleLogsModal(
-                logs = uiState.consoleLogs,
-                onClearLogs = viewModel::clearConsoleLogs,
-                onDismiss = { viewModel.setConsoleLogsOpen(false) }
             )
         }
 
@@ -784,10 +776,11 @@ private fun ArticleSectionList(
 private fun Modifier.scrollFadeItem(
     listState: LazyListState,
     itemKey: Any,
-    bottomObstruction: Dp = 96.dp
+    bottomObstruction: Dp = 92.dp
 ): Modifier = graphicsLayer {
     val layoutInfo = listState.layoutInfo
     val visibleItems = layoutInfo.visibleItemsInfo
+    var isExitingTop = false
     val rawVisibility = if (visibleItems.isEmpty()) {
         1f
     } else {
@@ -795,25 +788,42 @@ private fun Modifier.scrollFadeItem(
         if (itemInfo == null || itemInfo.size <= 0) {
             0f
         } else {
-            val topInsetPx = 6.dp.toPx().toInt()
-            val bottomObstructionPx = bottomObstruction.toPx().toInt()
+            val topInsetPx = 10.dp.toPx()
+            val bottomObstructionPx = bottomObstruction.toPx()
             val effectiveStart = layoutInfo.viewportStartOffset + topInsetPx
             val effectiveEnd = (layoutInfo.viewportEndOffset - bottomObstructionPx)
-                .coerceAtLeast(effectiveStart + 1)
-            val itemTop = itemInfo.offset
-            val itemBottom = itemInfo.offset + itemInfo.size
-            val visibleTop = maxOf(itemTop, effectiveStart)
-            val visibleBottom = minOf(itemBottom, effectiveEnd)
-            val visiblePx = (visibleBottom - visibleTop).coerceAtLeast(0)
-            val fadeZone = minOf(180.dp.toPx(), itemInfo.size * 0.62f).coerceAtLeast(1f)
-            (visiblePx / fadeZone).coerceIn(0f, 1f)
+                .coerceAtLeast(effectiveStart + 1f)
+            val itemTop = itemInfo.offset.toFloat()
+            val itemBottom = (itemInfo.offset + itemInfo.size).toFloat()
+            val fadeZone = minOf(200.dp.toPx(), itemInfo.size * 0.65f).coerceAtLeast(1f)
+            val topVis = ((itemBottom - effectiveStart) / fadeZone).coerceIn(0f, 1f)
+            val bottomVis = ((effectiveEnd - itemTop) / fadeZone).coerceIn(0f, 1f)
+            isExitingTop = topVis < bottomVis
+            minOf(topVis, bottomVis)
         }
     }
-    val easedVisibility = rawVisibility * rawVisibility * (3f - 2f * rawVisibility)
-    alpha = easedVisibility
-    val scale = 0.91f + (0.09f * easedVisibility)
+    val eased = rawVisibility * rawVisibility * (3f - 2f * rawVisibility)
+    alpha = eased
+    val scale = 0.90f + (0.10f * eased)
     scaleX = scale
     scaleY = scale
+    translationY = if (eased >= 0.999f) {
+        0f
+    } else {
+        (1f - eased) * (if (isExitingTop) -12.dp.toPx() else 12.dp.toPx())
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val blurPx = ((1f - eased) * 11f).toInt().toFloat()
+        renderEffect = if (blurPx >= 1f) {
+            AndroidRenderEffect.createBlurEffect(
+                blurPx,
+                blurPx,
+                Shader.TileMode.CLAMP
+            ).asComposeRenderEffect()
+        } else {
+            null
+        }
+    }
 }
 
 @Composable

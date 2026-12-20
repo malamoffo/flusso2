@@ -4,6 +4,7 @@ import { Star } from 'lucide-react';
 import { Article } from '../types';
 import { getSafeUrl } from '../services/rssEngine';
 import { ParallaxCardImage } from './ParallaxCardImage';
+import { ScrollFadeCard } from './ScrollFadeCard';
 
 interface RssArticleCardProps {
   article: Article;
@@ -165,16 +166,8 @@ export const RssArticleCard = React.memo(function RssArticleCard({
   const safeImageUrl = !imgFailed ? getSafeUrl(article.imageUrl) : '';
 
   return (
-    <motion.div
-      initial={{ opacity: 0, scale: 0.92, y: 12 }}
-      whileInView={{ opacity: 1, scale: 1, y: 0 }}
-      viewport={{
-        once: false,
-        root: scrollRootRef,
-        amount: 0.14,
-        margin: '-8px 0px -48px 0px',
-      }}
-      transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
+    <ScrollFadeCard
+      scrollRootRef={scrollRootRef}
       data-saved-article-id={isSavedSection ? article.id : undefined}
       data-inbox-article-id={!isSavedSection ? article.id : undefined}
       className="relative w-full"
@@ -285,6 +278,6 @@ export const RssArticleCard = React.memo(function RssArticleCard({
           </div>
         </article>
       </div>
-    </motion.div>
+    </ScrollFadeCard>
   );
 });

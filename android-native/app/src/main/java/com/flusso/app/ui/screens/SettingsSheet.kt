@@ -61,7 +61,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.Button
@@ -149,7 +148,6 @@ fun SettingsSheet(
     onImportOpml: (String, Boolean) -> Unit,
     onImportJsonBackup: (String, Boolean) -> Unit,
     onCheckUpdates: () -> Unit,
-    onOpenConsoleLogs: () -> Unit,
     onClearErrorLogs: () -> Unit,
     onClearStatusNotice: () -> Unit
 ) {
@@ -894,7 +892,6 @@ fun SettingsSheet(
                         errorLogs = errorLogs,
                         onCheckUpdates = onCheckUpdates,
                         onOpenReleaseUrl = { url -> BrowserHelper.openInCustomTab(context, url, accentColor) },
-                        onOpenConsoleLogs = onOpenConsoleLogs,
                         onClearErrorLogs = onClearErrorLogs,
                         onOpenGithub = {
                             context.startActivity(
@@ -1405,7 +1402,6 @@ private fun AboutSettingsPanel(
     errorLogs: List<RefreshLogEntity>,
     onCheckUpdates: () -> Unit,
     onOpenReleaseUrl: (String) -> Unit,
-    onOpenConsoleLogs: () -> Unit,
     onClearErrorLogs: () -> Unit,
     onOpenGithub: () -> Unit
 ) {
@@ -1521,15 +1517,6 @@ private fun AboutSettingsPanel(
                 fontSize = 13.sp,
                 lineHeight = 19.sp
             )
-            Button(
-                onClick = onOpenConsoleLogs,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF111827)),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Rounded.Terminal, contentDescription = null, tint = Color(0xFFD1D5DB), modifier = Modifier.size(16.dp))
-                Text(" VIEW CONSOLE LOGS", color = Color(0xFFD1D5DB), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            }
         }
 
         if (errorLogs.isNotEmpty()) {

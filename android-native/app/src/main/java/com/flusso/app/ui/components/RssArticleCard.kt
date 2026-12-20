@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,7 +48,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
@@ -96,6 +97,8 @@ fun RssArticleCard(
     val hostView = LocalView.current
     val holdProgress = remember(article.id) { Animatable(0f) }
     var longPressHandled by remember(article.id) { mutableStateOf(false) }
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnToggleFavorite by rememberUpdatedState(onToggleFavorite)
     var imageCenterY by remember(article.id) { mutableFloatStateOf(0f) }
     var imageHeightPx by remember(article.id) { mutableFloatStateOf(0f) }
 
@@ -216,7 +219,7 @@ fun RssArticleCard(
                                 )
                                 longPressHandled = true
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onToggleFavorite()
+                                currentOnToggleFavorite()
                             }
                             tryAwaitRelease()
                             holdJob.cancel()
@@ -229,7 +232,7 @@ fun RssArticleCard(
                         },
                         onTap = {
                             if (!longPressHandled) {
-                                onClick()
+                                currentOnClick()
                             }
                         }
                     )
@@ -251,7 +254,7 @@ fun RssArticleCard(
                         .clip(ImageShape)
                         .background(Color.Black.copy(alpha = 0.35f))
                         .border(1.dp, Color.White.copy(alpha = 0.1f), ImageShape)
-                        .onPlaced { coords ->
+                        .onGloballyPositioned { coords ->
                             val height = coords.size.height.toFloat()
                             imageHeightPx = height
                             imageCenterY = coords.positionInRoot().y + height * 0.5f
@@ -266,12 +269,13 @@ fun RssArticleCard(
                             .wrapContentHeight()
                             .graphicsLayer {
                                 val viewportH = hostView.height.toFloat().coerceAtLeast(1f)
-                                val progress = ((imageCenterY - viewportH * 0.5f) / (viewportH * 0.65f))
+                                val travelRange = ((viewportH + imageHeightPx) * 0.5f).coerceAtLeast(1f)
+                                val progress = ((imageCenterY - viewportH * 0.5f) / travelRange)
                                     .coerceIn(-1f, 1f)
-                                // 3.5% max drift paired with 1.08x scale prevents empty edges for any image height
-                                val maxShift = imageHeightPx * 0.035f
-                                scaleX = 1.08f
-                                scaleY = 1.08f
+                                // 7.5% max drift paired with 1.17x scale (+8.5% bleed) gives visible smooth parallax with zero gaps
+                                val maxShift = imageHeightPx * 0.075f
+                                scaleX = 1.17f
+                                scaleY = 1.17f
                                 translationY = -progress * maxShift
                             }
                     )

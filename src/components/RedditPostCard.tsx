@@ -1,9 +1,9 @@
 import React, { memo } from 'react';
-import { motion } from 'motion/react';
 import { MessageSquare } from 'lucide-react';
 import { getSafeUrl } from '../services/rssEngine';
 import { RedditPost } from '../types';
 import { ParallaxCardImage } from './ParallaxCardImage';
+import { ScrollFadeCard } from './ScrollFadeCard';
 
 interface RedditPostCardProps {
   post: RedditPost;
@@ -31,16 +31,8 @@ export const RedditPostCard: React.FC<RedditPostCardProps> = memo(({ post, scrol
   const safeImage = getSafeUrl(post.imageUrl);
 
   return (
-    <motion.div
-      initial={{ opacity: 0, scale: 0.92, y: 12 }}
-      whileInView={{ opacity: 1, scale: 1, y: 0 }}
-      viewport={{
-        once: false,
-        root: scrollRootRef,
-        amount: 0.14,
-        margin: '-8px 0px -48px 0px',
-      }}
-      transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
+    <ScrollFadeCard
+      scrollRootRef={scrollRootRef}
       data-reddit-post-id={post.id}
       className={`relative w-full ${isUnread ? 'z-20' : 'z-10'}`}
     >
@@ -97,6 +89,6 @@ export const RedditPostCard: React.FC<RedditPostCardProps> = memo(({ post, scrol
           </span>
         </div>
       </article>
-    </motion.div>
+    </ScrollFadeCard>
   );
 });

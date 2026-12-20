@@ -24,8 +24,6 @@ import com.flusso.app.ui.model.EvidenzaFilter
 import com.flusso.app.ui.model.FlussoSection
 import com.flusso.app.ui.model.RedditSort
 import com.flusso.app.ui.model.RefreshProgress
-import com.flusso.app.util.ConsoleLogEntry
-import com.flusso.app.util.FlussoLogger
 import com.flusso.app.widget.FlussoLatestWidgetProvider
 import com.flusso.app.worker.BackgroundSyncScheduler
 import kotlinx.coroutines.Dispatchers
@@ -78,8 +76,6 @@ data class FlussoUiState(
     val articleCountByFeed: Map<String, Int> = emptyMap(),
     val latestPubDateByFeed: Map<String, Long> = emptyMap(),
     val errorLogs: List<RefreshLogEntity> = emptyList(),
-    val consoleLogs: List<ConsoleLogEntry> = emptyList(),
-    val isConsoleLogsOpen: Boolean = false,
     val updateCheckResult: UpdateCheckResult? = null,
     val isCheckingUpdates: Boolean = false,
     val xmlViewerContent: String? = null,
@@ -121,7 +117,6 @@ private data class ReaderUiInputs(
 )
 
 private data class SettingsUiInputs(
-    val isConsoleLogsOpen: Boolean = false,
     val updateCheckResult: UpdateCheckResult? = null,
     val isCheckingUpdates: Boolean = false,
     val xmlViewerContent: String? = null,
@@ -193,14 +188,12 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
     private val diagnosticsFlow = combine(
         db.settingsDao().observeSettings(),
         db.refreshLogDao().observeLogs(),
-        FlussoLogger.logs,
         settingsInputs
-    ) { storedSettings, refreshLogs, consoleLogs, extra ->
+    ) { storedSettings, refreshLogs, extra ->
         val normalized = normalizeSettings(storedSettings ?: SettingsEntity())
         DiagnosticsSnapshot(
             settings = normalized,
             errorLogs = refreshLogs.filter { it.status == "error" },
-            consoleLogs = consoleLogs,
             extra = extra
         )
     }.flowOn(Dispatchers.Default)
@@ -311,8 +304,6 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
             articleCountByFeed = data.articleCountByFeed,
             latestPubDateByFeed = data.latestPubDateByFeed,
             errorLogs = diag.errorLogs,
-            consoleLogs = diag.consoleLogs,
-            isConsoleLogsOpen = diag.extra.isConsoleLogsOpen,
             updateCheckResult = diag.extra.updateCheckResult,
             isCheckingUpdates = diag.extra.isCheckingUpdates,
             xmlViewerContent = diag.extra.xmlViewerContent,
@@ -854,16 +845,8 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun setConsoleLogsOpen(open: Boolean) {
-        settingsInputs.value = settingsInputs.value.copy(isConsoleLogsOpen = open)
-    }
-
     fun clearRefreshErrorLogs() {
         viewModelScope.launch { db.refreshLogDao().clear() }
-    }
-
-    fun clearConsoleLogs() {
-        FlussoLogger.clear()
     }
 }
 
@@ -884,6 +867,5 @@ private data class DataSnapshot(
 private data class DiagnosticsSnapshot(
     val settings: SettingsEntity,
     val errorLogs: List<RefreshLogEntity>,
-    val consoleLogs: List<ConsoleLogEntry>,
     val extra: SettingsUiInputs
 )

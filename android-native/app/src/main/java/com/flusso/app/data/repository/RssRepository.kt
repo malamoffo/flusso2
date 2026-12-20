@@ -162,7 +162,8 @@ class RssRepository(private val db: FlussoDatabase) {
     }
 
     suspend fun toggleFavorite(article: ArticleEntity) = withContext(Dispatchers.IO) {
-        db.articleDao().setFavorite(article.id, !article.isFavorite)
+        val current = db.articleDao().getById(article.id) ?: article
+        db.articleDao().setFavorite(current.id, !current.isFavorite)
     }
 
     suspend fun markAllAsRead() = withContext(Dispatchers.IO) {
