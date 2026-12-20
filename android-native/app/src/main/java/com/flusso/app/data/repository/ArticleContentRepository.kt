@@ -25,13 +25,20 @@ class ArticleContentRepository(private val db: FlussoDatabase) {
             """related|related-posts|related-articles|related-stories|related-links|related-content|jp-relatedposts|""" +
             """more-stories|more-articles|more-from|read-next|read-more|also-read|you-might-like|recommended|trending|popular-posts|most-read|most-popular|popular-widget|top-stories|recirculation|bottom-recirc|further-reading|""" +
             """leggi-anche|potrebbe-interessarti|articoli-correlati|notizie-correlate|correlati|""" +
-            """newsletter|subscribe|signup|sign-up|paywall|membership-wall|piano-offer|promo|promo-box|promotion|""" +
+            """newsletter-signup|newsletter-form|newsletter-box|newsletter-cta|newsletter-banner|newsletter-popup|newsletter-widget|newsletter-card|newsletter-subscribe|newsletter-embed|newsletter-colophon|cta--newsletter|subscribe|subscribe-box|subscribe-form|subscribe-widget|subscribe-cta|signup|sign-up|signup-box|signup-form|signup-widget|paywall|membership-wall|piano-offer|promo|promo-box|promotion|""" +
             """sharedaddy|share-buttons|share-bar|share-links|social-share|social-links|follow-us|follow-topics?|follow-authors?|follow-widget|author-follow|addthis|sharethis|""" +
             """sidebar|breadcrumb|breadcrumbs|tag-list|post-tags|article-tags|author-bio|author-box|author-card|article-footer|entry-footer|post-footer|story-footer|""" +
             """cookie-banner|cookie-consent|gdpr|masthead|site-header|site-footer|nav-links|pagination|post-navigation|prev-next|""" +
-            """widget|popup|modal|drawer|sr-only|visually-hidden|screen-reader-text)(?:$|[\s_-])""",
+            """widget|popup|modal|drawer|sr-only|visually-hidden|screen-reader-text|ampimg|canary-link)(?:$|[\s_-])""",
         RegexOption.IGNORE_CASE
     )
+
+    private val contentContainerProtectRegex = Regex(
+        """(?:^|[\s_-])(newsletter-container|newsletter-body|newsletter-content|newsletter-wrapper|newsletter-article|newsletter-post|newsletter-main|newsletter-email|article-body|article-content|entry-content|post-content)(?:$|[\s_-])""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val hiddenStyleRegex = Regex("""display\s*:\s*none|visibility\s*:\s*hidden""", RegexOption.IGNORE_CASE)
 
     private val boilerplateTextRegex = Regex(
         """^(leggi anche|potrebbe interessarti|continua a leggere|articoli correlati|notizie correlate|ti potrebbe interessare|""" +
@@ -54,7 +61,7 @@ class ArticleContentRepository(private val db: FlussoDatabase) {
     )
 
     private val staleNoiseMarkerRegex = Regex(
-        """follow topics and authors|advertiser content from|this is the title for the native ad|\bmost popular\b|where to buy:|sign up to get the best deals|posts from this author will be added""",
+        """follow topics and authors|advertiser content from|this is the title for the native ad|\bmost popular\b|where to buy:|sign up to get the best deals|posts from this author will be added|kill the newsletter!\s*feed settings""",
         RegexOption.IGNORE_CASE
     )
 
@@ -66,11 +73,16 @@ class ArticleContentRepository(private val db: FlussoDatabase) {
             val articleHost = runCatching { java.net.URI(article.link).host }.getOrNull().orEmpty()
             val isTheVergeArticle = articleHost.equals("theverge.com", ignoreCase = true) ||
                 articleHost.endsWith(".theverge.com", ignoreCase = true)
+            val isKillTheNewsletterArticle = articleHost.equals("kill-the-newsletter.com", ignoreCase = true) ||
+                articleHost.endsWith(".kill-the-newsletter.com", ignoreCase = true)
             val isStaleVergeCache = isTheVergeArticle &&
                 cached != null && nonParagraphHtmlRegex.containsMatchIn(cached.contentHtml)
+            val isStaleNewsletterCache = isKillTheNewsletterArticle &&
+                cached != null && cached.textContent.length < 300
             if (cached != null && cached.isScraped && cached.contentHtml.length > 120 &&
                 !staleNoiseMarkerRegex.containsMatchIn(cached.textContent) &&
-                !isStaleVergeCache
+                !isStaleVergeCache &&
+                !isStaleNewsletterCache
             ) {
                 return@withContext cached
             }
@@ -110,8 +122,8 @@ class ArticleContentRepository(private val db: FlussoDatabase) {
     private fun isNoiseElement(el: Element): Boolean {
         val tag = el.tagName().lowercase()
         if (tag == "body" || tag == "html") return false
-        val role = el.attr("role").lowercase()
-        if (role in setOf("complementary", "banner", "navigation", "contentinfo", "dialog", "search", "menubar", "toolbar")) {
+        val style = el.attr("style")
+        if (style.isNotBlank() && hiddenStyleRegex.containsMatchIn(style)) {
             return true
         }
         val descriptor = buildString {
@@ -125,14 +137,42 @@ class ArticleContentRepository(private val db: FlussoDatabase) {
             append(' ')
             append(el.attr("aria-label"))
         }
+        if (descriptor.isNotBlank() && contentContainerProtectRegex.containsMatchIn(descriptor)) {
+            return false
+        }
+        val role = el.attr("role").lowercase()
+        if (role in setOf("complementary", "banner", "navigation", "contentinfo", "dialog", "search", "menubar", "toolbar")) {
+            return true
+        }
         return descriptor.isNotBlank() && noiseAttrTokenRegex.containsMatchIn(descriptor)
+    }
+
+    private fun stripKillTheNewsletterFooter(root: Element) {
+        val ktnLinks = root.select("""a[href*="kill-the-newsletter.com/feeds/"]""").filter { a ->
+            val txt = cleanPlainText(a.text())
+            txt.contains("kill the newsletter", ignoreCase = true) &&
+                txt.contains("feed settings", ignoreCase = true)
+        }
+        if (ktnLinks.isEmpty()) return
+        if (cleanPlainText(root.text()).length < 120) return
+
+        for (a in ktnLinks) {
+            val container = a.closest("p") ?: a.closest("small") ?: a
+            val prev = container.previousElementSibling()
+            if (prev != null && prev.tagName().equals("hr", ignoreCase = true)) {
+                prev.remove()
+            }
+            if (container.parent() != null) {
+                container.remove()
+            }
+        }
     }
 
     private fun stripExternalSections(root: Element) {
         root.select(
             "script, style, nav, footer, aside, header, noscript, form, button, input, select, textarea, template, svg, canvas, iframe, object, embed, " +
                 "[hidden], [aria-hidden=true], [role=complementary], [role=banner], [role=navigation], [role=contentinfo], [role=dialog], [role=search], " +
-                ".wp-block-latest-posts, .wp-block-tag-cloud"
+                ".wp-block-latest-posts, .wp-block-tag-cloud, .ampimg, .canary-link"
         ).remove()
 
         val toRemove = ArrayList<Element>()
@@ -147,6 +187,8 @@ class ArticleContentRepository(private val db: FlussoDatabase) {
                 el.remove()
             }
         }
+
+        stripKillTheNewsletterFooter(root)
     }
 
     private fun extractReadableContent(rawHtml: String, article: ArticleEntity): ArticleContentEntity? {
@@ -200,7 +242,7 @@ class ArticleContentRepository(private val db: FlussoDatabase) {
             }
         }
 
-        val semanticSelector = "[itemprop=articleBody], .article-body, .article-content, .entry-content, .post-content, .story-body, .post-body, .article__body, .story__body"
+        val semanticSelector = "[itemprop=articleBody], .article-body, .article-content, .entry-content, .post-content, .story-body, .post-body, .article__body, .story__body, .newsletter-body, .newsletter-content"
         val candidates = doc.select("article, main, [role=main], $semanticSelector, div, section")
 
         var bestElement: Element? = null

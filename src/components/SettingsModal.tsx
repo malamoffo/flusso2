@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
@@ -119,6 +119,41 @@ export function SettingsModal({
     releaseNotes?: string;
     releaseUrl?: string;
   } | null>(null);
+
+  const [viewportInfo, setViewportInfo] = useState<{ bottomInset: number; availableHeight: number | null }>({
+    bottomInset: 0,
+    availableHeight: null,
+  });
+
+  useEffect(() => {
+    if (!isOpen) {
+      setViewportInfo({ bottomInset: 0, availableHeight: null });
+      return;
+    }
+
+    const vv = window.visualViewport;
+    if (!vv) return;
+
+    const updateViewport = () => {
+      const keyboardHeight = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+      if (keyboardHeight > 60) {
+        setViewportInfo({
+          bottomInset: keyboardHeight,
+          availableHeight: Math.round(vv.height),
+        });
+      } else {
+        setViewportInfo({ bottomInset: 0, availableHeight: null });
+      }
+    };
+
+    updateViewport();
+    vv.addEventListener('resize', updateViewport);
+    vv.addEventListener('scroll', updateViewport);
+    return () => {
+      vv.removeEventListener('resize', updateViewport);
+      vv.removeEventListener('scroll', updateViewport);
+    };
+  }, [isOpen]);
 
   const selectedFeed = useMemo(() => feeds.find((f) => f.id === selectedFeedId), [feeds, selectedFeedId]);
 
@@ -266,14 +301,20 @@ export function SettingsModal({
         {isOpen && (
           <div
             key="settings-modal-overlay"
-            className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-md transform-gpu will-change-[backdrop-filter]"
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-md transform-gpu will-change-[backdrop-filter] transition-[bottom] duration-200 ease-out"
+            style={viewportInfo.bottomInset > 0 ? { bottom: `${viewportInfo.bottomInset}px` } : undefined}
           >
           <motion.div
             initial={{ y: '100%', opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: '100%', opacity: 0 }}
             transition={{ type: 'spring', damping: 26, stiffness: 240 }}
-            className="w-full max-w-lg max-h-[60vh] sm:max-h-[66vh] bg-zinc-950/95 border-t border-white/15 rounded-t-[32px] flex flex-col overflow-hidden shadow-2xl backdrop-blur-2xl text-white transform-gpu will-change-[backdrop-filter]"
+            className="w-full max-w-lg max-h-[60vh] sm:max-h-[66vh] bg-zinc-950/95 border-t border-white/15 rounded-t-[32px] flex flex-col overflow-hidden shadow-2xl backdrop-blur-2xl text-white transform-gpu will-change-[backdrop-filter] transition-[max-height] duration-200 ease-out"
+            style={
+              viewportInfo.availableHeight !== null
+                ? { maxHeight: `${Math.max(240, viewportInfo.availableHeight - 16)}px` }
+                : undefined
+            }
           >
             {/* Header */}
             <div className="sticky top-0 z-20 flex items-center justify-between p-5 border-b border-white/5 bg-zinc-950/90 backdrop-blur-xl shrink-0">
@@ -340,7 +381,7 @@ export function SettingsModal({
             />
 
             {/* Scrollable Body */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+            <div className="flex-1 overflow-y-auto p-5 space-y-5 scroll-pb-6">
               {/* Selected Feed: XML Viewer */}
               {selectedFeed && showXml ? (
                 <div className="space-y-4">
@@ -379,6 +420,10 @@ export function SettingsModal({
                             placeholder="Cerca nel codice XML..."
                             value={xmlSearch}
                             onChange={(e) => setXmlSearch(e.target.value)}
+                            onFocus={(e) => {
+                              const el = e.currentTarget;
+                              setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'center' }), 180);
+                            }}
                             className="w-full pl-9 pr-3 py-2 bg-black border border-white/10 rounded-xl text-xs text-white outline-none focus:border-indigo-500"
                           />
                         </div>
@@ -464,6 +509,10 @@ export function SettingsModal({
                     <input
                       value={editTitle}
                       onChange={(e) => setEditTitle(e.target.value)}
+                      onFocus={(e) => {
+                        const el = e.currentTarget;
+                        setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'center' }), 180);
+                      }}
                       className="w-full p-3 rounded-xl border border-white/10 bg-black text-white text-sm outline-none focus:border-indigo-500"
                     />
                   </div>
@@ -475,6 +524,10 @@ export function SettingsModal({
                     <input
                       value={editUrl}
                       onChange={(e) => setEditUrl(e.target.value)}
+                      onFocus={(e) => {
+                        const el = e.currentTarget;
+                        setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'center' }), 180);
+                      }}
                       className="w-full p-3 rounded-xl border border-white/10 bg-black text-white text-sm outline-none focus:border-indigo-500"
                     />
                   </div>

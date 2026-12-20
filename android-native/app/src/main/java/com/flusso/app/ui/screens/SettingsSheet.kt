@@ -8,6 +8,8 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,14 +19,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -80,6 +88,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -223,6 +232,14 @@ fun SettingsSheet(
     val sortedSubreddits = remember(subreddits) { subreddits.sortedBy { it.name.lowercase() } }
     val accentColor = FlussoColors.InboxIndigo
 
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    val sheetHeightFraction by animateFloatAsState(
+        targetValue = if (isImeVisible) 0.94f else 0.58f,
+        animationSpec = tween(durationMillis = 220),
+        label = "settingsSheetHeightFraction"
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -232,8 +249,10 @@ fun SettingsSheet(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .statusBarsPadding()
+                .imePadding()
                 .fillMaxWidth()
-                .fillMaxHeight(0.58f)
+                .fillMaxHeight(sheetHeightFraction)
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(Color(0xFF09090B).copy(alpha = 0.97f))
                 .border(
@@ -242,7 +261,7 @@ fun SettingsSheet(
                     shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
                 )
                 .clickable(enabled = false, onClick = {})
-                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))
         ) {
             // Sticky Header
             Row(
@@ -1230,6 +1249,7 @@ private fun FeedDetailsPanel(
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
         }
+        Spacer(modifier = Modifier.height(12.dp))
     }
 }
 
