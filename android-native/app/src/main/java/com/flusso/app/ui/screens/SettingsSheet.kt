@@ -5,8 +5,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.os.PowerManager
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -75,20 +73,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -114,8 +106,6 @@ import com.flusso.app.data.repository.UpdateCheckResult
 import com.flusso.app.ui.model.RefreshProgress
 import com.flusso.app.ui.theme.FlussoColors
 import com.flusso.app.util.BrowserHelper
-import com.flusso.app.util.FeedNotificationManager
-import com.flusso.app.worker.BackgroundSyncScheduler
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -993,60 +983,7 @@ private fun GeneralSettingsPanel(
     accentColor: Color,
     onUpdateSettings: ((SettingsEntity) -> SettingsEntity) -> Unit
 ) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val intervals = listOf(0 to "Manuale", 60 to "Ogni ora", 120 to "Ogni 2 ore", 240 to "Ogni 4 ore", 720 to "Ogni 12 ore", 1440 to "Ogni 24 ore")
-    val dateFmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()) }
-
-    var notificationsEnabled by remember { mutableStateOf(FeedNotificationManager.isEnabled(context)) }
-    var hasNotifPermission by remember { mutableStateOf(FeedNotificationManager.hasNotificationPermission(context)) }
-    var isIgnoringBatteryOpt by remember {
-        mutableStateOf(
-            runCatching {
-                val pm = context.getSystemService(PowerManager::class.java)
-                pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
-            }.getOrDefault(true)
-        )
-    }
-    var lastSyncTime by remember { mutableStateOf(FeedNotificationManager.getLastSyncTime(context)) }
-    var lastSyncStatus by remember { mutableStateOf(FeedNotificationManager.getLastSyncStatus(context)) }
-    var feedbackMessage by remember { mutableStateOf<String?>(null) }
-
-    val notifPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { _ ->
-        hasNotifPermission = FeedNotificationManager.hasNotificationPermission(context)
-        if (hasNotifPermission) {
-            notificationsEnabled = true
-            FeedNotificationManager.setEnabled(context, true)
-            feedbackMessage = "Notifiche abilitate!"
-        } else {
-            feedbackMessage = "Autorizzazione notifiche negata."
-        }
-    }
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasNotifPermission = FeedNotificationManager.hasNotificationPermission(context)
-                isIgnoringBatteryOpt = runCatching {
-                    val pm = context.getSystemService(PowerManager::class.java)
-                    pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
-                }.getOrDefault(true)
-                lastSyncTime = FeedNotificationManager.getLastSyncTime(context)
-                lastSyncStatus = FeedNotificationManager.getLastSyncStatus(context)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    LaunchedEffect(feedbackMessage) {
-        if (feedbackMessage != null) {
-            delay(3200)
-            feedbackMessage = null
-        }
-    }
 
     Column(
         modifier = Modifier
@@ -1055,19 +992,6 @@ private fun GeneralSettingsPanel(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        if (feedbackMessage != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(accentColor.copy(alpha = 0.2f))
-                    .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-            ) {
-                Text(feedbackMessage.orEmpty(), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            }
-        }
-
         // Background Sync
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("BACKGROUND SYNC (WORKMANAGER)", color = Color(0xFF9CA3AF), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
@@ -1087,198 +1011,7 @@ private fun GeneralSettingsPanel(
                     }
                 }
             }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF111827))
-                    .border(1.dp, Color(0xFF1F2937), RoundedCornerShape(16.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Ultimo sync in background", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = if (lastSyncTime > 0L) dateFmt.format(Date(lastSyncTime)) else "Mai eseguito",
-                            color = Color(0xFF9CA3AF),
-                            fontSize = 11.sp
-                        )
-                        if (!lastSyncStatus.isNullOrBlank()) {
-                            Text(
-                                text = lastSyncStatus.orEmpty(),
-                                color = if (lastSyncStatus?.startsWith("Errore") == true) Color(0xFFF87171) else Color(0xFF93C5FD),
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-                }
-                Button(
-                    onClick = {
-                        BackgroundSyncScheduler.runNow(context)
-                        feedbackMessage = "Sincronizzazione in background avviata…"
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    Text(" Sincronizza ora in background", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
         }
-
-        // Notifications
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("NOTIFICHE NUOVI FEED", color = Color(0xFF9CA3AF), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF111827))
-                    .border(1.dp, Color(0xFF1F2937), RoundedCornerShape(16.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Avvisa per nuovi articoli e post", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text(
-                            text = if (hasNotifPermission) "Autorizzazione concessa" else "Autorizzazione mancante",
-                            color = if (hasNotifPermission) Color(0xFF4ADE80) else Color(0xFFFACC15),
-                            fontSize = 11.sp
-                        )
-                    }
-                    Switch(
-                        checked = notificationsEnabled && hasNotifPermission,
-                        onCheckedChange = { checked ->
-                            if (checked && !hasNotifPermission) {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                    }
-                                    runCatching { context.startActivity(intent) }
-                                }
-                            } else {
-                                notificationsEnabled = checked
-                                FeedNotificationManager.setEnabled(context, checked)
-                            }
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = accentColor
-                        )
-                    )
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
-                        onClick = {
-                            if (!hasNotifPermission) {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                    }
-                                    runCatching { context.startActivity(intent) }
-                                }
-                            } else {
-                                val sent = FeedNotificationManager.showTestNotification(context)
-                                feedbackMessage = if (sent) "Notifica di test inviata!" else "Impossibile inviare la notifica."
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1F2937)),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = if (hasNotifPermission) "Test notifica" else "Concedi permesso",
-                            color = Color(0xFFE5E7EB),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    Button(
-                        onClick = {
-                            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                            }
-                            runCatching { context.startActivity(intent) }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1F2937)),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Impostazioni", color = Color(0xFFE5E7EB), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
-
-        // Battery optimization guidance for reliable background sync
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("OTTIMIZZAZIONE BATTERIA", color = Color(0xFF9CA3AF), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF111827))
-                    .border(
-                        1.dp,
-                        if (isIgnoringBatteryOpt) Color(0xFF1F2937) else Color(0xFFEAB308).copy(alpha = 0.35f),
-                        RoundedCornerShape(16.dp)
-                    )
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = if (isIgnoringBatteryOpt) {
-                        "Batteria senza restrizioni: il sync in background può essere eseguito regolarmente."
-                    } else {
-                        "L'ottimizzazione batteria è attiva: il telefono potrebbe sospendere o ritardare l'aggiornamento dei feed."
-                    },
-                    color = if (isIgnoringBatteryOpt) Color(0xFF9CA3AF) else Color(0xFFFEF08A),
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp
-                )
-                Button(
-                    onClick = {
-                        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                        runCatching { context.startActivity(intent) }
-                            .onFailure {
-                                val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                    data = Uri.parse("package:${context.packageName}")
-                                }
-                                runCatching { context.startActivity(fallback) }
-                            }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1F2937)),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = if (isIgnoringBatteryOpt) "Apri impostazioni batteria" else "Disattiva restrizioni batteria",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(12.dp))
     }
 }
 

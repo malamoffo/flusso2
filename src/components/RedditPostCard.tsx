@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { MessageSquare } from 'lucide-react';
 import { getSafeUrl } from '../services/rssEngine';
 import { RedditPost } from '../types';
+import { ParallaxCardImage } from './ParallaxCardImage';
 
 interface RedditPostCardProps {
   post: RedditPost;
@@ -58,21 +59,15 @@ export const RedditPostCard: React.FC<RedditPostCardProps> = memo(({ post, scrol
         )}
 
         {safeImage && (
-          <div
+          <ParallaxCardImage
+            src={safeImage}
+            scrollRootRef={scrollRootRef}
             onClick={(e) => {
               e.stopPropagation();
               onImageClick(safeImage);
             }}
-            className="relative overflow-hidden w-full rounded-2xl bg-black/30 border border-white/10"
-          >
-            <img
-              src={safeImage}
-              alt=""
-              loading="lazy"
-              referrerPolicy="no-referrer"
-              className="w-full h-auto block rounded-[inherit]"
-            />
-          </div>
+            imgClassName="rounded-[inherit]"
+          />
         )}
 
         <div className="flex items-center justify-between gap-2">

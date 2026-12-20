@@ -25,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -46,7 +47,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -89,8 +93,11 @@ fun RssArticleCard(
 ) {
     val platformContext = LocalPlatformContext.current
     val haptics = LocalHapticFeedback.current
+    val hostView = LocalView.current
     val holdProgress = remember(article.id) { Animatable(0f) }
     var longPressHandled by remember(article.id) { mutableStateOf(false) }
+    var imageCenterY by remember(article.id) { mutableFloatStateOf(0f) }
+    var imageHeightPx by remember(article.id) { mutableFloatStateOf(0f) }
 
     val borderPath = remember { Path() }
     val segmentPath = remember { Path() }
@@ -235,19 +242,40 @@ fun RssArticleCard(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Full uncropped hero image
+            // Full uncropped hero image with subtle scroll parallax
             if (heroImageRequest != null) {
-                AsyncImage(
-                    model = heroImageRequest,
-                    contentDescription = null,
-                    contentScale = ContentScale.FillWidth,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .wrapContentHeight()
                         .clip(ImageShape)
                         .background(Color.Black.copy(alpha = 0.35f))
                         .border(1.dp, Color.White.copy(alpha = 0.1f), ImageShape)
-                )
+                        .onPlaced { coords ->
+                            val height = coords.size.height.toFloat()
+                            imageHeightPx = height
+                            imageCenterY = coords.positionInRoot().y + height * 0.5f
+                        }
+                ) {
+                    AsyncImage(
+                        model = heroImageRequest,
+                        contentDescription = null,
+                        contentScale = ContentScale.FillWidth,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wrapContentHeight()
+                            .graphicsLayer {
+                                val viewportH = hostView.height.toFloat().coerceAtLeast(1f)
+                                val progress = ((imageCenterY - viewportH * 0.5f) / (viewportH * 0.65f))
+                                    .coerceIn(-1f, 1f)
+                                // 3.5% max drift paired with 1.08x scale prevents empty edges for any image height
+                                val maxShift = imageHeightPx * 0.035f
+                                scaleX = 1.08f
+                                scaleY = 1.08f
+                                translationY = -progress * maxShift
+                            }
+                    )
+                }
             }
 
             // Feed metadata row: Favicon + Scrolling feed name + Star + Date

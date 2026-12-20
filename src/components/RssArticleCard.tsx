@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { Star } from 'lucide-react';
 import { Article } from '../types';
 import { getSafeUrl } from '../services/rssEngine';
+import { ParallaxCardImage } from './ParallaxCardImage';
 
 interface RssArticleCardProps {
   article: Article;
@@ -242,16 +243,11 @@ export const RssArticleCard = React.memo(function RssArticleCard({
           )}
 
           {safeImageUrl && (
-            <div className="relative overflow-hidden w-full rounded-2xl bg-black/30 border border-white/10">
-              <img
-                src={safeImageUrl}
-                alt=""
-                referrerPolicy="no-referrer"
-                loading="lazy"
-                onError={() => setImgFailed(true)}
-                className="w-full h-auto block"
-              />
-            </div>
+            <ParallaxCardImage
+              src={safeImageUrl}
+              scrollRootRef={scrollRootRef}
+              onError={() => setImgFailed(true)}
+            />
           )}
 
           <div className="flex items-center justify-between w-full">
