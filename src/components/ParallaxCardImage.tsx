@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { isImagePreloaded } from '../utils/imagePreloader';
 
 interface ParallaxCardImageProps {
   src: string;
@@ -43,6 +44,7 @@ export const ParallaxCardImage = React.memo(function ParallaxCardImage({
 
     const scrollEl = scrollRootRef?.current ?? findScrollParent(containerEl);
     let rafId = 0;
+    let lastShiftPct = Number.NaN;
 
     const updateParallax = () => {
       rafId = 0;
@@ -51,7 +53,11 @@ export const ParallaxCardImage = React.memo(function ParallaxCardImage({
 
       const rootRect = scrollEl
         ? scrollEl.getBoundingClientRect()
-        : { top: 0, height: window.innerHeight };
+        : { top: 0, bottom: window.innerHeight, height: window.innerHeight };
+
+      if (rect.bottom < rootRect.top - 80 || rect.top > rootRect.bottom + 80) {
+        return;
+      }
 
       const rootCenterY = rootRect.top + rootRect.height * 0.5;
       const cardCenterY = rect.top + rect.height * 0.5;
@@ -60,6 +66,10 @@ export const ParallaxCardImage = React.memo(function ParallaxCardImage({
 
       // Move opposite to scroll travel so the image glides smoothly inside its rounded frame
       const shiftPct = -progress * PARALLAX_MAX_PCT;
+      if (!Number.isNaN(lastShiftPct) && Math.abs(shiftPct - lastShiftPct) < 0.02) {
+        return;
+      }
+      lastShiftPct = shiftPct;
       imgEl.style.transform = `translate3d(0, ${shiftPct.toFixed(3)}%, 0) scale(${PARALLAX_SCALE})`;
     };
 
@@ -74,6 +84,7 @@ export const ParallaxCardImage = React.memo(function ParallaxCardImage({
     const target: HTMLElement | Window = scrollEl ?? window;
     target.addEventListener('scroll', scheduleUpdate, { passive: true });
     window.addEventListener('resize', scheduleUpdate, { passive: true });
+    window.addEventListener('flusso:refresh-visible', scheduleUpdate);
     imgEl.addEventListener('load', scheduleUpdate);
 
     let resizeObserver: ResizeObserver | null = null;
@@ -86,6 +97,7 @@ export const ParallaxCardImage = React.memo(function ParallaxCardImage({
       if (rafId !== 0) window.cancelAnimationFrame(rafId);
       target.removeEventListener('scroll', scheduleUpdate);
       window.removeEventListener('resize', scheduleUpdate);
+      window.removeEventListener('flusso:refresh-visible', scheduleUpdate);
       imgEl.removeEventListener('load', scheduleUpdate);
       resizeObserver?.disconnect();
     };
@@ -95,6 +107,7 @@ export const ParallaxCardImage = React.memo(function ParallaxCardImage({
     <div
       ref={containerRef}
       onClick={onClick}
+      style={{ contain: 'paint' }}
       className={`relative overflow-hidden w-full rounded-2xl bg-black/30 border border-white/10 ${className}`}
     >
       <img
@@ -102,7 +115,8 @@ export const ParallaxCardImage = React.memo(function ParallaxCardImage({
         src={src}
         alt=""
         referrerPolicy="no-referrer"
-        loading="lazy"
+        decoding="async"
+        loading={isImagePreloaded(src) ? 'eager' : 'lazy'}
         onError={onError}
         style={{
           transform: `translate3d(0, 0%, 0) scale(${PARALLAX_SCALE})`,

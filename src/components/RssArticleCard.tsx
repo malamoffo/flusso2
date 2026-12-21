@@ -1,24 +1,38 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'motion/react';
-import { Star } from 'lucide-react';
-import { Article } from '../types';
+import { AnimatePresence, motion } from 'motion/react';
+import { ChevronUp, Star } from 'lucide-react';
+import { Article, Feed } from '../types';
 import { getSafeUrl } from '../services/rssEngine';
+import { extractFaviconPalette, getCachedFaviconPalette } from '../utils/faviconColor';
+import { InlineArticleBody } from './InlineArticleBody';
 import { ParallaxCardImage } from './ParallaxCardImage';
 import { ScrollFadeCard } from './ScrollFadeCard';
 
 interface RssArticleCardProps {
   article: Article;
+  feed?: Feed;
   feedName: string;
   isSavedSection: boolean;
+  isExpanded: boolean;
+  instantCollapse?: boolean;
   scrollRootRef?: React.RefObject<HTMLDivElement | null>;
   onClick: (article: Article) => void;
+  onCollapse: () => void;
   onToggleFavorite: (id: string) => void;
+  onImageClick: (url: string) => void;
+  onOpenWebUrl: (url: string) => void;
 }
 
 const LONG_PRESS_DELAY_MS = 70;
 const LONG_PRESS_DURATION_MS = 580;
 
-const ScrollingFeedName = React.memo(function ScrollingFeedName({ feedName }: { feedName: string }) {
+const ScrollingFeedName = React.memo(function ScrollingFeedName({
+  feedName,
+  color,
+}: {
+  feedName: string;
+  color?: string;
+}) {
   const containerRef = useRef<HTMLDivElement>(null);
   const textRef = useRef<HTMLSpanElement>(null);
   const [shouldScroll, setShouldScroll] = useState(false);
@@ -55,13 +69,15 @@ const ScrollingFeedName = React.memo(function ScrollingFeedName({ feedName }: { 
       >
         <span
           ref={textRef}
-          className="text-[10px] font-bold uppercase tracking-wider text-blue-500 inline-block"
+          style={color ? { color } : undefined}
+          className="text-[10px] font-bold uppercase tracking-wider text-blue-500 inline-block transition-colors duration-500"
         >
           {feedName}
         </span>
         {shouldScroll && (
           <span
-            className="text-[10px] font-bold uppercase tracking-wider text-blue-500 inline-block"
+            style={color ? { color } : undefined}
+            className="text-[10px] font-bold uppercase tracking-wider text-blue-500 inline-block transition-colors duration-500"
             aria-hidden="true"
           >
             &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;{feedName}
@@ -88,18 +104,39 @@ function formatPubDate(ts: number): string {
 
 export const RssArticleCard = React.memo(function RssArticleCard({
   article,
+  feed,
   feedName,
   isSavedSection,
+  isExpanded,
+  instantCollapse = false,
   scrollRootRef,
   onClick,
+  onCollapse,
   onToggleFavorite,
+  onImageClick,
+  onOpenWebUrl,
 }: RssArticleCardProps) {
   const rafRef = useRef<number | null>(null);
+  const progressRectRef = useRef<SVGRectElement | null>(null);
   const pressStartRef = useRef<number>(0);
   const pointerStartPosRef = useRef<{ x: number; y: number } | null>(null);
   const longPressTriggered = useRef(false);
-  const [holdProgress, setHoldProgress] = useState(0);
+  const [isHolding, setIsHolding] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
+  const [shouldRenderBody, setShouldRenderBody] = useState(isExpanded);
+
+  useEffect(() => {
+    if (isExpanded) {
+      setShouldRenderBody(true);
+      return;
+    }
+    if (instantCollapse) {
+      setShouldRenderBody(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShouldRenderBody(false), 360);
+    return () => window.clearTimeout(timer);
+  }, [isExpanded, instantCollapse]);
 
   const isUnread = !article.isRead;
   const domain = useMemo(() => {
@@ -110,34 +147,62 @@ export const RssArticleCard = React.memo(function RssArticleCard({
     }
   }, [article.link]);
 
+  const [palette, setPalette] = useState(() => getCachedFaviconPalette(domain));
+
+  useEffect(() => {
+    if (!isExpanded || !domain) return;
+    setPalette(getCachedFaviconPalette(domain));
+    const controller = new AbortController();
+    extractFaviconPalette(domain, controller.signal).then((next) => {
+      if (!controller.signal.aborted) {
+        setPalette(next);
+      }
+    });
+    return () => controller.abort();
+  }, [isExpanded, domain]);
+
   const cancelLongPress = useCallback(() => {
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
     pointerStartPosRef.current = null;
-    setHoldProgress(0);
+    setIsHolding(false);
+    if (progressRectRef.current) {
+      progressRectRef.current.style.strokeDashoffset = '100';
+    }
   }, []);
 
   useEffect(() => cancelLongPress, [cancelLongPress]);
+  useEffect(() => {
+    if (isExpanded) cancelLongPress();
+  }, [isExpanded, cancelLongPress]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if (isExpanded) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     longPressTriggered.current = false;
     cancelLongPress();
     pointerStartPosRef.current = { x: e.clientX, y: e.clientY };
     pressStartRef.current = performance.now();
 
+    let holdingShown = false;
     const step = (now: number) => {
       const elapsed = now - pressStartRef.current;
       if (elapsed >= LONG_PRESS_DELAY_MS) {
+        if (!holdingShown) {
+          holdingShown = true;
+          setIsHolding(true);
+        }
         const p = Math.min(1, (elapsed - LONG_PRESS_DELAY_MS) / LONG_PRESS_DURATION_MS);
-        setHoldProgress(p);
+        if (progressRectRef.current) {
+          progressRectRef.current.style.strokeDashoffset = String(100 - p * 100);
+        }
         if (p >= 1) {
           longPressTriggered.current = true;
           rafRef.current = null;
           onToggleFavorite(article.id);
-          setTimeout(() => setHoldProgress(0), 180);
+          window.setTimeout(() => setIsHolding(false), 180);
           return;
         }
       }
@@ -165,9 +230,29 @@ export const RssArticleCard = React.memo(function RssArticleCard({
 
   const safeImageUrl = !imgFailed ? getSafeUrl(article.imageUrl) : '';
 
+  const expandedStyle = isExpanded
+    ? ({
+        '--m3-primary': palette.primary,
+        '--m3-secondary': palette.secondary,
+        '--m3-tertiary': palette.tertiary,
+        '--m3-container': palette.primaryContainer,
+        '--m3-on-container': palette.onPrimaryContainer,
+        '--m3-surface': palette.surface,
+        '--m3-surface-bar': palette.surfaceTopBar,
+        '--m3-surface-elevated': palette.surfaceElevated,
+        '--m3-outline': palette.outline,
+        '--m3-outline-strong': palette.outlineStrong,
+        '--m3-link': palette.link,
+        backgroundColor: palette.surface,
+        borderColor: palette.outlineStrong,
+        boxShadow: `0 12px 38px rgba(0, 0, 0, 0.52), 0 0 28px ${palette.glowPrimary}, inset 0 1px 1px 0 rgba(255, 255, 255, 0.14)`,
+      } as React.CSSProperties)
+    : undefined;
+
   return (
     <ScrollFadeCard
       scrollRootRef={scrollRootRef}
+      disabled={isExpanded}
       data-saved-article-id={isSavedSection ? article.id : undefined}
       data-inbox-article-id={!isSavedSection ? article.id : undefined}
       className="relative w-full"
@@ -179,7 +264,9 @@ export const RssArticleCard = React.memo(function RssArticleCard({
           onPointerUp={cancelLongPress}
           onPointerCancel={cancelLongPress}
           onPointerLeave={cancelLongPress}
-          onContextMenu={(e) => e.preventDefault()}
+          onContextMenu={(e) => {
+            if (!isExpanded) e.preventDefault();
+          }}
           onClick={() => {
             if (longPressTriggered.current) {
               longPressTriggered.current = false;
@@ -187,21 +274,42 @@ export const RssArticleCard = React.memo(function RssArticleCard({
             }
             onClick(article);
           }}
-          className={`relative w-full p-3.5 flex flex-col gap-2.5 cursor-pointer select-none rounded-3xl border backdrop-blur-2xl transform-gpu overflow-hidden ${
-            isSavedSection
-              ? 'bg-[#1f1709]/55 border-amber-400/25 shadow-[0_0_20px_rgba(234,179,8,0.22),inset_0_1px_1px_0_rgba(255,255,255,0.15)]'
-              : `bg-[#101e3b]/55 ${
-                  isUnread ? evidenzaBorder : 'border-blue-400/25'
-                } shadow-[0_0_20px_rgba(59,130,246,0.22),inset_0_1px_1px_0_rgba(255,255,255,0.15)]`
+          style={expandedStyle}
+          className={`relative w-full p-3.5 flex flex-col gap-2.5 cursor-pointer rounded-3xl border backdrop-blur-2xl transform-gpu overflow-hidden transition-[background-color,border-color] duration-500 ${
+            isExpanded
+              ? 'select-text'
+              : isSavedSection
+                ? 'select-none bg-[#1f1709]/55 border-amber-400/25 shadow-[0_0_20px_rgba(234,179,8,0.22),inset_0_1px_1px_0_rgba(255,255,255,0.15)]'
+                : `select-none bg-[#101e3b]/55 ${
+                    isUnread ? evidenzaBorder : 'border-blue-400/25'
+                  } shadow-[0_0_20px_rgba(59,130,246,0.22),inset_0_1px_1px_0_rgba(255,255,255,0.15)]`
           }`}
         >
-          {/* Yellow animated long-press progress bar along the card border */}
-          {holdProgress > 0 && (
+          {/* Material 3 Expressive ambient radial glow when expanded (opacity-only GPU fade) */}
+          <AnimatePresence>
+            {isExpanded && (
+              <motion.div
+                key="expressive-glow"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.45 }}
+                className="pointer-events-none absolute inset-x-0 top-0 h-[340px] z-0 transform-gpu will-change-[opacity]"
+                style={{
+                  background: `radial-gradient(ellipse 85% 70% at 15% 0%, ${palette.glowPrimary}, transparent 68%), radial-gradient(ellipse 75% 60% at 88% 12%, ${palette.glowSecondary}, transparent 72%)`,
+                }}
+              />
+            )}
+          </AnimatePresence>
+
+          {/* Yellow animated long-press progress bar updated directly on ref without React re-renders */}
+          {!isExpanded && isHolding && (
             <svg
-              className="pointer-events-none absolute inset-0 w-full h-full z-30 overflow-visible"
+              className="pointer-events-none absolute inset-0 w-full h-full z-30 overflow-visible transform-gpu"
               aria-hidden="true"
             >
               <rect
+                ref={progressRectRef}
                 x="1.5"
                 y="1.5"
                 width="calc(100% - 3px)"
@@ -214,7 +322,7 @@ export const RssArticleCard = React.memo(function RssArticleCard({
                 strokeLinecap="round"
                 pathLength={100}
                 strokeDasharray="100"
-                strokeDashoffset={100 - holdProgress * 100}
+                strokeDashoffset="100"
                 style={{
                   filter: 'drop-shadow(0 0 8px rgba(250, 204, 21, 0.85))',
                 }}
@@ -222,7 +330,7 @@ export const RssArticleCard = React.memo(function RssArticleCard({
             </svg>
           )}
 
-          {isUnread && !isSavedSection && (
+          {!isExpanded && isUnread && !isSavedSection && (
             <>
               <span className="absolute top-1.5 right-4 z-30 px-2.5 py-0.5 bg-blue-600/90 backdrop-blur-md text-[9px] font-black text-white rounded-full shadow-[0_0_12px_rgba(59,130,246,0.8)] border border-blue-400 uppercase tracking-widest animate-pulse flex items-center gap-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-cyan-300 animate-ping" />
@@ -236,15 +344,40 @@ export const RssArticleCard = React.memo(function RssArticleCard({
           )}
 
           {safeImageUrl && (
-            <ParallaxCardImage
-              src={safeImageUrl}
-              scrollRootRef={scrollRootRef}
-              onError={() => setImgFailed(true)}
-            />
+            <div className="relative z-10">
+              <ParallaxCardImage
+                src={safeImageUrl}
+                scrollRootRef={scrollRootRef}
+                onError={() => setImgFailed(true)}
+                className={isExpanded ? 'cursor-zoom-in' : ''}
+                onClick={
+                  isExpanded
+                    ? (e) => {
+                        e.stopPropagation();
+                        onImageClick(safeImageUrl);
+                      }
+                    : undefined
+                }
+              />
+            </div>
           )}
 
-          <div className="flex items-center justify-between w-full">
-            <div className="flex items-center gap-2 min-w-0 flex-1">
+          <div className="relative z-10 flex items-center justify-between w-full gap-2">
+            <div
+              style={
+                isExpanded
+                  ? {
+                      backgroundColor: palette.primaryContainer,
+                      borderColor: palette.outlineStrong,
+                    }
+                  : undefined
+              }
+              className={`flex items-center gap-2 min-w-0 transition-[background-color,border-color] duration-500 ${
+                isExpanded
+                  ? 'px-2.5 py-1 rounded-full border max-w-[68%]'
+                  : 'flex-1'
+              }`}
+            >
               {domain && (
                 <img
                   src={`https://www.google.com/s2/favicons?domain=${domain}&sz=64`}
@@ -253,29 +386,89 @@ export const RssArticleCard = React.memo(function RssArticleCard({
                   className="w-3.5 h-3.5 rounded-sm flex-shrink-0"
                 />
               )}
-              <ScrollingFeedName feedName={feedName} />
+              <ScrollingFeedName
+                feedName={feedName}
+                color={isExpanded ? palette.onPrimaryContainer : isSavedSection ? '#fbbf24' : undefined}
+              />
             </div>
 
-            <div className="flex items-center gap-1.5 flex-shrink-0 ml-2">
+            <div className="flex items-center gap-1.5 flex-shrink-0">
               {Boolean(article.isFavorite) && (
                 <Star className="w-3 h-3 text-yellow-500 fill-yellow-500" />
               )}
               <span className="text-[10px] text-gray-400 whitespace-nowrap">
                 {formatPubDate(article.pubDate)}
               </span>
+              {isExpanded && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCollapse();
+                  }}
+                  style={{
+                    backgroundColor: palette.primaryContainer,
+                    borderColor: palette.outlineStrong,
+                    color: palette.onPrimaryContainer,
+                  }}
+                  className="ml-1 w-7 h-7 rounded-full border flex items-center justify-center hover:brightness-110 transition-[filter,transform] cursor-pointer"
+                  aria-label="Chiudi articolo"
+                >
+                  <ChevronUp className="w-4 h-4" />
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="min-w-0">
-            <h3 className="font-bold leading-tight text-gray-100 text-lg mb-1">
+          <div className="relative z-10 min-w-0">
+            <h3
+              className={`font-bold leading-tight text-gray-100 transition-colors duration-300 ${
+                isExpanded ? 'text-xl font-black text-white tracking-tight mb-1' : 'text-lg mb-1'
+              }`}
+            >
               {article.title}
             </h3>
             {article.contentSnippet && (
-              <p className="text-gray-400 leading-snug text-sm line-clamp-3">
-                {article.contentSnippet}
-              </p>
+              <div
+                className={`grid ${
+                  instantCollapse && !isExpanded
+                    ? ''
+                    : 'transition-[grid-template-rows,opacity] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
+                } transform-gpu ${
+                  isExpanded ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr] opacity-100'
+                }`}
+              >
+                <p className="text-gray-400 leading-snug text-sm line-clamp-3 overflow-hidden min-h-0">
+                  {article.contentSnippet}
+                </p>
+              </div>
             )}
           </div>
+
+          {shouldRenderBody && !(instantCollapse && !isExpanded) && (
+            <div
+              className={`relative z-10 grid transition-[grid-template-rows,opacity] duration-[340ms] ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu ${
+                isExpanded ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+              }`}
+            >
+              <div
+                className={`overflow-hidden min-h-0 transition-transform duration-[340ms] ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu will-change-[transform,opacity] ${
+                  isExpanded ? 'translate-y-0' : '-translate-y-2'
+                }`}
+              >
+                <InlineArticleBody
+                  article={article}
+                  feed={feed}
+                  palette={palette}
+                  hasCardHeroImage={Boolean(safeImageUrl)}
+                  onToggleFavorite={onToggleFavorite}
+                  onImageClick={onImageClick}
+                  onOpenWebUrl={onOpenWebUrl}
+                  onCollapse={onCollapse}
+                />
+              </div>
+            </div>
+          )}
         </article>
       </div>
     </ScrollFadeCard>

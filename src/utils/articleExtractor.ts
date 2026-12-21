@@ -14,8 +14,158 @@ export interface ArticleContentData {
   isScraped: boolean;
 }
 
-const YOUTUBE_IFRAME_REGEX =
-  /<iframe[^>]+src=["'](?:https?:)?\/\/(?:www\.)?(?:youtube(?:-nocookie)?\.com\/(?:embed\/|v\/|watch\?v=)|youtu\.be\/)([a-zA-Z0-9_-]{11})[^"']*["'][^>]*><\/iframe>/gi;
+export interface AllowedEmbed {
+  src: string;
+  kind: 'video' | 'audio';
+  provider: string;
+}
+
+export function normalizeAllowedEmbedUrl(rawUrl: string): AllowedEmbed | null {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return null;
+  const candidate = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  if (parsed.username || parsed.password) return null;
+
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname;
+
+  // YouTube / YouTube NoCookie / youtu.be
+  const ytMatch = candidate.match(
+    /(?:youtube(?:-nocookie)?\.com\/(?:embed\/|v\/|watch\?v=|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i
+  );
+  if (
+    ytMatch?.[1] &&
+    (host === 'youtube.com' ||
+      host === 'www.youtube.com' ||
+      host === 'm.youtube.com' ||
+      host === 'youtube-nocookie.com' ||
+      host === 'www.youtube-nocookie.com' ||
+      host === 'youtu.be')
+  ) {
+    return {
+      src: `https://www.youtube-nocookie.com/embed/${ytMatch[1]}`,
+      kind: 'video',
+      provider: 'YouTube',
+    };
+  }
+
+  // Vimeo
+  if (host === 'player.vimeo.com' && /^\/video\/\d+/.test(path)) {
+    return {
+      src: `https://player.vimeo.com${path}`,
+      kind: 'video',
+      provider: 'Vimeo',
+    };
+  }
+  if ((host === 'vimeo.com' || host === 'www.vimeo.com') && /^\/\d+/.test(path)) {
+    const id = path.match(/^\/(\d+)/)?.[1];
+    if (id) {
+      return {
+        src: `https://player.vimeo.com/video/${id}`,
+        kind: 'video',
+        provider: 'Vimeo',
+      };
+    }
+  }
+
+  // Spotify
+  if (host === 'open.spotify.com') {
+    const embedPath = path.startsWith('/embed/') ? path : `/embed${path}`;
+    if (/^\/embed\/(track|album|playlist|episode|show)\/[a-zA-Z0-9]+/.test(embedPath)) {
+      return {
+        src: `https://open.spotify.com${embedPath}`,
+        kind: 'audio',
+        provider: 'Spotify',
+      };
+    }
+  }
+
+  // SoundCloud
+  if (host === 'w.soundcloud.com' && path.startsWith('/player/')) {
+    const scUrl = parsed.searchParams.get('url');
+    if (scUrl) {
+      return {
+        src: `https://w.soundcloud.com/player/?url=${encodeURIComponent(scUrl)}&color=%23ff5500&auto_play=false&hide_related=true&show_comments=false`,
+        kind: 'audio',
+        provider: 'SoundCloud',
+      };
+    }
+  }
+
+  // Apple Podcasts
+  if (host === 'embed.podcasts.apple.com') {
+    return {
+      src: `https://embed.podcasts.apple.com${path}${parsed.search}`,
+      kind: 'audio',
+      provider: 'Apple Podcasts',
+    };
+  }
+
+  // Bandcamp
+  if (host === 'bandcamp.com' && path.startsWith('/EmbeddedPlayer/')) {
+    return {
+      src: `https://bandcamp.com${path}`,
+      kind: 'audio',
+      provider: 'Bandcamp',
+    };
+  }
+
+  // Dailymotion
+  if ((host === 'www.dailymotion.com' || host === 'dailymotion.com' || host === 'geo.dailymotion.com') && /^\/(embed|player)\//.test(path)) {
+    return {
+      src: `https://${host}${path}${parsed.search}`,
+      kind: 'video',
+      provider: 'Dailymotion',
+    };
+  }
+
+  // Rumble
+  if (host === 'rumble.com' && path.startsWith('/embed/')) {
+    return {
+      src: `https://rumble.com${path}`,
+      kind: 'video',
+      provider: 'Rumble',
+    };
+  }
+
+  // Odysee
+  if (host === 'odysee.com' && path.startsWith('/$/embed/')) {
+    return {
+      src: `https://odysee.com${path}`,
+      kind: 'video',
+      provider: 'Odysee',
+    };
+  }
+
+  // Twitch player (keep minimal params)
+  if (host === 'player.twitch.tv') {
+    return {
+      src: `https://player.twitch.tv${path}${parsed.search}`,
+      kind: 'video',
+      provider: 'Twitch',
+    };
+  }
+
+  // Substack podcast/video embeds
+  if ((host === 'substack.com' || host.endsWith('.substack.com')) && /\/embed\/?/.test(path)) {
+    return {
+      src: `https://${host}${path}`,
+      kind: 'audio',
+      provider: 'Substack',
+    };
+  }
+
+  return null;
+}
+
+const SAFE_MEDIA_MIME_REGEX = /^(audio|video)\/[a-z0-9.+-]+$/i;
 
 const ALLOWED_TAGS = new Set([
   'p',
@@ -51,6 +201,10 @@ const ALLOWED_TAGS = new Set([
   'tr',
   'th',
   'td',
+  'video',
+  'audio',
+  'source',
+  'iframe',
 ]);
 
 const NOISE_ATTR_TOKEN_REGEX =
@@ -80,7 +234,7 @@ const NOISE_ROLES = new Set([
 ]);
 
 const contentCache = new Map<string, ArticleContentData>();
-const STORAGE_CACHE_KEY = 'flusso2_article_content_cache_v5';
+const STORAGE_CACHE_KEY = 'flusso2_article_content_cache_v6';
 const STALE_NOISE_MARKER_REGEX =
   /follow topics and authors|advertiser content from|this is the title for the native ad|\bmost popular\b|where to buy:|sign up to get the best deals|posts from this author will be added|kill the newsletter!\s*feed settings/i;
 
@@ -175,12 +329,19 @@ function stripKillTheNewsletterFooter(root: Element): void {
 function stripExternalSections(root: Element): void {
   root
     .querySelectorAll(
-      'script, style, nav, footer, aside, header, noscript, form, button, input, select, textarea, template, svg, canvas, iframe, object, embed, [hidden], [aria-hidden="true"], [role="complementary"], [role="banner"], [role="navigation"], [role="contentinfo"], [role="dialog"], [role="search"], .wp-block-latest-posts, .wp-block-tag-cloud, .ampimg, .canary-link'
+      'script, style, nav, footer, aside, header, noscript, form, button, input, select, textarea, template, svg, canvas, object, embed, [hidden], [aria-hidden="true"], [role="complementary"], [role="banner"], [role="navigation"], [role="contentinfo"], [role="dialog"], [role="search"], .wp-block-latest-posts, .wp-block-tag-cloud, .ampimg, .canary-link'
     )
     .forEach((n) => n.remove());
 
+  Array.from(root.querySelectorAll('iframe')).forEach((iframe) => {
+    const src = iframe.getAttribute('src') || iframe.getAttribute('data-src') || '';
+    if (!normalizeAllowedEmbedUrl(src)) {
+      iframe.remove();
+    }
+  });
+
   Array.from(root.querySelectorAll('*')).forEach((el) => {
-    if (el.isConnected && isNoiseElement(el)) {
+    if (el.isConnected && el.tagName.toLowerCase() !== 'iframe' && !el.querySelector('iframe, video, audio') && isNoiseElement(el)) {
       el.remove();
     }
   });
@@ -213,7 +374,6 @@ export function sanitizeArticleHtml(rawHtml: string, baseUrl: string, articleTit
         'script',
         'style',
         'noscript',
-        'iframe',
         'object',
         'embed',
         'svg',
@@ -231,7 +391,7 @@ export function sanitizeArticleHtml(rawHtml: string, baseUrl: string, articleTit
       ].includes(tag) ||
       el.hasAttribute('hidden') ||
       el.getAttribute('aria-hidden') === 'true' ||
-      isNoiseElement(el)
+      (tag !== 'iframe' && tag !== 'video' && tag !== 'audio' && !el.querySelector('iframe, video, audio') && isNoiseElement(el))
     ) {
       return null;
     }
@@ -243,6 +403,22 @@ export function sanitizeArticleHtml(rawHtml: string, baseUrl: string, articleTit
         if (cleaned) frag.appendChild(cleaned);
       });
       return frag;
+    }
+
+    if (tag === 'iframe') {
+      const rawSrc = el.getAttribute('src') || el.getAttribute('data-src') || '';
+      const embed = normalizeAllowedEmbedUrl(resolveUrl(rawSrc, baseUrl));
+      if (!embed) return null;
+      const outIframe = document.createElement('iframe');
+      outIframe.setAttribute('src', embed.src);
+      outIframe.setAttribute('title', cleanText(el.getAttribute('title') || '') || `${embed.provider} player`);
+      outIframe.setAttribute('loading', 'lazy');
+      outIframe.setAttribute('allow', 'accelerometer; encrypted-media; gyroscope; picture-in-picture; fullscreen');
+      outIframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation allow-popups');
+      outIframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+      outIframe.setAttribute('allowfullscreen', '');
+      outIframe.setAttribute('data-embed-kind', embed.kind);
+      return outIframe;
     }
 
     const out = document.createElement(tag);
@@ -269,6 +445,28 @@ export function sanitizeArticleHtml(rawHtml: string, baseUrl: string, articleTit
       out.setAttribute('referrerpolicy', 'no-referrer');
       const alt = el.getAttribute('alt');
       if (alt) out.setAttribute('alt', cleanText(alt));
+    } else if (tag === 'video' || tag === 'audio') {
+      const rawSrc = el.getAttribute('src') || el.getAttribute('data-src') || '';
+      const safeSrc = rawSrc ? getSafeUrl(resolveUrl(rawSrc, baseUrl)) : '';
+      if (safeSrc) out.setAttribute('src', safeSrc);
+      const typeAttr = (el.getAttribute('type') || '').trim();
+      if (SAFE_MEDIA_MIME_REGEX.test(typeAttr)) out.setAttribute('type', typeAttr);
+      out.setAttribute('controls', '');
+      out.setAttribute('preload', 'metadata');
+      if (tag === 'video') {
+        out.setAttribute('playsinline', '');
+        const rawPoster = el.getAttribute('poster') || '';
+        const safePoster = rawPoster ? getSafeUrl(resolveUrl(rawPoster, baseUrl)) : '';
+        if (safePoster) out.setAttribute('poster', safePoster);
+      }
+    } else if (tag === 'source') {
+      const rawSrc = el.getAttribute('src') || '';
+      const safeSrc = getSafeUrl(resolveUrl(rawSrc, baseUrl));
+      if (!safeSrc) return null;
+      out.setAttribute('src', safeSrc);
+      const typeAttr = (el.getAttribute('type') || '').trim();
+      if (SAFE_MEDIA_MIME_REGEX.test(typeAttr)) out.setAttribute('type', typeAttr);
+      return out;
     }
 
     Array.from(el.childNodes).forEach((child) => {
@@ -276,9 +474,16 @@ export function sanitizeArticleHtml(rawHtml: string, baseUrl: string, articleTit
       if (cleaned) out.appendChild(cleaned);
     });
 
+    if (tag === 'video' || tag === 'audio') {
+      const hasSrc = Boolean(out.getAttribute('src'));
+      const hasSource = Boolean(out.querySelector('source[src]'));
+      if (!hasSrc && !hasSource) return null;
+      return out;
+    }
+
     if (['p', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'div', 'span', 'a'].includes(tag)) {
-      const hasImg = Boolean(out.querySelector('img'));
-      if (!hasImg) {
+      const hasMedia = Boolean(out.querySelector('img, video, audio, iframe'));
+      if (!hasMedia) {
         const txt = cleanText(out.textContent || '');
         if (!txt) return null;
         if (tag === 'li' && txt.length <= 2 && !/[a-zA-Z0-9]/.test(txt)) return null;
@@ -379,7 +584,7 @@ export function sanitizeArticleHtml(rawHtml: string, baseUrl: string, articleTit
 
   // Final pass removing any remaining standalone boilerplate paragraphs
   Array.from(container.querySelectorAll('p, div, span')).forEach((el) => {
-    if (!el.isConnected || el.querySelector('img')) return;
+    if (!el.isConnected || el.querySelector('img, video, audio, iframe')) return;
     const txt = cleanText(el.textContent || '');
     if (txt.length <= 260 && BOILERPLATE_TEXT_REGEX.test(txt)) {
       el.remove();
@@ -392,11 +597,15 @@ export function sanitizeArticleHtml(rawHtml: string, baseUrl: string, articleTit
 function extractReadableContent(rawHtml: string, article: Article): ArticleContentData | null {
   const prepared = rawHtml
     .replace(/<media:thumbnail[^>]+url=["']([^"']+)["'][^>]*\/?>/gi, '<img src="$1" />')
-    .replace(/<media:content[^>]+url=["']([^"']+)["'][^>]*\/?>/gi, '<img src="$1" />')
-    .replace(
-      YOUTUBE_IFRAME_REGEX,
-      '<figure><img src="https://img.youtube.com/vi/$1/hqdefault.jpg" alt="Video" /></figure>'
-    );
+    .replace(/<media:content[^>]+url=["']([^"']+)["'][^>]*\/?>/gi, (full, url) => {
+      if (/\bmedium=["']audio["']|\btype=["']audio\//i.test(full) || /\.(mp3|m4a|aac|ogg|wav|flac)(\?|$)/i.test(url)) {
+        return `<audio controls preload="metadata" src="${url}"></audio>`;
+      }
+      if (/\bmedium=["']video["']|\btype=["']video\//i.test(full) || /\.(mp4|m4v|webm|mov)(\?|$)/i.test(url)) {
+        return `<video controls playsinline preload="metadata" src="${url}"></video>`;
+      }
+      return `<img src="${url}" />`;
+    });
 
   const doc = new DOMParser().parseFromString(prepared, 'text/html');
   stripExternalSections(doc.body);
@@ -696,20 +905,51 @@ export function stripCoverImageFromHtml(html: string, coverUrls: Array<string | 
     );
   };
 
-  const body = DOMPurify.sanitize(html, { RETURN_DOM: true, ADD_ATTR: ['target', 'referrerpolicy'] });
+  const body = DOMPurify.sanitize(html, {
+    RETURN_DOM: true,
+    ADD_TAGS: ['video', 'audio', 'source', 'iframe'],
+    ADD_ATTR: [
+      'target',
+      'referrerpolicy',
+      'controls',
+      'playsinline',
+      'preload',
+      'poster',
+      'type',
+      'sandbox',
+      'allow',
+      'allowfullscreen',
+      'loading',
+      'title',
+      'data-embed-kind',
+    ],
+  });
   if (!body) return html;
+
+  // Re-verify every iframe src against our strict embed allowlist after DOMPurify
+  Array.from(body.querySelectorAll('iframe')).forEach((iframe) => {
+    const embed = normalizeAllowedEmbedUrl(iframe.getAttribute('src') || '');
+    if (!embed) {
+      iframe.remove();
+    } else {
+      iframe.setAttribute('src', embed.src);
+      iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation allow-popups');
+      iframe.setAttribute('data-embed-kind', embed.kind);
+    }
+  });
+
   Array.from(body.querySelectorAll('img')).forEach((img) => {
     const src = img.getAttribute('src') || '';
     if (!src || !isCoverMatch(src)) return;
     const figure = img.closest('figure');
     img.remove();
-    if (figure && !figure.querySelector('img')) {
+    if (figure && !figure.querySelector('img, video, audio, iframe')) {
       figure.remove();
     }
   });
 
   Array.from(body.querySelectorAll('p, div, figure')).forEach((el) => {
-    if (!el.querySelector('img') && !cleanText(el.textContent || '')) {
+    if (!el.querySelector('img, video, audio, iframe') && !cleanText(el.textContent || '')) {
       el.remove();
     }
   });

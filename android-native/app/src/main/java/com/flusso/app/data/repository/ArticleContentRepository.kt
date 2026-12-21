@@ -11,11 +11,114 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.safety.Safelist
 
-class ArticleContentRepository(private val db: FlussoDatabase) {
-    private val youtubeIframeRegex = Regex(
-        """<iframe[^>]+src=["'](?:https?:)?//(?:www\.)?(?:youtube(?:-nocookie)?\.com/(?:embed/|v/|watch\?v=)|youtu\.be/)([a-zA-Z0-9_-]{11})[^"']*["'][^>]*></iframe>""",
+data class AllowedEmbedInfo(
+    val src: String,
+    val kind: String,
+    val provider: String
+)
+
+object EmbeddedMediaAllowlist {
+    private val ytIdRegex = Regex(
+        """(?:youtube(?:-nocookie)?\.com/(?:embed/|v/|watch\?v=|shorts/)|youtu\.be/)([a-zA-Z0-9_-]{11})""",
         RegexOption.IGNORE_CASE
     )
+    private val vimeoEmbedRegex = Regex("""^/video/\d+""")
+    private val vimeoWatchRegex = Regex("""^/(\d+)""")
+    private val spotifyEmbedRegex = Regex("""^/embed/(track|album|playlist|episode|show)/[a-zA-Z0-9]+""")
+
+    fun normalize(rawUrl: String): AllowedEmbedInfo? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return null
+        val candidate = if (trimmed.startsWith("//")) "https:$trimmed" else trimmed
+        val uri = runCatching { java.net.URI(candidate) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "https" && scheme != "http") return null
+        if (!uri.userInfo.isNullOrEmpty()) return null
+
+        val host = uri.host?.lowercase() ?: return null
+        val path = uri.rawPath.orEmpty()
+        val query = uri.rawQuery?.let { "?$it" }.orEmpty()
+
+        val ytMatch = ytIdRegex.find(candidate)
+        if (ytMatch != null && host in setOf(
+                "youtube.com",
+                "www.youtube.com",
+                "m.youtube.com",
+                "youtube-nocookie.com",
+                "www.youtube-nocookie.com",
+                "youtu.be"
+            )
+        ) {
+            return AllowedEmbedInfo(
+                src = "https://www.youtube-nocookie.com/embed/${ytMatch.groupValues[1]}",
+                kind = "video",
+                provider = "YouTube"
+            )
+        }
+
+        if (host == "player.vimeo.com" && vimeoEmbedRegex.containsMatchIn(path)) {
+            return AllowedEmbedInfo("https://player.vimeo.com$path", "video", "Vimeo")
+        }
+        if (host == "vimeo.com" || host == "www.vimeo.com") {
+            val id = vimeoWatchRegex.find(path)?.groupValues?.get(1)
+            if (!id.isNullOrEmpty()) {
+                return AllowedEmbedInfo("https://player.vimeo.com/video/$id", "video", "Vimeo")
+            }
+        }
+
+        if (host == "open.spotify.com") {
+            val embedPath = if (path.startsWith("/embed/")) path else "/embed$path"
+            if (spotifyEmbedRegex.containsMatchIn(embedPath)) {
+                return AllowedEmbedInfo("https://open.spotify.com$embedPath", "audio", "Spotify")
+            }
+        }
+
+        if (host == "w.soundcloud.com" && path.startsWith("/player/")) {
+            val scUrl = Regex("""(?:^|&)url=([^&]+)""").find(uri.rawQuery.orEmpty())?.groupValues?.get(1)
+            if (!scUrl.isNullOrEmpty()) {
+                return AllowedEmbedInfo(
+                    src = "https://w.soundcloud.com/player/?url=$scUrl&color=%23ff5500&auto_play=false&hide_related=true&show_comments=false",
+                    kind = "audio",
+                    provider = "SoundCloud"
+                )
+            }
+        }
+
+        if (host == "embed.podcasts.apple.com") {
+            return AllowedEmbedInfo("https://embed.podcasts.apple.com$path$query", "audio", "Apple Podcasts")
+        }
+
+        if (host == "bandcamp.com" && path.startsWith("/EmbeddedPlayer/")) {
+            return AllowedEmbedInfo("https://bandcamp.com$path", "audio", "Bandcamp")
+        }
+
+        if ((host == "www.dailymotion.com" || host == "dailymotion.com" || host == "geo.dailymotion.com") &&
+            (path.startsWith("/embed/") || path.startsWith("/player/"))
+        ) {
+            return AllowedEmbedInfo("https://$host$path$query", "video", "Dailymotion")
+        }
+
+        if (host == "rumble.com" && path.startsWith("/embed/")) {
+            return AllowedEmbedInfo("https://rumble.com$path", "video", "Rumble")
+        }
+
+        if (host == "odysee.com" && path.startsWith("/$/embed/")) {
+            return AllowedEmbedInfo("https://odysee.com$path", "video", "Odysee")
+        }
+
+        if (host == "player.twitch.tv") {
+            return AllowedEmbedInfo("https://player.twitch.tv$path$query", "video", "Twitch")
+        }
+
+        if ((host == "substack.com" || host.endsWith(".substack.com")) && path.contains("/embed")) {
+            return AllowedEmbedInfo("https://$host$path", "audio", "Substack")
+        }
+
+        return null
+    }
+}
+
+class ArticleContentRepository(private val db: FlussoDatabase) {
     private val dirtyCharsRegex = Regex("""[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00AD\uFFFC\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]""")
     private val unicodeSpacesRegex = Regex("""[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]""")
 
@@ -79,10 +182,14 @@ class ArticleContentRepository(private val db: FlussoDatabase) {
                 cached != null && nonParagraphHtmlRegex.containsMatchIn(cached.contentHtml)
             val isStaleNewsletterCache = isKillTheNewsletterArticle &&
                 cached != null && cached.textContent.length < 300
+            val isStaleYouTubeThumbCache = cached != null &&
+                cached.contentHtml.contains("img.youtube.com/vi/", ignoreCase = true) &&
+                !cached.contentHtml.contains("<iframe", ignoreCase = true)
             if (cached != null && cached.isScraped && cached.contentHtml.length > 120 &&
                 !staleNoiseMarkerRegex.containsMatchIn(cached.textContent) &&
                 !isStaleVergeCache &&
-                !isStaleNewsletterCache
+                !isStaleNewsletterCache &&
+                !isStaleYouTubeThumbCache
             ) {
                 return@withContext cached
             }
@@ -170,14 +277,23 @@ class ArticleContentRepository(private val db: FlussoDatabase) {
 
     private fun stripExternalSections(root: Element) {
         root.select(
-            "script, style, nav, footer, aside, header, noscript, form, button, input, select, textarea, template, svg, canvas, iframe, object, embed, " +
+            "script, style, nav, footer, aside, header, noscript, form, button, input, select, textarea, template, svg, canvas, object, embed, " +
                 "[hidden], [aria-hidden=true], [role=complementary], [role=banner], [role=navigation], [role=contentinfo], [role=dialog], [role=search], " +
                 ".wp-block-latest-posts, .wp-block-tag-cloud, .ampimg, .canary-link"
         ).remove()
 
+        root.select("iframe").toList().forEach { iframe ->
+            val src = iframe.absUrl("src").ifBlank { iframe.attr("src").ifBlank { iframe.attr("data-src") } }
+            if (EmbeddedMediaAllowlist.normalize(src) == null) {
+                iframe.remove()
+            }
+        }
+
         val toRemove = ArrayList<Element>()
         for (el in root.allElements) {
             if (el === root || el.tagName().equals("body", true) || el.tagName().equals("html", true)) continue
+            if (el.tagName().equals("iframe", true) || el.tagName().equals("video", true) || el.tagName().equals("audio", true)) continue
+            if (el.selectFirst("iframe, video, audio") != null) continue
             if (isNoiseElement(el)) {
                 toRemove.add(el)
             }
@@ -194,9 +310,18 @@ class ArticleContentRepository(private val db: FlussoDatabase) {
     private fun extractReadableContent(rawHtml: String, article: ArticleEntity): ArticleContentEntity? {
         val prepared = rawHtml
             .replace(Regex("""<media:thumbnail[^>]+url=["']([^"']+)["'][^>]*/?>""", RegexOption.IGNORE_CASE), """<img src="$1" />""")
-            .replace(Regex("""<media:content[^>]+url=["']([^"']+)["'][^>]*/?>""", RegexOption.IGNORE_CASE), """<img src="$1" />""")
-            .replace(youtubeIframeRegex) { match ->
-                """<figure><img src="https://img.youtube.com/vi/${match.groupValues[1]}/hqdefault.jpg" alt="Video" /></figure>"""
+            .replace(Regex("""<media:content[^>]+url=["']([^"']+)["'][^>]*/?>""", RegexOption.IGNORE_CASE)) { match ->
+                val full = match.value
+                val url = match.groupValues[1]
+                when {
+                    Regex("""\bmedium=["']audio["']|\btype=["']audio/""", RegexOption.IGNORE_CASE).containsMatchIn(full) ||
+                        Regex("""\.(mp3|m4a|aac|ogg|wav|flac)(\?|$)""", RegexOption.IGNORE_CASE).containsMatchIn(url) ->
+                        """<audio controls preload="metadata" src="$url"></audio>"""
+                    Regex("""\bmedium=["']video["']|\btype=["']video/""", RegexOption.IGNORE_CASE).containsMatchIn(full) ||
+                        Regex("""\.(mp4|m4v|webm|mov)(\?|$)""", RegexOption.IGNORE_CASE).containsMatchIn(url) ->
+                        """<video controls playsinline preload="metadata" src="$url"></video>"""
+                    else -> """<img src="$url" />"""
+                }
             }
 
         val doc: Document = Jsoup.parse(prepared, article.link)
@@ -322,12 +447,57 @@ class ArticleContentRepository(private val db: FlussoDatabase) {
         stripExternalSections(preDoc.body())
 
         val safelist = Safelist.relaxed()
-            .addTags("figure", "figcaption")
+            .addTags("figure", "figcaption", "video", "audio", "source", "iframe")
             .addAttributes("img", "src", "alt")
             .addAttributes("a", "href")
+            .addAttributes("video", "src", "poster", "type", "controls", "playsinline", "preload")
+            .addAttributes("audio", "src", "type", "controls", "preload")
+            .addAttributes("source", "src", "type")
+            .addAttributes("iframe", "src", "title", "data-embed-kind", "data-embed-provider")
+            .addProtocols("video", "src", "http", "https")
+            .addProtocols("video", "poster", "http", "https")
+            .addProtocols("audio", "src", "http", "https")
+            .addProtocols("source", "src", "http", "https")
+            .addProtocols("iframe", "src", "http", "https")
         val cleanedRaw = Jsoup.clean(preDoc.body().html(), baseUrl, safelist)
-        val doc = Jsoup.parseBodyFragment(cleanedRaw)
+        val doc = Jsoup.parseBodyFragment(cleanedRaw, baseUrl)
         val normalizedTitle = cleanPlainText(articleTitle)
+
+        // Enforce strict embed allowlist & safe controls on media tags
+        doc.select("iframe").toList().forEach { iframe ->
+            val rawSrc = iframe.absUrl("src").ifBlank { iframe.attr("src") }
+            val embed = EmbeddedMediaAllowlist.normalize(rawSrc)
+            if (embed == null) {
+                iframe.remove()
+            } else {
+                iframe.attr("src", embed.src)
+                iframe.attr("data-embed-kind", embed.kind)
+                iframe.attr("data-embed-provider", embed.provider)
+                if (iframe.attr("title").isBlank()) {
+                    iframe.attr("title", "${embed.provider} player")
+                }
+            }
+        }
+        doc.select("video, audio").toList().forEach { media ->
+            val rawSrc = media.absUrl("src").ifBlank { media.attr("src") }
+            val sourceEl = media.selectFirst("source[src]")
+            val resolvedSrc = when {
+                rawSrc.startsWith("https://", true) || rawSrc.startsWith("http://", true) -> rawSrc
+                sourceEl != null -> sourceEl.absUrl("src").ifBlank { sourceEl.attr("src") }
+                else -> ""
+            }
+            if (!resolvedSrc.startsWith("https://", true) && !resolvedSrc.startsWith("http://", true)) {
+                media.remove()
+            } else {
+                media.attr("src", resolvedSrc)
+                media.attr("controls", "")
+                media.attr("preload", "metadata")
+                media.removeAttr("autoplay")
+                if (media.tagName().equals("video", true)) {
+                    media.attr("playsinline", "")
+                }
+            }
+        }
 
         // Truncate trailing post-article widgets (Most Popular, Follow topics/authors, Advertiser Content)
         val container = doc.body()
@@ -389,7 +559,7 @@ class ArticleContentRepository(private val db: FlussoDatabase) {
         // Strip invisible/dirty chars, duplicate titles, promo/boilerplate lines, and link-only lists
         for (el in doc.select("p, li, h1, h2, h3, h4, h5, h6, blockquote, div, span, a")) {
             if (el.parent() == null) continue
-            if (el.selectFirst("img") != null) continue
+            if (el.selectFirst("img, video, audio, iframe") != null) continue
             val text = cleanPlainText(el.text())
             if (text.isEmpty() || (el.tagName() == "li" && text.length <= 2 && text.all { !it.isLetterOrDigit() })) {
                 el.remove()

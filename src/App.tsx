@@ -19,7 +19,6 @@ import { SectionGlow } from './components/SectionGlow';
 import { RssArticleCard } from './components/RssArticleCard';
 import { AddFeedDialog } from './components/AddFeedDialog';
 import { AddSubredditDialog } from './components/AddSubredditDialog';
-import { ArticleReader } from './components/ArticleReader';
 import { ImageViewer } from './components/ImageViewer';
 import { InAppWebView } from './components/InAppWebView';
 import { RedditPostCard } from './components/RedditPostCard';
@@ -32,6 +31,7 @@ import {
   refreshAllFeedsClient,
 } from './services/rssEngine';
 import { fetchSubredditPosts, resolveSubreddit } from './services/redditEngine';
+import { preloadImages } from './utils/imagePreloader';
 import {
   AppSettings,
   Article,
@@ -275,13 +275,79 @@ export default function App() {
 
   const prevSelectedArticleIdRef = useRef<string | null>(null);
   useEffect(() => {
-    if (prevSelectedArticleIdRef.current && !selectedArticleId) {
-      const id = prevSelectedArticleIdRef.current;
-      const el = document.querySelector(`[data-inbox-article-id="${id}"], [data-saved-article-id="${id}"]`);
-      el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    const timers: number[] = [];
+    let raf1 = 0;
+    let raf2 = 0;
+
+    const scheduleVisibleRefresh = (delays: number[]) => {
+      window.dispatchEvent(new Event('flusso:refresh-visible'));
+      for (const ms of delays) {
+        timers.push(window.setTimeout(() => {
+          window.dispatchEvent(new Event('flusso:refresh-visible'));
+        }, ms));
+      }
+    };
+
+    const getScrollRoot = () => (filter === 'saved' ? savedScrollRef.current : inboxScrollRef.current);
+    const getArticleEl = (id: string) => {
+      const selector = filter === 'saved'
+        ? `[data-saved-article-id="${id}"]`
+        : `[data-inbox-article-id="${id}"]`;
+      return document.querySelector<HTMLElement>(selector);
+    };
+
+    const prevId = prevSelectedArticleIdRef.current;
+
+    if (selectedArticleId && selectedArticleId !== prevId) {
+      const id = selectedArticleId;
+      setNavBarVisible(true);
+      const scrollRoot = getScrollRoot();
+      raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          const el = getArticleEl(id);
+          if (el && scrollRoot) {
+            const rootTop = scrollRoot.getBoundingClientRect().top;
+            const elTop = el.getBoundingClientRect().top;
+            const maxScroll = Math.max(0, scrollRoot.scrollHeight - scrollRoot.clientHeight);
+            const targetTop = Math.min(maxScroll, Math.max(0, scrollRoot.scrollTop + (elTop - rootTop) - 66));
+            lastScrollTopRef.current = targetTop;
+            scrollRoot.scrollTo({ top: targetTop, behavior: 'smooth' });
+          } else {
+            el?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+          }
+          scheduleVisibleRefresh([60, 180, 340, 420]);
+        });
+      });
+      prevSelectedArticleIdRef.current = selectedArticleId;
+      return () => {
+        if (raf1) window.cancelAnimationFrame(raf1);
+        if (raf2) window.cancelAnimationFrame(raf2);
+        timers.forEach((t) => window.clearTimeout(t));
+      };
     }
+
+    if (prevId && !selectedArticleId) {
+      setNavBarVisible(true);
+      const scrollRoot = getScrollRoot();
+      const el = getArticleEl(prevId);
+      if (el && scrollRoot) {
+        const rootTop = scrollRoot.getBoundingClientRect().top;
+        const elTop = el.getBoundingClientRect().top;
+        const targetTop = Math.max(0, scrollRoot.scrollTop + (elTop - rootTop) - 66);
+        if (scrollRoot.scrollTop > targetTop + 8 || elTop < rootTop + 10) {
+          lastScrollTopRef.current = targetTop;
+          scrollRoot.scrollTo({ top: targetTop, behavior: 'auto' });
+        }
+      }
+      scheduleVisibleRefresh([0, 60, 160, 280, 380]);
+      prevSelectedArticleIdRef.current = null;
+      return () => {
+        timers.forEach((t) => window.clearTimeout(t));
+      };
+    }
+
     prevSelectedArticleIdRef.current = selectedArticleId;
-  }, [selectedArticleId]);
+  }, [selectedArticleId, filter]);
 
   const prevSelectedRedditPostIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -442,6 +508,7 @@ export default function App() {
     }
 
     setStickyUnreadIds(new Set());
+    setSelectedArticleId(null);
     setFilter(target);
     setSourceFilter('all');
     setSubredditFilter('all');
@@ -462,6 +529,7 @@ export default function App() {
     lastScrollTopRef.current = 0;
     setNavBarVisible(true);
     setStickyUnreadIds(new Set());
+    setSelectedArticleId(null);
     setFilter(target);
     setSourceFilter('all');
     setSubredditFilter('all');
@@ -692,6 +760,10 @@ export default function App() {
 
   const handleArticleClick = useCallback(
     (article: Article) => {
+      if (selectedArticleId === article.id) {
+        setSelectedArticleId(null);
+        return;
+      }
       if (!article.isRead) {
         if (filter === 'inbox' && inboxUnreadOnly) {
           setStickyUnreadIds((prev) => new Set(prev).add(article.id));
@@ -702,8 +774,12 @@ export default function App() {
       }
       setSelectedArticleId(article.id);
     },
-    [filter, inboxUnreadOnly]
+    [filter, inboxUnreadOnly, selectedArticleId]
   );
+
+  const handleCollapseArticle = useCallback(() => {
+    setSelectedArticleId(null);
+  }, []);
 
   const handleRedditPostClick = useCallback((post: RedditPost) => {
     if (!post.isRead) {
@@ -806,35 +882,10 @@ export default function App() {
   const savedCount = useMemo(() => articles.filter((a) => Boolean(a.isFavorite)).length, [articles]);
   const redditUnreadCount = useMemo(() => redditPosts.filter((p) => !p.isRead).length, [redditPosts]);
 
-  const selectedArticle = useMemo(
-    () => (selectedArticleId ? articles.find((a) => a.id === selectedArticleId) || null : null),
-    [articles, selectedArticleId]
-  );
-
   const selectedRedditPost = useMemo(
     () => (selectedRedditPostId ? redditPosts.find((p) => p.id === selectedRedditPostId) || null : null),
     [redditPosts, selectedRedditPostId]
   );
-
-  const activeReaderList = filter === 'saved' ? savedArticles : inboxArticles;
-  const selectedReaderIndex = selectedArticle
-    ? activeReaderList.findIndex((a) => a.id === selectedArticle.id)
-    : -1;
-  const hasPrevArticle = selectedReaderIndex > 0;
-  const hasNextArticle =
-    selectedReaderIndex >= 0 && selectedReaderIndex < activeReaderList.length - 1;
-
-  const handlePrevArticle = () => {
-    if (hasPrevArticle) {
-      handleArticleClick(activeReaderList[selectedReaderIndex - 1]);
-    }
-  };
-
-  const handleNextArticle = () => {
-    if (hasNextArticle) {
-      handleArticleClick(activeReaderList[selectedReaderIndex + 1]);
-    }
-  };
 
   const selectedRedditIndex = selectedRedditPost
     ? visibleRedditPosts.findIndex((p) => p.id === selectedRedditPost.id)
@@ -906,6 +957,29 @@ export default function App() {
     }
   };
 
+  // Preload offscreen article & Reddit post images in background so scrolling feels instant
+  useEffect(() => {
+    const activeUrls =
+      filter === 'saved'
+        ? savedArticles.map((a) => a.imageUrl)
+        : filter === 'reddit'
+          ? visibleRedditPosts.map((p) => p.imageUrl)
+          : inboxArticles.map((a) => a.imageUrl);
+    if (activeUrls.length > 0) {
+      preloadImages(activeUrls.slice(0, 36), true);
+    }
+
+    const secondaryUrls: Array<string | undefined> = [];
+    if (filter !== 'inbox') secondaryUrls.push(...inboxArticles.slice(0, 12).map((a) => a.imageUrl));
+    if (filter !== 'saved') secondaryUrls.push(...savedArticles.slice(0, 12).map((a) => a.imageUrl));
+    if (filter !== 'reddit') secondaryUrls.push(...visibleRedditPosts.slice(0, 12).map((p) => p.imageUrl));
+    if (secondaryUrls.length > 0) {
+      preloadImages(secondaryUrls, false);
+    }
+  }, [filter, inboxArticles, savedArticles, visibleRedditPosts]);
+
+  const headerVisible = navBarVisible || isSearchOpen || Boolean(progress);
+
   const blobColors = useMemo(() => {
     switch (filter) {
       case 'saved':
@@ -950,7 +1024,6 @@ export default function App() {
 
   const beginSwipe = (clientX: number, clientY: number, target: EventTarget | null) => {
     if (
-      selectedArticleId ||
       selectedRedditPostId ||
       selectedImageUrl ||
       webViewUrl ||
@@ -1068,8 +1141,14 @@ export default function App() {
           />
         </div>
 
-        {/* Sticky Frosted Header */}
-        <div className={`relative z-20 py-2 backdrop-blur-2xl border-b shadow-lg transform-gpu will-change-[backdrop-filter] transition-colors duration-500 ${sectionChrome.bar}`}>
+        {/* Sticky Frosted Header (slides up out of view on scroll for full-screen reading) */}
+        <div
+          className={`absolute top-0 left-0 right-0 z-30 py-2 backdrop-blur-2xl border-b shadow-lg transform-gpu will-change-[transform,opacity] transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${sectionChrome.bar} ${
+            headerVisible
+              ? 'translate-y-0 opacity-100'
+              : '-translate-y-full opacity-0 pointer-events-none'
+          }`}
+        >
           <header className="px-4 flex items-center justify-between">
             <motion.button
               whileTap={{ scale: 0.95 }}
@@ -1306,7 +1385,7 @@ export default function App() {
               <div
                 ref={savedScrollRef}
                 onScroll={(e) => handlePanelScroll(e, 'saved')}
-                className="w-full h-full overflow-y-auto pb-28 pt-1.5 px-1.5 relative z-10"
+                className="w-full h-full overflow-y-auto pb-28 pt-[62px] px-1.5 relative z-10"
               >
                 {savedArticles.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center px-6 text-center">
@@ -1322,11 +1401,17 @@ export default function App() {
                       <RssArticleCard
                         key={`saved-${art.id}`}
                         article={art}
+                        feed={feedsMap.get(art.feedId)}
                         feedName={feedsMap.get(art.feedId)?.title || 'Feed'}
                         isSavedSection={true}
+                        isExpanded={selectedArticleId === art.id && filter === 'saved'}
+                        instantCollapse={Boolean(selectedArticleId && selectedArticleId !== art.id)}
                         scrollRootRef={savedScrollRef}
                         onClick={handleArticleClick}
+                        onCollapse={handleCollapseArticle}
                         onToggleFavorite={handleToggleFavorite}
+                        onImageClick={setSelectedImageUrl}
+                        onOpenWebUrl={setWebViewUrl}
                       />
                     ))}
                   </div>
@@ -1349,7 +1434,7 @@ export default function App() {
               <div
                 ref={inboxScrollRef}
                 onScroll={(e) => handlePanelScroll(e, 'inbox')}
-                className="w-full h-full overflow-y-auto pb-28 pt-1.5 px-1.5 relative z-10"
+                className="w-full h-full overflow-y-auto pb-28 pt-[62px] px-1.5 relative z-10"
               >
                 {inboxArticles.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center px-6 text-center">
@@ -1378,11 +1463,17 @@ export default function App() {
                       <RssArticleCard
                         key={art.id}
                         article={art}
+                        feed={feedsMap.get(art.feedId)}
                         feedName={feedsMap.get(art.feedId)?.title || 'Feed'}
                         isSavedSection={false}
+                        isExpanded={selectedArticleId === art.id && filter === 'inbox'}
+                        instantCollapse={Boolean(selectedArticleId && selectedArticleId !== art.id)}
                         scrollRootRef={inboxScrollRef}
                         onClick={handleArticleClick}
+                        onCollapse={handleCollapseArticle}
                         onToggleFavorite={handleToggleFavorite}
+                        onImageClick={setSelectedImageUrl}
+                        onOpenWebUrl={setWebViewUrl}
                       />
                     ))}
                   </div>
@@ -1405,7 +1496,7 @@ export default function App() {
               <div
                 ref={redditScrollRef}
                 onScroll={(e) => handlePanelScroll(e, 'reddit')}
-                className="w-full h-full overflow-y-auto pb-28 pt-1.5 px-1.5 relative z-10"
+                className="w-full h-full overflow-y-auto pb-28 pt-[62px] px-1.5 relative z-10"
               >
                 {visibleRedditPosts.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center px-6 text-center">
@@ -1475,8 +1566,8 @@ export default function App() {
 
         {/* Floating Action Stack */}
         <div
-          className={`absolute right-6 bottom-24 flex flex-col gap-4 z-30 items-center transition-all duration-300 transform-gpu will-change-[transform,opacity] ${
-            navBarVisible && !selectedArticleId && !selectedRedditPostId && !selectedImageUrl && !webViewUrl
+          className={`absolute right-6 bottom-24 flex flex-col gap-4 z-30 items-center transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu will-change-[transform,opacity] ${
+            navBarVisible && !selectedRedditPostId && !selectedImageUrl && !webViewUrl
               ? 'translate-x-0 opacity-100'
               : 'translate-x-24 opacity-0 pointer-events-none'
           }`}
@@ -1534,8 +1625,8 @@ export default function App() {
 
         {/* Floating Rounded Bottom Navigation Bar with Hide on Scroll */}
         <div
-          className={`absolute bottom-5 left-4 right-4 z-40 flex justify-around py-3 px-4 rounded-3xl backdrop-blur-2xl shadow-2xl border transition-all duration-300 transform-gpu will-change-[transform,opacity,backdrop-filter] ${bottomBarChrome} ${
-            navBarVisible && !selectedArticleId && !selectedRedditPostId && !selectedImageUrl && !webViewUrl
+          className={`absolute bottom-5 left-4 right-4 z-40 flex justify-around py-3 px-4 rounded-3xl backdrop-blur-2xl shadow-2xl border transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu will-change-[transform,opacity] ${bottomBarChrome} ${
+            navBarVisible && !selectedRedditPostId && !selectedImageUrl && !webViewUrl
               ? 'translate-y-0 opacity-100'
               : 'translate-y-24 opacity-0 pointer-events-none'
           }`}
@@ -1735,24 +1826,6 @@ export default function App() {
           }}
           onAddSubreddit={handleAddSubreddit}
         />
-
-        <AnimatePresence>
-          {selectedArticle && (
-            <ArticleReader
-              key="article-reader-overlay"
-              article={selectedArticle}
-              feed={feedsMap.get(selectedArticle.feedId)}
-              onClose={() => setSelectedArticleId(null)}
-              onToggleFavorite={handleToggleFavorite}
-              onImageClick={(url) => setSelectedImageUrl(url)}
-              onOpenWebUrl={(url) => setWebViewUrl(url)}
-              onPrev={handlePrevArticle}
-              onNext={handleNextArticle}
-              hasPrev={hasPrevArticle}
-              hasNext={hasNextArticle}
-            />
-          )}
-        </AnimatePresence>
 
         <AnimatePresence>
           {selectedRedditPost && (

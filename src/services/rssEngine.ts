@@ -177,6 +177,50 @@ function extractBestImage(html: string, baseUrl: string): string | undefined {
   return undefined;
 }
 
+const AUDIO_EXT_REGEX = /\.(mp3|m4a|aac|ogg|oga|wav|flac|opus)(\?.*)?$/i;
+const VIDEO_EXT_REGEX = /\.(mp4|m4v|webm|mov|ogv)(\?.*)?$/i;
+
+function escapeAttr(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function buildMediaEnclosureHtml(parent: Element, baseUrl: string, existingContent: string): string {
+  const candidates = [
+    ...Array.from(parent.getElementsByTagName('enclosure')),
+    ...Array.from(parent.getElementsByTagNameNS('*', 'content')),
+    ...Array.from(parent.getElementsByTagName('link')).filter(
+      (l) => (l.getAttribute('rel') || '').toLowerCase() === 'enclosure'
+    ),
+  ];
+
+  const seen = new Set<string>();
+  const tags: string[] = [];
+
+  for (const node of candidates) {
+    const rawUrl = node.getAttribute('url') || node.getAttribute('href') || '';
+    if (!rawUrl) continue;
+    const safeUrl = getSafeUrl(resolveUrl(rawUrl, baseUrl));
+    if (!safeUrl || seen.has(safeUrl) || existingContent.includes(safeUrl)) continue;
+
+    const mime = (node.getAttribute('type') || '').toLowerCase().trim();
+    const medium = (node.getAttribute('medium') || '').toLowerCase().trim();
+    const isAudio = mime.startsWith('audio/') || medium === 'audio' || AUDIO_EXT_REGEX.test(safeUrl);
+    const isVideo = mime.startsWith('video/') || medium === 'video' || VIDEO_EXT_REGEX.test(safeUrl);
+
+    if (isAudio) {
+      seen.add(safeUrl);
+      const typeAttr = /^[a-z0-9/+.-]+$/i.test(mime) ? ` type="${escapeAttr(mime)}"` : '';
+      tags.push(`<figure><audio controls preload="metadata" src="${escapeAttr(safeUrl)}"${typeAttr}></audio></figure>`);
+    } else if (isVideo) {
+      seen.add(safeUrl);
+      const typeAttr = /^[a-z0-9/+.-]+$/i.test(mime) ? ` type="${escapeAttr(mime)}"` : '';
+      tags.push(`<figure><video controls playsinline preload="metadata" src="${escapeAttr(safeUrl)}"${typeAttr}></video></figure>`);
+    }
+  }
+
+  return tags.join('\n');
+}
+
 function getFirstTagText(parent: Element, names: string[]): string {
   for (const name of names) {
     const direct = parent.getElementsByTagName(name)[0];
@@ -334,6 +378,8 @@ export function parseRssOrAtom(
       const pubDate = parseFeedDate(dateStr);
 
       const rawContent = getFirstTagText(entry, ['content', 'summary']);
+      const mediaHtml = buildMediaEnclosureHtml(entry, feedUrl, rawContent);
+      const fullContent = mediaHtml ? `${mediaHtml}\n${rawContent}` : rawContent;
       const thumbEl = entry.getElementsByTagNameNS('*', 'thumbnail')[0] || entry.getElementsByTagNameNS('*', 'content')[0];
       const thumbUrl = thumbEl?.getAttribute('url');
       const imageUrl =
@@ -347,7 +393,7 @@ export function parseRssOrAtom(
         link,
         pubDate,
         contentSnippet: snippetFromHtml(rawContent),
-        content: rawContent,
+        content: fullContent,
         imageUrl,
         isRead: 0,
         isFavorite: 0,
@@ -415,6 +461,8 @@ export function parseRssOrAtom(
     if (!imageUrl) {
       imageUrl = extractBestImage(rawContent, link);
     }
+    const mediaHtml = buildMediaEnclosureHtml(item, feedUrl, rawContent);
+    const fullContent = mediaHtml ? `${mediaHtml}\n${rawContent}` : rawContent;
 
     return {
       id: crypto.randomUUID(),
@@ -423,7 +471,7 @@ export function parseRssOrAtom(
       link,
       pubDate,
       contentSnippet: snippetFromHtml(rawContent),
-      content: rawContent,
+      content: fullContent,
       imageUrl,
       isRead: 0,
       isFavorite: 0,

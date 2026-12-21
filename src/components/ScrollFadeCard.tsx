@@ -5,6 +5,7 @@ interface ScrollFadeCardProps {
   className?: string;
   bottomObstruction?: number;
   topInset?: number;
+  disabled?: boolean;
   children: React.ReactNode;
   [key: `data-${string}`]: string | undefined;
 }
@@ -27,6 +28,7 @@ export const ScrollFadeCard = React.memo(function ScrollFadeCard({
   className = '',
   bottomObstruction = 88,
   topInset = 10,
+  disabled = false,
   children,
   ...rest
 }: ScrollFadeCardProps) {
@@ -36,8 +38,19 @@ export const ScrollFadeCard = React.memo(function ScrollFadeCard({
     const el = wrapperRef.current;
     if (!el) return;
 
+    if (disabled) {
+      el.style.opacity = '1';
+      el.style.transform = 'none';
+      el.style.filter = 'none';
+      el.style.willChange = 'auto';
+      return;
+    }
+
     const scrollEl = scrollRootRef?.current ?? findScrollParent(el);
     let rafId = 0;
+    let lastMode: 'none' | 'visible' | 'hidden' | 'fading' = 'none';
+    let lastEased = -1;
+    let lastTopFlag = false;
 
     const updateFade = () => {
       rafId = 0;
@@ -48,6 +61,17 @@ export const ScrollFadeCard = React.memo(function ScrollFadeCard({
         ? scrollEl.getBoundingClientRect()
         : { top: 0, bottom: window.innerHeight, height: window.innerHeight };
 
+      if (rect.bottom < rootRect.top - 120 || rect.top > rootRect.bottom + 120) {
+        if (lastMode !== 'hidden') {
+          el.style.opacity = '0';
+          el.style.filter = 'none';
+          el.style.willChange = 'auto';
+          lastMode = 'hidden';
+          lastEased = 0;
+        }
+        return;
+      }
+
       const effectiveTop = rootRect.top + topInset;
       const effectiveBottom = Math.max(effectiveTop + 1, rootRect.bottom - bottomObstruction);
       const fadeZone = Math.max(1, Math.min(200, rect.height * 0.65));
@@ -57,17 +81,52 @@ export const ScrollFadeCard = React.memo(function ScrollFadeCard({
       const raw = Math.min(topVis, bottomVis);
       const eased = raw * raw * (3 - 2 * raw);
 
+      if (eased >= 0.999) {
+        if (lastMode !== 'visible') {
+          el.style.opacity = '1';
+          el.style.transform = 'none';
+          el.style.filter = 'none';
+          el.style.willChange = 'auto';
+          lastMode = 'visible';
+          lastEased = 1;
+        }
+        return;
+      }
+
+      if (eased <= 0.001) {
+        if (lastMode !== 'hidden') {
+          el.style.opacity = '0';
+          el.style.filter = 'none';
+          el.style.willChange = 'auto';
+          lastMode = 'hidden';
+          lastEased = 0;
+        }
+        return;
+      }
+
       const isExitingTop = topVis < bottomVis;
+      if (
+        lastMode === 'fading' &&
+        isExitingTop === lastTopFlag &&
+        Math.abs(eased - lastEased) < 0.004
+      ) {
+        return;
+      }
+
       const driftY = (1 - eased) * (isExitingTop ? -12 : 12);
       const scale = 0.9 + 0.1 * eased;
       const blurPx = (1 - eased) * 6.5;
 
+      if (lastMode !== 'fading') {
+        el.style.willChange = 'opacity, transform, filter';
+        lastMode = 'fading';
+      }
+      lastEased = eased;
+      lastTopFlag = isExitingTop;
+
       el.style.opacity = eased.toFixed(3);
-      el.style.transform =
-        eased >= 0.999
-          ? 'translate3d(0, 0px, 0) scale(1)'
-          : `translate3d(0, ${driftY.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
-      el.style.filter = blurPx >= 0.25 ? `blur(${blurPx.toFixed(2)}px)` : 'none';
+      el.style.transform = `translate3d(0, ${driftY.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+      el.style.filter = blurPx >= 0.35 ? `blur(${blurPx.toFixed(1)}px)` : 'none';
     };
 
     const scheduleUpdate = () => {
@@ -81,6 +140,7 @@ export const ScrollFadeCard = React.memo(function ScrollFadeCard({
     const target: HTMLElement | Window = scrollEl ?? window;
     target.addEventListener('scroll', scheduleUpdate, { passive: true });
     window.addEventListener('resize', scheduleUpdate, { passive: true });
+    window.addEventListener('flusso:refresh-visible', scheduleUpdate);
 
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
@@ -92,15 +152,16 @@ export const ScrollFadeCard = React.memo(function ScrollFadeCard({
       if (rafId !== 0) window.cancelAnimationFrame(rafId);
       target.removeEventListener('scroll', scheduleUpdate);
       window.removeEventListener('resize', scheduleUpdate);
+      window.removeEventListener('flusso:refresh-visible', scheduleUpdate);
       resizeObserver?.disconnect();
     };
-  }, [scrollRootRef, bottomObstruction, topInset]);
+  }, [scrollRootRef, bottomObstruction, topInset, disabled]);
 
   return (
     <div
       ref={wrapperRef}
-      style={{ transformOrigin: 'center center' }}
-      className={`will-change-[opacity,transform,filter] ${className}`}
+      style={{ transformOrigin: 'center center', contain: 'layout style' }}
+      className={className}
       {...rest}
     >
       {children}

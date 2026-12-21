@@ -87,6 +87,7 @@ object RssAtomParser {
         var itemPubDateStr = ""
         var itemImage: String? = null
         var itemGuid = ""
+        val itemMediaHtml = mutableListOf<String>()
 
         val articles = mutableListOf<ArticleEntity>()
         var eventType = parser.eventType
@@ -107,6 +108,7 @@ object RssAtomParser {
                             itemPubDateStr = ""
                             itemImage = null
                             itemGuid = ""
+                            itemMediaHtml.clear()
                         }
                         inItem -> {
                             when (tag) {
@@ -129,17 +131,28 @@ object RssAtomParser {
                                         ?: parser.getAttributeValue(null, "href")
                                     val mediaType = parser.getAttributeValue(null, "type") ?: ""
                                     val medium = parser.getAttributeValue(null, "medium") ?: ""
-                                    if (!mediaUrl.isNullOrBlank() && itemImage == null) {
+                                    if (!mediaUrl.isNullOrBlank()) {
+                                        val resolved = resolveUrl(mediaUrl, feedUrl)
                                         val isImg = mediaType.startsWith("image/") ||
                                             medium == "image" ||
                                             tag.contains("image") ||
                                             tag.contains("thumbnail") ||
                                             mediaUrl.contains(Regex("\\.(jpg|jpeg|png|gif|webp)(\\?|$)", RegexOption.IGNORE_CASE))
-                                        if (isImg) {
-                                            val resolved = resolveUrl(mediaUrl, feedUrl)
-                                            if (!faviconRegex.containsMatchIn(resolved)) {
-                                                itemImage = resolved
-                                            }
+                                        val isAudio = mediaType.startsWith("audio/", ignoreCase = true) ||
+                                            medium.equals("audio", ignoreCase = true) ||
+                                            audioExtRegex.containsMatchIn(resolved)
+                                        val isVideo = mediaType.startsWith("video/", ignoreCase = true) ||
+                                            medium.equals("video", ignoreCase = true) ||
+                                            videoExtRegex.containsMatchIn(resolved)
+
+                                        if (isImg && itemImage == null && !faviconRegex.containsMatchIn(resolved)) {
+                                            itemImage = resolved
+                                        } else if (isAudio && isHttpUrl(resolved)) {
+                                            val tagHtml = """<figure><audio controls preload="metadata" src="${escapeHtmlAttr(resolved)}"></audio></figure>"""
+                                            if (itemMediaHtml.none { it.contains(resolved) }) itemMediaHtml += tagHtml
+                                        } else if (isVideo && isHttpUrl(resolved)) {
+                                            val tagHtml = """<figure><video controls playsinline preload="metadata" src="${escapeHtmlAttr(resolved)}"></video></figure>"""
+                                            if (itemMediaHtml.none { it.contains(resolved) }) itemMediaHtml += tagHtml
                                         }
                                     }
                                 }
@@ -183,6 +196,7 @@ object RssAtomParser {
                                 }
                                 val finalImage = itemImage ?: extractBestImage(rawContent, resolvedLink)
                                 val evidenza = EvidenzaLevel.compute(decodedTitle, pubDate, finalImage != null)
+                                val combinedContent = buildCombinedMediaContent(itemMediaHtml, rawContent)
 
                                 articles += ArticleEntity(
                                     id = UUID.randomUUID().toString(),
@@ -191,7 +205,7 @@ object RssAtomParser {
                                     link = resolvedLink,
                                     pubDate = pubDate,
                                     contentSnippet = snippetFromHtml(rawContent),
-                                    content = rawContent.ifBlank { null },
+                                    content = combinedContent.ifBlank { null },
                                     imageUrl = finalImage,
                                     isRead = false,
                                     isFavorite = false,
@@ -243,6 +257,7 @@ object RssAtomParser {
         var entryDateStr = ""
         var entryImage: String? = null
         var entryId = ""
+        val entryMediaHtml = mutableListOf<String>()
 
         val articles = mutableListOf<ArticleEntity>()
         var eventType = parser.eventType
@@ -262,6 +277,7 @@ object RssAtomParser {
                             entryDateStr = ""
                             entryImage = null
                             entryId = ""
+                            entryMediaHtml.clear()
                         }
                         inEntry -> {
                             when (tag) {
@@ -269,7 +285,20 @@ object RssAtomParser {
                                 "link" -> {
                                     val rel = parser.getAttributeValue(null, "rel") ?: "alternate"
                                     val href = parser.getAttributeValue(null, "href") ?: ""
-                                    if ((rel == "alternate" || rel == "enclosure" || entryLink.isEmpty()) && href.isNotBlank()) {
+                                    val mime = parser.getAttributeValue(null, "type") ?: ""
+                                    if (rel.equals("enclosure", ignoreCase = true) && href.isNotBlank()) {
+                                        val resolved = resolveUrl(href, feedUrl)
+                                        if (isHttpUrl(resolved)) {
+                                            if (mime.startsWith("audio/", ignoreCase = true) || audioExtRegex.containsMatchIn(resolved)) {
+                                                val tagHtml = """<figure><audio controls preload="metadata" src="${escapeHtmlAttr(resolved)}"></audio></figure>"""
+                                                if (entryMediaHtml.none { it.contains(resolved) }) entryMediaHtml += tagHtml
+                                            } else if (mime.startsWith("video/", ignoreCase = true) || videoExtRegex.containsMatchIn(resolved)) {
+                                                val tagHtml = """<figure><video controls playsinline preload="metadata" src="${escapeHtmlAttr(resolved)}"></video></figure>"""
+                                                if (entryMediaHtml.none { it.contains(resolved) }) entryMediaHtml += tagHtml
+                                            }
+                                        }
+                                    }
+                                    if ((rel == "alternate" || (rel == "enclosure" && entryLink.isEmpty()) || entryLink.isEmpty()) && href.isNotBlank()) {
                                         entryLink = href
                                     }
                                 }
@@ -283,9 +312,23 @@ object RssAtomParser {
                                 "media:content", "media:thumbnail", "itunes:image" -> {
                                     val mediaUrl = parser.getAttributeValue(null, "url")
                                         ?: parser.getAttributeValue(null, "href")
-                                    if (!mediaUrl.isNullOrBlank() && entryImage == null) {
+                                    val mediaType = parser.getAttributeValue(null, "type") ?: ""
+                                    val medium = parser.getAttributeValue(null, "medium") ?: ""
+                                    if (!mediaUrl.isNullOrBlank()) {
                                         val resolved = resolveUrl(mediaUrl, feedUrl)
-                                        if (!faviconRegex.containsMatchIn(resolved)) entryImage = resolved
+                                        if (mediaType.startsWith("audio/", ignoreCase = true) || medium.equals("audio", ignoreCase = true) || audioExtRegex.containsMatchIn(resolved)) {
+                                            if (isHttpUrl(resolved)) {
+                                                val tagHtml = """<figure><audio controls preload="metadata" src="${escapeHtmlAttr(resolved)}"></audio></figure>"""
+                                                if (entryMediaHtml.none { it.contains(resolved) }) entryMediaHtml += tagHtml
+                                            }
+                                        } else if (mediaType.startsWith("video/", ignoreCase = true) || medium.equals("video", ignoreCase = true) || videoExtRegex.containsMatchIn(resolved)) {
+                                            if (isHttpUrl(resolved)) {
+                                                val tagHtml = """<figure><video controls playsinline preload="metadata" src="${escapeHtmlAttr(resolved)}"></video></figure>"""
+                                                if (entryMediaHtml.none { it.contains(resolved) }) entryMediaHtml += tagHtml
+                                            }
+                                        } else if (entryImage == null && !faviconRegex.containsMatchIn(resolved)) {
+                                            entryImage = resolved
+                                        }
                                     }
                                 }
                             }
@@ -320,6 +363,7 @@ object RssAtomParser {
                                 }
                                 val finalImage = entryImage ?: extractBestImage(rawContent, resolvedLink)
                                 val evidenza = EvidenzaLevel.compute(decodedTitle, pubDate, finalImage != null)
+                                val combinedContent = buildCombinedMediaContent(entryMediaHtml, rawContent)
 
                                 articles += ArticleEntity(
                                     id = UUID.randomUUID().toString(),
@@ -328,7 +372,7 @@ object RssAtomParser {
                                     link = resolvedLink,
                                     pubDate = pubDate,
                                     contentSnippet = snippetFromHtml(entrySummary.ifBlank { rawContent }),
-                                    content = rawContent.ifBlank { null },
+                                    content = combinedContent.ifBlank { null },
                                     imageUrl = finalImage,
                                     isRead = false,
                                     isFavorite = false,
@@ -407,6 +451,27 @@ object RssAtomParser {
             .replace(unicodeSpacesRegex, " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+    }
+
+    private val audioExtRegex = Regex("""\.(mp3|m4a|aac|ogg|oga|wav|flac|opus)(\?.*)?$""", RegexOption.IGNORE_CASE)
+    private val videoExtRegex = Regex("""\.(mp4|m4v|webm|mov|ogv)(\?.*)?$""", RegexOption.IGNORE_CASE)
+
+    private fun isHttpUrl(url: String): Boolean =
+        url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)
+
+    private fun escapeHtmlAttr(value: String): String =
+        value.replace("&", "&amp;")
+            .replace("\"", "&quot;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+
+    private fun buildCombinedMediaContent(mediaTags: List<String>, rawContent: String): String {
+        if (mediaTags.isEmpty()) return rawContent
+        val missing = mediaTags.filter { tag ->
+            val srcMatch = Regex("""src="([^"]+)"""").find(tag)?.groupValues?.get(1).orEmpty()
+            srcMatch.isNotEmpty() && !rawContent.contains(srcMatch)
+        }
+        return if (missing.isEmpty()) rawContent else "${missing.joinToString("\n")}\n$rawContent"
     }
 
     private fun resolveUrl(candidate: String, base: String): String {

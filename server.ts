@@ -263,6 +263,113 @@ async function startServer() {
     }
   });
 
+  // Same-origin favicon fetcher for Material 3 Expressive color extraction (strict domain validation, no open proxy)
+  const MAX_FAVICON_BYTES = 256 * 1024;
+  const DOMAIN_LABEL_REGEX = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+
+  app.get('/api/favicon', proxyLimiter, async (req, res) => {
+    const rawDomain = typeof req.query.domain === 'string' ? req.query.domain.trim().toLowerCase() : '';
+    const domain = rawDomain.replace(/^www\./, '');
+    if (
+      !domain ||
+      net.isIP(domain) !== 0 ||
+      !DOMAIN_LABEL_REGEX.test(domain) ||
+      domain === 'localhost' ||
+      domain.endsWith('.localhost') ||
+      domain.endsWith('.local') ||
+      domain.endsWith('.internal')
+    ) {
+      res.status(400).json({ error: 'Invalid domain' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6000);
+
+    try {
+      const faviconUrl = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`;
+      const initialTarget = await assertSafeExternalUrl(faviconUrl);
+
+      const fetchIcon = (
+        target: VerifiedTarget,
+        hopsLeft: number
+      ): Promise<{ status: number; contentType: string; buf: Buffer }> =>
+        new Promise((resolve, reject) => {
+          if (target.url.protocol !== 'https:') {
+            reject(new Error('Blocked non-HTTPS favicon redirect'));
+            return;
+          }
+          const pinnedLookup = (
+            _host: string,
+            opts: any,
+            cb: (err: NodeJS.ErrnoException | null, address: any, family?: number) => void
+          ) => {
+            if (opts && typeof opts === 'object' && opts.all) {
+              cb(null, [{ address: target.address, family: target.family }]);
+            } else {
+              cb(null, target.address, target.family);
+            }
+          };
+          const reqOut = https.request(
+            {
+              protocol: target.url.protocol,
+              hostname: target.url.hostname,
+              port: 443,
+              path: `${target.url.pathname}${target.url.search}`,
+              method: 'GET',
+              headers: { Accept: 'image/*' },
+              lookup: pinnedLookup as any,
+              signal: controller.signal,
+            },
+            (upstreamRes) => {
+              const status = upstreamRes.statusCode || 502;
+              const loc = typeof upstreamRes.headers.location === 'string' ? upstreamRes.headers.location.trim() : '';
+              if ((status === 301 || status === 302 || status === 307 || status === 308) && loc && hopsLeft > 0) {
+                upstreamRes.resume();
+                assertSafeExternalUrl(new URL(loc, target.url).toString())
+                  .then((nextTarget) => resolve(fetchIcon(nextTarget, hopsLeft - 1)))
+                  .catch(reject);
+                return;
+              }
+              const chunks: Buffer[] = [];
+              let total = 0;
+              upstreamRes.on('data', (chunk: Buffer) => {
+                total += chunk.length;
+                if (total > MAX_FAVICON_BYTES) {
+                  reqOut.destroy(new Error('Favicon exceeded size limit'));
+                  return;
+                }
+                chunks.push(chunk);
+              });
+              upstreamRes.on('end', () => {
+                const ct = typeof upstreamRes.headers['content-type'] === 'string' ? upstreamRes.headers['content-type'] : '';
+                resolve({ status, contentType: ct, buf: Buffer.concat(chunks) });
+              });
+              upstreamRes.on('error', reject);
+            }
+          );
+          reqOut.on('error', reject);
+          reqOut.end();
+        });
+
+      const icon = await fetchIcon(initialTarget, 2);
+      const safeContentType = /^image\/(png|jpeg|jpg|webp|gif|x-icon|vnd\.microsoft\.icon|bmp)/i.test(icon.contentType)
+        ? icon.contentType.split(';')[0].trim()
+        : 'image/png';
+      if (icon.status >= 200 && icon.status < 300 && icon.buf.length > 0 && /^image\//i.test(icon.contentType)) {
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.status(200).type(safeContentType).send(icon.buf);
+      } else {
+        res.status(404).end();
+      }
+    } catch {
+      res.status(502).end();
+    } finally {
+      clearTimeout(timeout);
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },

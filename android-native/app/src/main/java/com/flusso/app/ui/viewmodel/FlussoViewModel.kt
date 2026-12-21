@@ -335,6 +335,7 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onSectionSelectedFromPager(section: FlussoSection) {
         if (inputs.value.activeSection != section) {
+            closeArticle()
             inputs.value = inputs.value.copy(
                 activeSection = section,
                 selectedSourceId = "all",
@@ -378,6 +379,7 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
                 FlussoSection.SAVED -> Unit
             }
         } else {
+            closeArticle()
             inputs.value = current.copy(
                 activeSection = target,
                 inboxUnreadOnly = if (target == FlussoSection.INBOX) false else current.inboxUnreadOnly,
@@ -558,6 +560,14 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearError() {
         inputs.value = inputs.value.copy(errorMessage = null)
+    }
+
+    fun toggleArticle(article: ArticleEntity) {
+        if (readerInputs.value.selectedArticle?.id == article.id) {
+            closeArticle()
+        } else {
+            openArticle(article)
+        }
     }
 
     fun openArticle(article: ArticleEntity) {

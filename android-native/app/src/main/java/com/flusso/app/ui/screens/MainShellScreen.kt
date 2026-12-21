@@ -8,7 +8,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -55,11 +54,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,6 +80,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -98,10 +106,13 @@ import com.flusso.app.ui.model.EvidenzaFilter
 import com.flusso.app.ui.model.FlussoSection
 import com.flusso.app.ui.theme.FlussoColors
 import com.flusso.app.ui.viewmodel.FlussoViewModel
+import androidx.compose.ui.unit.IntOffset
+import com.flusso.app.util.ImagePreloader
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.absoluteValue
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -174,25 +185,41 @@ fun MainShellScreen(
         }
     }
 
-    var lastSelectedArticleId by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(uiState.selectedArticle) {
-        if (uiState.selectedArticle != null) {
-            lastSelectedArticleId = uiState.selectedArticle?.id
-        } else if (lastSelectedArticleId != null) {
-            val id = lastSelectedArticleId
-            lastSelectedArticleId = null
-            val articles = when (uiState.activeSection) {
-                FlussoSection.SAVED -> uiState.savedArticles
-                FlussoSection.INBOX -> uiState.inboxArticles
-                else -> emptyList()
-            }
-            val idx = articles.indexOfFirst { it.id == id }
+    var lastExpandedArticleId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(uiState.selectedArticle?.id) {
+        val currentId = uiState.selectedArticle?.id
+        val state = when (uiState.activeSection) {
+            FlussoSection.SAVED -> savedListState
+            else -> inboxListState
+        }
+        val articles = when (uiState.activeSection) {
+            FlussoSection.SAVED -> uiState.savedArticles
+            FlussoSection.INBOX -> uiState.inboxArticles
+            else -> emptyList()
+        }
+
+        if (currentId != null) {
+            val wasSwitching = lastExpandedArticleId != null && lastExpandedArticleId != currentId
+            lastExpandedArticleId = currentId
+            bottomBarVisible = true
+            val idx = articles.indexOfFirst { it.id == currentId }
             if (idx >= 0) {
-                val state = when (uiState.activeSection) {
-                    FlussoSection.SAVED -> savedListState
-                    else -> inboxListState
+                delay(if (wasSwitching) 36L else 60L)
+                state.animateScrollToItem(idx, 0)
+                if (wasSwitching) {
+                    delay(140L)
+                    if (state.firstVisibleItemIndex != idx || state.firstVisibleItemScrollOffset != 0) {
+                        state.animateScrollToItem(idx, 0)
+                    }
                 }
-                state.animateScrollToItem(idx)
+            }
+        } else if (lastExpandedArticleId != null) {
+            val prevId = lastExpandedArticleId
+            lastExpandedArticleId = null
+            bottomBarVisible = true
+            val idx = articles.indexOfFirst { it.id == prevId }
+            if (idx >= 0) {
+                state.scrollToItem(idx, 0)
             }
         }
     }
@@ -281,6 +308,52 @@ fun MainShellScreen(
         }
     }
 
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    var baseHeaderHeightPx by remember { mutableIntStateOf(0) }
+    val topHeaderPaddingDp = remember(baseHeaderHeightPx, statusBarTopDp, density) {
+        if (baseHeaderHeightPx > 0) {
+            with(density) { baseHeaderHeightPx.toDp() } + 4.dp
+        } else {
+            statusBarTopDp + 62.dp
+        }
+    }
+
+    // Background preload of offscreen article & Reddit post images via Coil 3
+    LaunchedEffect(uiState.activeSection, uiState.inboxArticles, uiState.savedArticles, uiState.redditPosts) {
+        val activeUrls = when (uiState.activeSection) {
+            FlussoSection.SAVED -> uiState.savedArticles.take(24).map { it.imageUrl }
+            FlussoSection.REDDIT -> uiState.redditPosts.take(24).map { it.imageUrl }
+            FlussoSection.INBOX -> uiState.inboxArticles.take(24).map { it.imageUrl }
+        }
+        ImagePreloader.prefetchUrls(context, activeUrls, limit = 24)
+    }
+
+    LaunchedEffect(activeListState, uiState.activeSection, uiState.inboxArticles, uiState.savedArticles, uiState.redditPosts) {
+        snapshotFlow { activeListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+            .collect { lastVisible ->
+                val urls = when (uiState.activeSection) {
+                    FlussoSection.SAVED -> uiState.savedArticles
+                        .drop((lastVisible + 1).coerceAtLeast(0))
+                        .take(12)
+                        .map { it.imageUrl }
+                    FlussoSection.REDDIT -> uiState.redditPosts
+                        .drop((lastVisible + 1).coerceAtLeast(0))
+                        .take(12)
+                        .map { it.imageUrl }
+                    FlussoSection.INBOX -> uiState.inboxArticles
+                        .drop((lastVisible + 1).coerceAtLeast(0))
+                        .take(12)
+                        .map { it.imageUrl }
+                }
+                if (urls.isNotEmpty()) {
+                    ImagePreloader.prefetchUrls(context, urls, limit = 12)
+                }
+            }
+    }
+
     val baseBg by animateColorAsState(
         targetValue = when (uiState.activeSection) {
             FlussoSection.SAVED -> FlussoColors.SavedBg
@@ -313,36 +386,11 @@ fun MainShellScreen(
         ) {
             FlussoAmbientBackground(activeSection = uiState.activeSection)
 
-            Column(modifier = Modifier.fillMaxSize()) {
-            FlussoHeader(
-                activeSection = uiState.activeSection,
-                headerScrolled = headerScrolled,
-                inboxUnreadOnly = uiState.inboxUnreadOnly,
-                redditSort = uiState.redditSort,
-                isSearchOpen = uiState.isSearchOpen,
-                searchQuery = uiState.searchQuery,
-                evidenzaFilter = uiState.selectedEvidenza,
-                feeds = uiState.feeds,
-                selectedSourceId = uiState.selectedSourceId,
-                subreddits = uiState.subreddits,
-                selectedSubreddit = uiState.selectedSubreddit,
-                progress = uiState.refreshProgress,
-                onScrollToTop = {
-                    scope.launch { activeListState.animateScrollToItem(0) }
-                },
-                onSearchQueryChange = viewModel::setSearchQuery,
-                onCloseSearch = viewModel::toggleSearch,
-                onEvidenzaChange = viewModel::setEvidenzaFilter,
-                onSourceChange = viewModel::setSourceFilter,
-                onSubredditChange = viewModel::setSubredditFilter
-            )
-
+            Box(modifier = Modifier.fillMaxSize()) {
             HorizontalPager(
                 state = pagerState,
-                userScrollEnabled = uiState.selectedArticle == null && uiState.selectedRedditPost == null && uiState.selectedImageUrl == null,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                userScrollEnabled = uiState.selectedRedditPost == null && uiState.selectedImageUrl == null,
+                modifier = Modifier.fillMaxSize()
             ) { pageIndex ->
                 val section = FlussoSection.fromIndex(pageIndex)
                 val pageOffset = ((pagerState.currentPage - pageIndex) + pagerState.currentPageOffsetFraction)
@@ -374,8 +422,14 @@ fun MainShellScreen(
                                 articles = uiState.savedArticles,
                                 feedsMap = feedsMap,
                                 isSavedSection = true,
-                                onArticleClick = viewModel::openArticle,
+                                topContentPadding = topHeaderPaddingDp,
+                                selectedArticleId = uiState.selectedArticle?.id,
+                                readerContent = uiState.readerContent,
+                                isReaderLoading = uiState.isReaderLoading,
+                                onArticleClick = viewModel::toggleArticle,
+                                onCollapseArticle = viewModel::closeArticle,
                                 onToggleFavorite = viewModel::toggleFavorite,
+                                onImageClick = viewModel::openImageViewer,
                                 emptyContent = {
                                     EmptySectionPlaceholder(
                                         icon = Icons.Rounded.StarOutline,
@@ -388,9 +442,20 @@ fun MainShellScreen(
                         }
 
                         FlussoSection.INBOX -> {
+                            val inboxPullState = rememberPullToRefreshState()
                             PullToRefreshBox(
                                 isRefreshing = uiState.isRefreshing,
                                 onRefresh = viewModel::refreshFeeds,
+                                state = inboxPullState,
+                                indicator = {
+                                    PullToRefreshDefaults.Indicator(
+                                        state = inboxPullState,
+                                        isRefreshing = uiState.isRefreshing,
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .padding(top = topHeaderPaddingDp)
+                                    )
+                                },
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 ArticleSectionList(
@@ -398,8 +463,14 @@ fun MainShellScreen(
                                     articles = uiState.inboxArticles,
                                     feedsMap = feedsMap,
                                     isSavedSection = false,
-                                    onArticleClick = viewModel::openArticle,
+                                    topContentPadding = topHeaderPaddingDp,
+                                    selectedArticleId = uiState.selectedArticle?.id,
+                                    readerContent = uiState.readerContent,
+                                    isReaderLoading = uiState.isReaderLoading,
+                                    onArticleClick = viewModel::toggleArticle,
+                                    onCollapseArticle = viewModel::closeArticle,
                                     onToggleFavorite = viewModel::toggleFavorite,
+                                    onImageClick = viewModel::openImageViewer,
                                     emptyContent = {
                                         EmptySectionPlaceholder(
                                             icon = Icons.Rounded.Inbox,
@@ -421,9 +492,20 @@ fun MainShellScreen(
                         }
 
                         FlussoSection.REDDIT -> {
+                            val redditPullState = rememberPullToRefreshState()
                             PullToRefreshBox(
                                 isRefreshing = uiState.isRedditRefreshing,
                                 onRefresh = { viewModel.refreshReddit(silentIfEmpty = false) },
+                                state = redditPullState,
+                                indicator = {
+                                    PullToRefreshDefaults.Indicator(
+                                        state = redditPullState,
+                                        isRefreshing = uiState.isRedditRefreshing,
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .padding(top = topHeaderPaddingDp)
+                                    )
+                                },
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 RedditSectionList(
@@ -431,6 +513,7 @@ fun MainShellScreen(
                                     posts = uiState.redditPosts,
                                     subredditsEmpty = uiState.subreddits.isEmpty(),
                                     isLoadingMore = uiState.isLoadingMoreReddit,
+                                    topContentPadding = topHeaderPaddingDp,
                                     onPostClick = { post -> viewModel.openRedditPost(post) },
                                     onImageClick = viewModel::openImageViewer,
                                     onLoadMore = viewModel::loadMoreReddit,
@@ -441,15 +524,68 @@ fun MainShellScreen(
                     }
                 }
             }
+
+            val headerVisible = bottomBarVisible || uiState.isSearchOpen || uiState.refreshProgress != null
+            val headerTranslationYState = animateFloatAsState(
+                targetValue = if (headerVisible) 0f else -(headerHeightPx.coerceAtLeast(180)).toFloat(),
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.85f),
+                label = "headerTranslationY"
+            )
+            val headerAlphaState = animateFloatAsState(
+                targetValue = if (headerVisible) 1f else 0f,
+                animationSpec = tween(durationMillis = 220),
+                label = "headerAlpha"
+            )
+
+            FlussoHeader(
+                activeSection = uiState.activeSection,
+                headerScrolled = headerScrolled,
+                inboxUnreadOnly = uiState.inboxUnreadOnly,
+                redditSort = uiState.redditSort,
+                isSearchOpen = uiState.isSearchOpen,
+                searchQuery = uiState.searchQuery,
+                evidenzaFilter = uiState.selectedEvidenza,
+                feeds = uiState.feeds,
+                selectedSourceId = uiState.selectedSourceId,
+                subreddits = uiState.subreddits,
+                selectedSubreddit = uiState.selectedSubreddit,
+                progress = uiState.refreshProgress,
+                onScrollToTop = {
+                    scope.launch { activeListState.animateScrollToItem(0) }
+                },
+                onSearchQueryChange = viewModel::setSearchQuery,
+                onCloseSearch = viewModel::toggleSearch,
+                onEvidenzaChange = viewModel::setEvidenzaFilter,
+                onSourceChange = viewModel::setSourceFilter,
+                onSubredditChange = viewModel::setSubredditFilter,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .onSizeChanged { size ->
+                        headerHeightPx = size.height
+                        if (!uiState.isSearchOpen && uiState.refreshProgress == null && size.height > 0) {
+                            baseHeaderHeightPx = size.height
+                        }
+                    }
+                    .offset {
+                        // Move out of touch hit bounds only when fully invisible (no layout churn during animation)
+                        IntOffset(0, if (headerAlphaState.value <= 0.01f) -headerHeightPx.coerceAtLeast(180) else 0)
+                    }
+                    .graphicsLayer {
+                        translationY = headerTranslationYState.value
+                        alpha = headerAlphaState.value
+                    }
+            )
         }
 
-        val controlsVisible = bottomBarVisible && !uiState.isSettingsOpen && uiState.selectedArticle == null && uiState.selectedRedditPost == null && uiState.selectedImageUrl == null
-        val fabOffsetX by animateDpAsState(
-            targetValue = if (controlsVisible) 0.dp else 120.dp,
+        val controlsVisible = bottomBarVisible && !uiState.isSettingsOpen && uiState.selectedRedditPost == null && uiState.selectedImageUrl == null
+        val fabOffsetXPx = with(density) { 120.dp.toPx() }
+        val bottomBarOffsetYPx = with(density) { 160.dp.toPx() }
+        val fabOffsetXState = animateFloatAsState(
+            targetValue = if (controlsVisible) 0f else fabOffsetXPx,
             animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.8f),
             label = "fabOffsetX"
         )
-        val fabAlpha by animateFloatAsState(
+        val fabAlphaState = animateFloatAsState(
             targetValue = if (controlsVisible) 1f else 0f,
             animationSpec = tween(durationMillis = 250),
             label = "fabAlpha"
@@ -466,13 +602,18 @@ fun MainShellScreen(
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
                 .padding(end = 24.dp, bottom = 100.dp)
-                .offset(x = fabOffsetX)
-                .graphicsLayer { alpha = fabAlpha }
+                .offset {
+                    IntOffset(if (fabAlphaState.value <= 0.01f) fabOffsetXPx.roundToInt() else 0, 0)
+                }
+                .graphicsLayer {
+                    translationX = fabOffsetXState.value
+                    alpha = fabAlphaState.value
+                }
         )
 
         val accentColor = FlussoColors.InboxIndigo
-        val bottomBarOffsetY by animateDpAsState(
-            targetValue = if (controlsVisible) 0.dp else 160.dp,
+        val bottomBarOffsetYState = animateFloatAsState(
+            targetValue = if (controlsVisible) 0f else bottomBarOffsetYPx,
             animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.8f),
             label = "bottomBarOffset"
         )
@@ -482,7 +623,13 @@ fun MainShellScreen(
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
-                .offset(y = bottomBarOffsetY)
+                .offset {
+                    IntOffset(0, if (fabAlphaState.value <= 0.01f) bottomBarOffsetYPx.roundToInt() else 0)
+                }
+                .graphicsLayer {
+                    translationY = bottomBarOffsetYState.value
+                    alpha = fabAlphaState.value
+                }
         ) {
             FlussoBottomBar(
                 activeSection = uiState.activeSection,
@@ -535,37 +682,6 @@ fun MainShellScreen(
                 onDismiss = { viewModel.setAddSubredditDialogOpen(false) },
                 onAddSubreddit = viewModel::addSubreddit
             )
-        }
-
-        AnimatedVisibility(
-            visible = uiState.selectedArticle != null,
-            enter = fadeIn() + slideInVertically { it / 16 },
-            exit = fadeOut() + slideOutVertically { it / 16 }
-        ) {
-            uiState.selectedArticle?.let { selected ->
-                val feed = feedsMap[selected.feedId]
-                val activeArticles = if (uiState.activeSection == FlussoSection.SAVED) {
-                    uiState.savedArticles
-                } else {
-                    uiState.inboxArticles
-                }
-                val currentIdx = activeArticles.indexOfFirst { it.id == selected.id }
-
-                ArticleReaderScreen(
-                    article = selected,
-                    feedName = feed?.title ?: "Feed",
-                    feedImageUrl = feed?.imageUrl,
-                    fullContent = uiState.readerContent,
-                    isLoading = uiState.isReaderLoading,
-                    hasPrev = currentIdx > 0,
-                    hasNext = currentIdx in 0 until (activeArticles.size - 1),
-                    onClose = viewModel::closeArticle,
-                    onPrev = viewModel::openPrevArticle,
-                    onNext = viewModel::openNextArticle,
-                    onToggleFavorite = { viewModel.toggleFavorite(selected) },
-                    onImageClick = viewModel::openImageViewer
-                )
-            }
         }
 
         AnimatedVisibility(
@@ -650,6 +766,7 @@ private fun RedditSectionList(
     posts: List<RedditPostEntity>,
     subredditsEmpty: Boolean,
     isLoadingMore: Boolean,
+    topContentPadding: Dp,
     onPostClick: (RedditPostEntity) -> Unit,
     onImageClick: (String) -> Unit,
     onLoadMore: () -> Unit,
@@ -671,7 +788,7 @@ private fun RedditSectionList(
     } else {
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(start = 6.dp, top = 4.dp, end = 6.dp, bottom = 104.dp),
+            contentPadding = PaddingValues(start = 6.dp, top = topContentPadding, end = 6.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.fillMaxSize()
         ) {
@@ -730,8 +847,14 @@ private fun ArticleSectionList(
     articles: List<ArticleEntity>,
     feedsMap: Map<String, com.flusso.app.data.model.FeedEntity>,
     isSavedSection: Boolean,
+    topContentPadding: Dp,
+    selectedArticleId: String?,
+    readerContent: com.flusso.app.data.model.ArticleContentEntity?,
+    isReaderLoading: Boolean,
     onArticleClick: (ArticleEntity) -> Unit,
+    onCollapseArticle: () -> Unit,
     onToggleFavorite: (ArticleEntity) -> Unit,
+    onImageClick: (String) -> Unit,
     emptyContent: @Composable () -> Unit
 ) {
     if (articles.isEmpty()) {
@@ -752,24 +875,54 @@ private fun ArticleSectionList(
 
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(start = 6.dp, top = 4.dp, end = 6.dp, bottom = 104.dp),
+            contentPadding = PaddingValues(start = 6.dp, top = topContentPadding, end = 6.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.fillMaxSize()
         ) {
             items(articles, key = { it.id }, contentType = { "rss_article" }) { article ->
                 val feed = feedsMap[article.feedId]
-                Box(modifier = Modifier.scrollFadeItem(listState = listState, itemKey = article.id)) {
+                val isExpanded = selectedArticleId == article.id
+                Box(
+                    modifier = if (isExpanded) {
+                        Modifier
+                    } else {
+                        Modifier.scrollFadeItem(listState = listState, itemKey = article.id)
+                    }
+                ) {
                     RssArticleCard(
                         article = article,
                         feedName = feed?.title ?: "Feed",
+                        feedImageUrl = feed?.imageUrl,
                         isSavedSection = isSavedSection,
+                        isExpanded = isExpanded,
+                        instantCollapse = selectedArticleId != null && selectedArticleId != article.id,
+                        fullContent = if (isExpanded) readerContent else null,
+                        isReaderLoading = isExpanded && isReaderLoading,
                         onClick = { onArticleClick(article) },
+                        onCollapse = onCollapseArticle,
                         onToggleFavorite = { onToggleFavorite(article) },
+                        onImageClick = onImageClick,
                         pulseAlphaProvider = pulseAlphaProvider
                     )
                 }
             }
         }
+    }
+}
+
+// Shared cache of immutable GPU RenderEffect blur shaders (API 31+) to eliminate per-frame allocations during scroll
+private val ScrollBlurEffectCache: Array<androidx.compose.ui.graphics.RenderEffect?> by lazy {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Array(12) { radius ->
+            if (radius <= 0) null
+            else AndroidRenderEffect.createBlurEffect(
+                radius.toFloat(),
+                radius.toFloat(),
+                Shader.TileMode.CLAMP
+            ).asComposeRenderEffect()
+        }
+    } else {
+        emptyArray()
     }
 }
 
@@ -813,16 +966,8 @@ private fun Modifier.scrollFadeItem(
         (1f - eased) * (if (isExitingTop) -12.dp.toPx() else 12.dp.toPx())
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val blurPx = ((1f - eased) * 11f).toInt().toFloat()
-        renderEffect = if (blurPx >= 1f) {
-            AndroidRenderEffect.createBlurEffect(
-                blurPx,
-                blurPx,
-                Shader.TileMode.CLAMP
-            ).asComposeRenderEffect()
-        } else {
-            null
-        }
+        val blurIdx = ((1f - eased) * 11f).toInt().coerceIn(0, 11)
+        renderEffect = ScrollBlurEffectCache[blurIdx]
     }
 }
 
