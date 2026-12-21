@@ -33,8 +33,13 @@ class FlussoLatestWidgetProvider : AppWidgetProvider() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val unreadCount = loadUnreadCount(appContext)
+                val rows = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    loadLatestWidgetRows(appContext)
+                } else {
+                    emptyList()
+                }
                 for (widgetId in appWidgetIds) {
-                    updateWidget(appContext, appWidgetManager, widgetId, unreadCount)
+                    updateWidget(appContext, appWidgetManager, widgetId, unreadCount, rows)
                 }
             } finally {
                 pendingResult.finish()
@@ -73,16 +78,30 @@ class FlussoLatestWidgetProvider : AppWidgetProvider() {
             context: Context,
             appWidgetManager: AppWidgetManager,
             appWidgetId: Int,
-            unreadCount: Int
+            unreadCount: Int,
+            rows: List<WidgetArticleRow>
         ) {
-            val serviceIntent = Intent(context, FlussoWidgetService::class.java).apply {
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-                // Unique URI so Android binds distinct RemoteViewsService data per widget instance
-                data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
-            }
-
             val views = RemoteViews(context.packageName, R.layout.widget_flusso_latest).apply {
-                setRemoteAdapter(R.id.widget_articles_list, serviceIntent)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val collectionItems = RemoteViews.RemoteCollectionItems.Builder()
+                        .setHasStableIds(true)
+                        .setViewTypeCount(1)
+                        .apply {
+                            rows.forEach { row ->
+                                addItem(row.stableId, buildWidgetItemRemoteViews(context, row))
+                            }
+                        }
+                        .build()
+                    setRemoteAdapter(R.id.widget_articles_list, collectionItems)
+                } else {
+                    val serviceIntent = Intent(context, FlussoWidgetService::class.java).apply {
+                        putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                        // Unique URI so Android binds distinct RemoteViewsService data per widget instance
+                        data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+                    }
+                    @Suppress("DEPRECATION")
+                    setRemoteAdapter(R.id.widget_articles_list, serviceIntent)
+                }
                 setEmptyView(R.id.widget_articles_list, R.id.widget_empty_view)
 
                 if (unreadCount > 0) {
@@ -146,12 +165,19 @@ class FlussoLatestWidgetProvider : AppWidgetProvider() {
             val ids = manager.getAppWidgetIds(component)
             if (ids.isEmpty()) return@withContext
 
-            @Suppress("DEPRECATION")
-            manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_articles_list)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                @Suppress("DEPRECATION")
+                manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_articles_list)
+            }
 
             val unreadCount = loadUnreadCount(appContext)
+            val rows = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                loadLatestWidgetRows(appContext)
+            } else {
+                emptyList()
+            }
             for (id in ids) {
-                updateWidget(appContext, manager, id, unreadCount)
+                updateWidget(appContext, manager, id, unreadCount, rows)
             }
         }
     }

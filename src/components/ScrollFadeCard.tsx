@@ -74,7 +74,7 @@ export const ScrollFadeCard = React.memo(function ScrollFadeCard({
 
       const effectiveTop = rootRect.top + topInset;
       const effectiveBottom = Math.max(effectiveTop + 1, rootRect.bottom - bottomObstruction);
-      const fadeZone = Math.max(1, Math.min(200, rect.height * 0.65));
+      const fadeZone = Math.max(1, Math.min(260, rect.height * 0.85));
 
       const topVis = Math.max(0, Math.min(1, (rect.bottom - effectiveTop) / fadeZone));
       const bottomVis = Math.max(0, Math.min(1, (effectiveBottom - rect.top) / fadeZone));
@@ -108,14 +108,14 @@ export const ScrollFadeCard = React.memo(function ScrollFadeCard({
       if (
         lastMode === 'fading' &&
         isExitingTop === lastTopFlag &&
-        Math.abs(eased - lastEased) < 0.004
+        Math.abs(eased - lastEased) < 0.002
       ) {
         return;
       }
 
-      const driftY = (1 - eased) * (isExitingTop ? -12 : 12);
-      const scale = 0.9 + 0.1 * eased;
-      const blurPx = (1 - eased) * 6.5;
+      const driftY = (1 - eased) * (isExitingTop ? -22 : 22);
+      const scale = 0.84 + 0.16 * eased;
+      const blurPx = (1 - eased) * 12;
 
       if (lastMode !== 'fading') {
         el.style.willChange = 'opacity, transform, filter';
@@ -126,7 +126,7 @@ export const ScrollFadeCard = React.memo(function ScrollFadeCard({
 
       el.style.opacity = eased.toFixed(3);
       el.style.transform = `translate3d(0, ${driftY.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
-      el.style.filter = blurPx >= 0.35 ? `blur(${blurPx.toFixed(1)}px)` : 'none';
+      el.style.filter = blurPx >= 0.25 ? `blur(${blurPx.toFixed(1)}px)` : 'none';
     };
 
     const scheduleUpdate = () => {

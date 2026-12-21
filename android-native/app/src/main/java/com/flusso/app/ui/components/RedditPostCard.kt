@@ -132,10 +132,10 @@ fun RedditPostCard(
                                 val travelRange = ((viewportH + imageHeightPx) * 0.5f).coerceAtLeast(1f)
                                 val progress = ((imageCenterY - viewportH * 0.5f) / travelRange)
                                     .coerceIn(-1f, 1f)
-                                // 7.5% max drift paired with 1.17x scale (+8.5% bleed) gives visible smooth parallax with zero gaps
-                                val maxShift = imageHeightPx * 0.075f
-                                scaleX = 1.17f
-                                scaleY = 1.17f
+                                // 12.5% max drift paired with 1.28x scale (+14% bleed) gives strong smooth parallax with zero gaps
+                                val maxShift = imageHeightPx * 0.125f
+                                scaleX = 1.28f
+                                scaleY = 1.28f
                                 translationY = -progress * maxShift
                             }
                     )

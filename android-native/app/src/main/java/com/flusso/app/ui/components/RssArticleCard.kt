@@ -82,6 +82,7 @@ import com.flusso.app.data.model.ArticleEntity
 import com.flusso.app.data.model.EvidenzaLevel
 import com.flusso.app.ui.screens.InlineArticleContent
 import com.flusso.app.ui.theme.FlussoColors
+import com.flusso.app.util.BrowserHelper
 import com.flusso.app.util.ExpressiveArticlePalette
 import com.flusso.app.util.FaviconPaletteExtractor
 import kotlinx.coroutines.coroutineScope
@@ -399,9 +400,9 @@ fun RssArticleCard(
                                 val travelRange = ((viewportH + imageHeightPx) * 0.5f).coerceAtLeast(1f)
                                 val progress = ((imageCenterY - viewportH * 0.5f) / travelRange)
                                     .coerceIn(-1f, 1f)
-                                val maxShift = imageHeightPx * 0.075f
-                                scaleX = 1.17f
-                                scaleY = 1.17f
+                                val maxShift = imageHeightPx * 0.125f
+                                scaleX = 1.28f
+                                scaleY = 1.28f
                                 translationY = -progress * maxShift
                             }
                     )
@@ -505,7 +506,7 @@ fun RssArticleCard(
                     }
                 }
 
-                // Title (full multi-line when expanded)
+                // Title (full multi-line when expanded; tapping opens original web page)
                 Text(
                     text = article.title,
                     color = if (isExpanded) Color.White else FlussoColors.TextPrimary,
@@ -513,7 +514,14 @@ fun RssArticleCard(
                     fontWeight = if (isExpanded) FontWeight.Black else FontWeight.Bold,
                     lineHeight = if (isExpanded) 26.sp else 23.sp,
                     maxLines = if (isExpanded) Int.MAX_VALUE else 3,
-                    overflow = if (isExpanded) TextOverflow.Clip else TextOverflow.Ellipsis
+                    overflow = if (isExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                    modifier = if (isExpanded) {
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { BrowserHelper.openInAppBrowser(context, article.link) }
+                    } else {
+                        Modifier
+                    }
                 )
             }
 

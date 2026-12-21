@@ -422,8 +422,18 @@ export const RssArticleCard = React.memo(function RssArticleCard({
 
           <div className="relative z-10 min-w-0">
             <h3
+              onClick={
+                isExpanded
+                  ? (e) => {
+                      e.stopPropagation();
+                      onOpenWebUrl(getSafeUrl(article.link));
+                    }
+                  : undefined
+              }
               className={`font-bold leading-tight text-gray-100 transition-colors duration-300 ${
-                isExpanded ? 'text-xl font-black text-white tracking-tight mb-1' : 'text-lg mb-1'
+                isExpanded
+                  ? 'text-xl font-black text-white tracking-tight mb-1 cursor-pointer hover:underline decoration-white/40 underline-offset-4'
+                  : 'text-lg mb-1'
               }`}
             >
               {article.title}

@@ -272,7 +272,7 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
             searchQuery = ui.searchQuery,
             selectedSourceId = ui.selectedSourceId,
             selectedEvidenza = ui.selectedEvidenza,
-            isRefreshing = progress != null || ui.isRedditRefreshing,
+            isRefreshing = progress != null,
             refreshProgress = progress,
             feeds = data.feeds,
             inboxArticles = filteredInbox,

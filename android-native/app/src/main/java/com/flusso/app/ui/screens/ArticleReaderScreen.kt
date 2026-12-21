@@ -25,7 +25,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -662,23 +661,6 @@ internal fun InlineArticleContent(
                         color = if (article.isFavorite) FlussoColors.SavedAmber else palette.onPrimaryContainer,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(palette.surfaceElevated)
-                        .border(1.dp, palette.outline, CircleShape)
-                        .clickable { BrowserHelper.openInAppBrowser(context, article.link) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                        contentDescription = "Apri articolo originale",
-                        tint = palette.onPrimaryContainer,
-                        modifier = Modifier.size(14.dp)
                     )
                 }
             }

@@ -10,8 +10,8 @@ interface ParallaxCardImageProps {
   imgClassName?: string;
 }
 
-const PARALLAX_SCALE = 1.17;
-const PARALLAX_MAX_PCT = 7.5; // < 8.5% bleed from 1.17 scale -> zero empty edge gaps for any height
+const PARALLAX_SCALE = 1.28;
+const PARALLAX_MAX_PCT = 12.5; // < 14% bleed from 1.28 scale -> zero empty edge gaps for any height
 
 function findScrollParent(el: HTMLElement | null): HTMLElement | null {
   let node = el?.parentElement ?? null;
@@ -55,7 +55,7 @@ export const ParallaxCardImage = React.memo(function ParallaxCardImage({
         ? scrollEl.getBoundingClientRect()
         : { top: 0, bottom: window.innerHeight, height: window.innerHeight };
 
-      if (rect.bottom < rootRect.top - 80 || rect.top > rootRect.bottom + 80) {
+      if (rect.bottom < rootRect.top - 100 || rect.top > rootRect.bottom + 100) {
         return;
       }
 
@@ -66,7 +66,7 @@ export const ParallaxCardImage = React.memo(function ParallaxCardImage({
 
       // Move opposite to scroll travel so the image glides smoothly inside its rounded frame
       const shiftPct = -progress * PARALLAX_MAX_PCT;
-      if (!Number.isNaN(lastShiftPct) && Math.abs(shiftPct - lastShiftPct) < 0.02) {
+      if (!Number.isNaN(lastShiftPct) && Math.abs(shiftPct - lastShiftPct) < 0.01) {
         return;
       }
       lastShiftPct = shiftPct;

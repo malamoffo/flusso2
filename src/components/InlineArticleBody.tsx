@@ -3,7 +3,6 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
   ChevronUp,
-  ExternalLink,
   FileText,
   Share2,
   Star,
@@ -180,24 +179,6 @@ export const InlineArticleBody: React.FC<InlineArticleBodyProps> = ({
           >
             <Star className={`w-3.5 h-3.5 ${article.isFavorite ? 'fill-current' : ''}`} />
             <span>{article.isFavorite ? 'Salvato' : 'Salva'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenWebUrl(getSafeUrl(article.link));
-            }}
-            style={{
-              backgroundColor: palette.surfaceElevated,
-              borderColor: palette.outline,
-              color: palette.onPrimaryContainer,
-            }}
-            className="w-8 h-8 rounded-full border flex items-center justify-center hover:brightness-110 transition-[filter,transform] cursor-pointer"
-            aria-label="Apri articolo originale"
-            title="Apri articolo originale"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>

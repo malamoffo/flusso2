@@ -223,6 +223,77 @@ export default function App() {
   const lastScrollTopRef = useRef(0);
   const [navBarVisible, setNavBarVisible] = useState(true);
 
+  const inboxPullIndicatorRef = useRef<HTMLDivElement>(null);
+  const redditPullIndicatorRef = useRef<HTMLDivElement>(null);
+  const pullRef = useRef<{
+    section: 'inbox' | 'reddit' | null;
+    startX: number;
+    startY: number;
+    distance: number;
+    active: boolean;
+  }>({ section: null, startX: 0, startY: 0, distance: 0, active: false });
+
+  const PULL_REFRESH_THRESHOLD = 64;
+
+  const setPullIndicatorVisual = (section: 'inbox' | 'reddit', dist: number, animate: boolean) => {
+    const el = section === 'inbox' ? inboxPullIndicatorRef.current : redditPullIndicatorRef.current;
+    if (!el) return;
+    const progress = Math.min(1, dist / PULL_REFRESH_THRESHOLD);
+    el.style.transition = animate ? 'transform 220ms cubic-bezier(0.22,1,0.36,1), opacity 180ms ease' : 'none';
+    el.style.opacity = dist > 2 ? progress.toFixed(3) : '0';
+    el.style.transform = `translate3d(-50%, ${Math.round(dist)}px, 0) scale(${(0.75 + 0.25 * progress).toFixed(3)}) rotate(${Math.round(progress * 270)}deg)`;
+  };
+
+  const handlePullStart = (e: React.TouchEvent<HTMLDivElement>, section: 'inbox' | 'reddit') => {
+    const el = e.currentTarget;
+    if (el.scrollTop > 1) return;
+    const isBusy = section === 'inbox' ? isRefreshing : isRedditRefreshing;
+    if (isBusy) return;
+    const touch = e.touches[0];
+    pullRef.current = { section, startX: touch.clientX, startY: touch.clientY, distance: 0, active: false };
+  };
+
+  const handlePullMove = (e: React.TouchEvent<HTMLDivElement>, section: 'inbox' | 'reddit') => {
+    const state = pullRef.current;
+    if (state.section !== section) return;
+    const el = e.currentTarget;
+    if (el.scrollTop > 1 && !state.active) {
+      state.section = null;
+      return;
+    }
+    const touch = e.touches[0];
+    const dy = touch.clientY - state.startY;
+    const dx = touch.clientX - state.startX;
+    if (!state.active) {
+      if (dy > 8 && dy > Math.abs(dx) * 1.25 && el.scrollTop <= 1) {
+        state.active = true;
+      } else if (Math.abs(dx) > 10 || dy < -6) {
+        state.section = null;
+        return;
+      } else {
+        return;
+      }
+    }
+    const damped = Math.max(0, Math.min(104, dy * 0.55));
+    state.distance = damped;
+    setPullIndicatorVisual(section, damped, false);
+  };
+
+  const handlePullEnd = (section: 'inbox' | 'reddit') => {
+    const state = pullRef.current;
+    if (state.section !== section) return;
+    const shouldRefresh = state.active && state.distance >= PULL_REFRESH_THRESHOLD;
+    pullRef.current = { section: null, startX: 0, startY: 0, distance: 0, active: false };
+    setPullIndicatorVisual(section, 0, true);
+    if (shouldRefresh) {
+      if (section === 'inbox') {
+        handleRefreshFeeds();
+      } else {
+        handleRefreshReddit();
+      }
+    }
+  };
+
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_FEEDS_KEY, JSON.stringify(feeds));
@@ -1043,7 +1114,7 @@ export default function App() {
   };
 
   const moveSwipe = (clientX: number, clientY: number) => {
-    if (swipePhase.current === 'none' || swipePhase.current === 'vertical') return;
+    if (pullRef.current.active || swipePhase.current === 'none' || swipePhase.current === 'vertical') return;
     const dx = clientX - touchStartX.current;
     const dy = clientY - touchStartY.current;
 
@@ -1385,7 +1456,7 @@ export default function App() {
               <div
                 ref={savedScrollRef}
                 onScroll={(e) => handlePanelScroll(e, 'saved')}
-                className="w-full h-full overflow-y-auto pb-28 pt-[62px] px-1.5 relative z-10"
+                className="w-full h-full overflow-y-auto overscroll-y-contain pb-28 pt-[62px] px-1.5 relative z-10"
               >
                 {savedArticles.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center px-6 text-center">
@@ -1432,9 +1503,21 @@ export default function App() {
             >
               <SectionGlow variant="inbox" />
               <div
+                ref={inboxPullIndicatorRef}
+                aria-hidden="true"
+                className="pointer-events-none absolute top-[18px] left-1/2 z-30 w-9 h-9 rounded-full bg-[#0f1f40]/95 border border-blue-400/50 shadow-lg flex items-center justify-center opacity-0 transform-gpu will-change-[transform,opacity]"
+                style={{ transform: 'translate3d(-50%, 0px, 0) scale(0.75)' }}
+              >
+                <RefreshCw className={`w-4 h-4 text-blue-300 ${isRefreshing ? 'animate-spin' : ''}`} />
+              </div>
+              <div
                 ref={inboxScrollRef}
                 onScroll={(e) => handlePanelScroll(e, 'inbox')}
-                className="w-full h-full overflow-y-auto pb-28 pt-[62px] px-1.5 relative z-10"
+                onTouchStart={(e) => handlePullStart(e, 'inbox')}
+                onTouchMove={(e) => handlePullMove(e, 'inbox')}
+                onTouchEnd={() => handlePullEnd('inbox')}
+                onTouchCancel={() => handlePullEnd('inbox')}
+                className="w-full h-full overflow-y-auto overscroll-y-contain pb-28 pt-[62px] px-1.5 relative z-10"
               >
                 {inboxArticles.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center px-6 text-center">
@@ -1494,9 +1577,21 @@ export default function App() {
             >
               <SectionGlow variant="reddit" />
               <div
+                ref={redditPullIndicatorRef}
+                aria-hidden="true"
+                className="pointer-events-none absolute top-[18px] left-1/2 z-30 w-9 h-9 rounded-full bg-[#24103a]/95 border border-purple-400/50 shadow-lg flex items-center justify-center opacity-0 transform-gpu will-change-[transform,opacity]"
+                style={{ transform: 'translate3d(-50%, 0px, 0) scale(0.75)' }}
+              >
+                <RefreshCw className={`w-4 h-4 text-purple-300 ${isRedditRefreshing ? 'animate-spin' : ''}`} />
+              </div>
+              <div
                 ref={redditScrollRef}
                 onScroll={(e) => handlePanelScroll(e, 'reddit')}
-                className="w-full h-full overflow-y-auto pb-28 pt-[62px] px-1.5 relative z-10"
+                onTouchStart={(e) => handlePullStart(e, 'reddit')}
+                onTouchMove={(e) => handlePullMove(e, 'reddit')}
+                onTouchEnd={() => handlePullEnd('reddit')}
+                onTouchCancel={() => handlePullEnd('reddit')}
+                className="w-full h-full overflow-y-auto overscroll-y-contain pb-28 pt-[62px] px-1.5 relative z-10"
               >
                 {visibleRedditPosts.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center px-6 text-center">

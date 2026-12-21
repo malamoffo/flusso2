@@ -39,8 +39,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
@@ -594,7 +596,11 @@ fun MainShellScreen(
         FlussoFloatingActions(
             activeSection = uiState.activeSection,
             isSearchOpen = uiState.isSearchOpen,
-            isRefreshing = uiState.isRefreshing,
+            isRefreshing = if (uiState.activeSection == FlussoSection.REDDIT) {
+                uiState.isRedditRefreshing
+            } else {
+                uiState.isRefreshing
+            },
             onToggleSearch = viewModel::toggleSearch,
             onRefreshFeeds = viewModel::refreshActiveSection,
             onOpenMarkAllDialog = { viewModel.setMarkAllDialogOpen(true) },
@@ -910,10 +916,10 @@ private fun ArticleSectionList(
     }
 }
 
-// Shared cache of immutable GPU RenderEffect blur shaders (API 31+) to eliminate per-frame allocations during scroll
+// Shared cache of immutable GPU RenderEffect blur shaders (API 31+) to eliminate per-frame allocations during 120Hz scroll
 private val ScrollBlurEffectCache: Array<androidx.compose.ui.graphics.RenderEffect?> by lazy {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        Array(12) { radius ->
+        Array(22) { radius ->
             if (radius <= 0) null
             else AndroidRenderEffect.createBlurEffect(
                 radius.toFloat(),
@@ -948,7 +954,7 @@ private fun Modifier.scrollFadeItem(
                 .coerceAtLeast(effectiveStart + 1f)
             val itemTop = itemInfo.offset.toFloat()
             val itemBottom = (itemInfo.offset + itemInfo.size).toFloat()
-            val fadeZone = minOf(200.dp.toPx(), itemInfo.size * 0.65f).coerceAtLeast(1f)
+            val fadeZone = minOf(260.dp.toPx(), itemInfo.size * 0.85f).coerceAtLeast(1f)
             val topVis = ((itemBottom - effectiveStart) / fadeZone).coerceIn(0f, 1f)
             val bottomVis = ((effectiveEnd - itemTop) / fadeZone).coerceIn(0f, 1f)
             isExitingTop = topVis < bottomVis
@@ -957,16 +963,16 @@ private fun Modifier.scrollFadeItem(
     }
     val eased = rawVisibility * rawVisibility * (3f - 2f * rawVisibility)
     alpha = eased
-    val scale = 0.90f + (0.10f * eased)
+    val scale = 0.84f + (0.16f * eased)
     scaleX = scale
     scaleY = scale
     translationY = if (eased >= 0.999f) {
         0f
     } else {
-        (1f - eased) * (if (isExitingTop) -12.dp.toPx() else 12.dp.toPx())
+        (1f - eased) * (if (isExitingTop) -22.dp.toPx() else 22.dp.toPx())
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val blurIdx = ((1f - eased) * 11f).toInt().coerceIn(0, 11)
+        val blurIdx = ((1f - eased) * 21f).toInt().coerceIn(0, 21)
         renderEffect = ScrollBlurEffectCache[blurIdx]
     }
 }
@@ -1137,6 +1143,7 @@ private fun EmptySectionPlaceholder(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 32.dp)
             .padding(bottom = 96.dp),
         verticalArrangement = Arrangement.Center,
