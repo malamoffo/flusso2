@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { isImagePreloaded } from '../utils/imagePreloader';
+import { ScrollRootBounds, subscribeScrollRoot } from '../utils/scrollCoordinator';
 
 interface ParallaxCardImageProps {
   src: string;
@@ -43,17 +44,11 @@ export const ParallaxCardImage = React.memo(function ParallaxCardImage({
     if (!containerEl || !imgEl) return;
 
     const scrollEl = scrollRootRef?.current ?? findScrollParent(containerEl);
-    let rafId = 0;
     let lastShiftPct = Number.NaN;
 
-    const updateParallax = () => {
-      rafId = 0;
+    const updateParallax = (rootRect: ScrollRootBounds) => {
       const rect = containerEl.getBoundingClientRect();
       if (rect.height <= 0) return;
-
-      const rootRect = scrollEl
-        ? scrollEl.getBoundingClientRect()
-        : { top: 0, bottom: window.innerHeight, height: window.innerHeight };
 
       if (rect.bottom < rootRect.top - 100 || rect.top > rootRect.bottom + 100) {
         return;
@@ -66,40 +61,22 @@ export const ParallaxCardImage = React.memo(function ParallaxCardImage({
 
       // Move opposite to scroll travel so the image glides smoothly inside its rounded frame
       const shiftPct = -progress * PARALLAX_MAX_PCT;
-      if (!Number.isNaN(lastShiftPct) && Math.abs(shiftPct - lastShiftPct) < 0.01) {
+      if (!Number.isNaN(lastShiftPct) && Math.abs(shiftPct - lastShiftPct) < 0.04) {
         return;
       }
       lastShiftPct = shiftPct;
-      imgEl.style.transform = `translate3d(0, ${shiftPct.toFixed(3)}%, 0) scale(${PARALLAX_SCALE})`;
+      imgEl.style.transform = `translate3d(0, ${shiftPct.toFixed(2)}%, 0) scale(${PARALLAX_SCALE})`;
     };
 
-    const scheduleUpdate = () => {
-      if (rafId === 0) {
-        rafId = window.requestAnimationFrame(updateParallax);
-      }
-    };
+    const sub = subscribeScrollRoot(scrollEl, updateParallax);
+    sub.trigger();
 
-    updateParallax();
-
-    const target: HTMLElement | Window = scrollEl ?? window;
-    target.addEventListener('scroll', scheduleUpdate, { passive: true });
-    window.addEventListener('resize', scheduleUpdate, { passive: true });
-    window.addEventListener('flusso:refresh-visible', scheduleUpdate);
-    imgEl.addEventListener('load', scheduleUpdate);
-
-    let resizeObserver: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(scheduleUpdate);
-      resizeObserver.observe(containerEl);
-    }
+    const handleLoad = () => sub.trigger();
+    imgEl.addEventListener('load', handleLoad);
 
     return () => {
-      if (rafId !== 0) window.cancelAnimationFrame(rafId);
-      target.removeEventListener('scroll', scheduleUpdate);
-      window.removeEventListener('resize', scheduleUpdate);
-      window.removeEventListener('flusso:refresh-visible', scheduleUpdate);
-      imgEl.removeEventListener('load', scheduleUpdate);
-      resizeObserver?.disconnect();
+      imgEl.removeEventListener('load', handleLoad);
+      sub.unsubscribe();
     };
   }, [src, scrollRootRef]);
 

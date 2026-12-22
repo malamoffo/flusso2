@@ -30,3 +30,22 @@ select option {
   background-color: #000000 !important;
   color: #ffffff !important;
 }
+
+/* [PODCASTS-MODULE:BEGIN] */
+@keyframes flusso-podcast-marquee {
+  0%, 15% {
+    transform: translate3d(0, 0, 0);
+  }
+  85%, 100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.flusso-podcast-marquee-track {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  will-change: transform;
+  animation: flusso-podcast-marquee var(--marquee-duration, 10s) linear infinite;
+}
+/* [PODCASTS-MODULE:END] */

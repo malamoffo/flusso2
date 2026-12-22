@@ -3,7 +3,10 @@ package com.flusso.app.ui.model
 enum class FlussoSection(val index: Int) {
     SAVED(0),
     INBOX(1),
-    REDDIT(2);
+    // [PODCASTS-MODULE:BEGIN]
+    PODCASTS(2),
+    REDDIT(3);
+    // [PODCASTS-MODULE:END]
 
     companion object {
         fun fromIndex(index: Int): FlussoSection =

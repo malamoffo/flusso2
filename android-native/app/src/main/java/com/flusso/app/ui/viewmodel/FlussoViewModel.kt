@@ -336,6 +336,7 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
     fun onSectionSelectedFromPager(section: FlussoSection) {
         if (inputs.value.activeSection != section) {
             closeArticle()
+            closeRedditPost()
             inputs.value = inputs.value.copy(
                 activeSection = section,
                 selectedSourceId = "all",
@@ -377,9 +378,13 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
                     refreshReddit(silentIfEmpty = false)
                 }
                 FlussoSection.SAVED -> Unit
+                // [PODCASTS-MODULE:BEGIN]
+                FlussoSection.PODCASTS -> Unit
+                // [PODCASTS-MODULE:END]
             }
         } else {
             closeArticle()
+            closeRedditPost()
             inputs.value = current.copy(
                 activeSection = target,
                 inboxUnreadOnly = if (target == FlussoSection.INBOX) false else current.inboxUnreadOnly,
@@ -626,6 +631,14 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun toggleRedditPost(post: RedditPostEntity) {
+        if (readerInputs.value.selectedRedditPost?.id == post.id) {
+            closeRedditPost()
+        } else {
+            openRedditPost(post)
+        }
+    }
+
     fun openRedditPost(post: RedditPostEntity, forceRefreshComments: Boolean = false) {
         if (!post.isRead) {
             viewModelScope.launch { redditRepository.markAsRead(post.id) }
@@ -715,6 +728,9 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
 
     fun openSectionFromIntent(sectionName: String) {
         val target = when (sectionName.lowercase()) {
+            // [PODCASTS-MODULE:BEGIN]
+            "podcasts" -> FlussoSection.PODCASTS
+            // [PODCASTS-MODULE:END]
             "reddit" -> FlussoSection.REDDIT
             "saved" -> FlussoSection.SAVED
             else -> FlussoSection.INBOX
@@ -803,8 +819,6 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
 
     suspend fun buildOpmlExport(): String = backupRepository.exportOpml()
 
-    suspend fun buildJsonBackupExport(): String = backupRepository.exportFullBackupJson()
-
     fun importOpml(xmlInput: String, replaceExisting: Boolean) {
         viewModelScope.launch {
             runCatching { backupRepository.importOpml(xmlInput, replaceExisting) }
@@ -817,24 +831,6 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
                 .onFailure { err ->
                     settingsInputs.value = settingsInputs.value.copy(
                         statusNotice = err.message ?: "Errore importazione OPML"
-                    )
-                }
-        }
-    }
-
-    fun importJsonBackup(jsonInput: String, replaceExisting: Boolean) {
-        viewModelScope.launch {
-            runCatching { backupRepository.importFullBackupJson(jsonInput, replaceExisting) }
-                .onSuccess { summary ->
-                    settingsInputs.value = settingsInputs.value.copy(
-                        statusNotice = "Ripristinati ${summary.feedsImported} feed e ${summary.subredditsImported} subreddit"
-                    )
-                    refreshFeeds()
-                    refreshReddit(silentIfEmpty = false)
-                }
-                .onFailure { err ->
-                    settingsInputs.value = settingsInputs.value.copy(
-                        statusNotice = err.message ?: "Backup JSON non valido"
                     )
                 }
         }

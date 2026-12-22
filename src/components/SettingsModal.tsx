@@ -12,7 +12,6 @@ import {
   Clock,
   Code,
   Copy,
-  Database,
   Download,
   ExternalLink,
   FileText,
@@ -28,8 +27,8 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { AppSettings, Article, Feed, RedditPost, Subreddit } from '../types';
-import { downloadFile, exportJsonBackup, exportOpml, parseOpml } from '../utils/backupEngine';
+import { AppSettings, Article, Feed, Subreddit } from '../types';
+import { downloadFile, exportOpml, parseOpml } from '../utils/backupEngine';
 import { proxyFetch } from '../services/rssEngine';
 
 interface SettingsModalProps {
@@ -40,16 +39,20 @@ interface SettingsModalProps {
   feeds: Feed[];
   articles: Article[];
   subreddits: Subreddit[];
-  redditPosts: RedditPost[];
   onAddFeedClick: () => void;
   onAddSubredditClick: () => void;
   onUpdateFeed: (feedId: string, title: string, feedUrl: string) => void;
   onRemoveFeed: (feedId: string) => void;
   onRemoveSubreddit: (subredditId: string, name: string) => void;
   onImportOpmlFeeds: (imported: { title: string; feedUrl: string; link: string }[], replace: boolean) => void;
-  onImportJsonBackup: (data: any, replace: boolean) => void;
   errorLogs: string[];
   onClearErrorLogs: () => void;
+  // [PODCASTS-MODULE:BEGIN]
+  extraSubscriptionsSlot?: React.ReactNode;
+  extraAddActionSlot?: React.ReactNode;
+  extraImportOptionSlot?: React.ReactNode;
+  extraExportOptionSlot?: React.ReactNode;
+  // [PODCASTS-MODULE:END]
 }
 
 type TabType = 'main' | 'general' | 'subscriptions' | 'about';
@@ -76,16 +79,20 @@ export function SettingsModal({
   feeds,
   articles,
   subreddits,
-  redditPosts,
   onAddFeedClick,
   onAddSubredditClick,
   onUpdateFeed,
   onRemoveFeed,
   onRemoveSubreddit,
   onImportOpmlFeeds,
-  onImportJsonBackup,
   errorLogs,
   onClearErrorLogs,
+  // [PODCASTS-MODULE:BEGIN]
+  extraSubscriptionsSlot,
+  extraAddActionSlot,
+  extraImportOptionSlot,
+  extraExportOptionSlot,
+  // [PODCASTS-MODULE:END]
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<TabType>('main');
   const [selectedFeedId, setSelectedFeedId] = useState<string | null>(null);
@@ -96,10 +103,9 @@ export function SettingsModal({
   const [expandedArticles, setExpandedArticles] = useState(false);
   const [expandedSubreddits, setExpandedSubreddits] = useState(false);
 
-  const [importFlowState, setImportFlowState] = useState<'none' | 'menu' | 'mode_opml' | 'mode_json'>('none');
+  const [importFlowState, setImportFlowState] = useState<'none' | 'menu' | 'mode_opml'>('none');
   const [exportFlowState, setExportFlowState] = useState<'none' | 'menu'>('none');
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const jsonInputRef = useRef<HTMLInputElement>(null);
   const [pendingReplace, setPendingReplace] = useState(false);
 
   const [showXml, setShowXml] = useState(false);
@@ -244,24 +250,6 @@ export function SettingsModal({
     e.target.value = '';
   };
 
-  const handleJsonFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const text = String(event.target?.result || '');
-      try {
-        const parsed = JSON.parse(text);
-        onImportJsonBackup(parsed, pendingReplace);
-        setImportFlowState('none');
-      } catch {
-        alert('File JSON non valido o corrotto');
-      }
-    };
-    reader.readAsText(file);
-    e.target.value = '';
-  };
-
   const handleCheckUpdates = async () => {
     setIsCheckingUpdate(true);
     try {
@@ -361,20 +349,13 @@ export function SettingsModal({
               </button>
             </div>
 
-            {/* Hidden File Inputs */}
+            {/* Hidden File Input */}
             <input
               type="file"
               ref={fileInputRef}
               accept=".opml,.xml,text/xml"
               className="hidden"
               onChange={handleOpmlFileChange}
-            />
-            <input
-              type="file"
-              ref={jsonInputRef}
-              accept=".json,application/json"
-              className="hidden"
-              onChange={handleJsonFileChange}
             />
 
             {/* Scrollable Body */}
@@ -602,7 +583,7 @@ export function SettingsModal({
                       <div className="text-left">
                         <p className="font-semibold text-sm text-white">Subscriptions</p>
                         <p className="text-xs text-gray-400">
-                          {feeds.length} feed RSS · {subreddits.length} subreddit · OPML/JSON
+                          {feeds.length} feed RSS · {subreddits.length} subreddit · OPML
                         </p>
                       </div>
                     </div>
@@ -675,19 +656,26 @@ export function SettingsModal({
               ) : activeTab === 'subscriptions' ? (
                 /* Subscriptions Tab */
                 <div className="space-y-5">
-                  <div className="grid grid-cols-2 gap-2.5">
+                  <div
+                    className={`grid gap-2.5 ${
+                      /* [PODCASTS-MODULE:BEGIN] */ extraAddActionSlot ? 'grid-cols-3' : /* [PODCASTS-MODULE:END] */ 'grid-cols-2'
+                    }`}
+                  >
                     <button
                       onClick={onAddFeedClick}
-                      className="py-3 px-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-blue-500/20"
+                      className="py-3 px-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer shadow-lg shadow-blue-500/20"
                     >
-                      <Plus className="w-4 h-4" /> Feed RSS
+                      <Plus className="w-3.5 h-3.5 shrink-0" /> Feed RSS
                     </button>
                     <button
                       onClick={onAddSubredditClick}
-                      className="py-3 px-3 rounded-2xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-purple-500/20"
+                      className="py-3 px-2.5 rounded-2xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer shadow-lg shadow-purple-500/20"
                     >
-                      <Plus className="w-4 h-4" /> Subreddit
+                      <Plus className="w-3.5 h-3.5 shrink-0" /> Subreddit
                     </button>
+                    {/* [PODCASTS-MODULE:BEGIN] */}
+                    {extraAddActionSlot}
+                    {/* [PODCASTS-MODULE:END] */}
                   </div>
 
                   {/* Articles Section Accordion */}
@@ -696,7 +684,7 @@ export function SettingsModal({
                       onClick={() => setExpandedArticles((prev) => !prev)}
                       className="w-full flex items-center justify-between p-4 bg-white/5 hover:bg-white/10 transition-colors cursor-pointer"
                     >
-                      <span className="text-xs font-bold uppercase tracking-wider text-gray-300 flex items-center gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-blue-400 flex items-center gap-2">
                         <FileText className="w-4 h-4" /> Articles ({feeds.length})
                       </span>
                       {expandedArticles ? <ChevronUp className="w-4 h-4 text-gray-500" /> : <ChevronDown className="w-4 h-4 text-gray-500" />}
@@ -745,7 +733,7 @@ export function SettingsModal({
                       onClick={() => setExpandedSubreddits((prev) => !prev)}
                       className="w-full flex items-center justify-between p-4 bg-white/5 hover:bg-white/10 transition-colors cursor-pointer"
                     >
-                      <span className="text-xs font-bold uppercase tracking-wider text-gray-300 flex items-center gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-purple-400 flex items-center gap-2">
                         <MessageSquare className="w-4 h-4" /> Subreddits ({subreddits.length})
                       </span>
                       {expandedSubreddits ? <ChevronUp className="w-4 h-4 text-gray-500" /> : <ChevronDown className="w-4 h-4 text-gray-500" />}
@@ -787,6 +775,10 @@ export function SettingsModal({
                     )}
                   </div>
 
+                  {/* [PODCASTS-MODULE:BEGIN] */}
+                  {extraSubscriptionsSlot}
+                  {/* [PODCASTS-MODULE:END] */}
+
                   {/* Import Flow */}
                   {importFlowState === 'none' ? (
                     <button
@@ -799,7 +791,11 @@ export function SettingsModal({
                   ) : importFlowState === 'menu' ? (
                     <div className="p-4 rounded-2xl bg-indigo-900/15 border border-indigo-500/25 space-y-3">
                       <p className="text-xs text-center text-indigo-200 font-medium">Choose import format:</p>
-                      <div className="grid grid-cols-2 gap-2">
+                      <div
+                        className={`grid gap-2 ${
+                          /* [PODCASTS-MODULE:BEGIN] */ extraImportOptionSlot ? 'grid-cols-2' : /* [PODCASTS-MODULE:END] */ 'grid-cols-1'
+                        }`}
+                      >
                         <button
                           onClick={() => {
                             if (feeds.length > 0) {
@@ -816,22 +812,9 @@ export function SettingsModal({
                             OPML<br />(Only RSS)
                           </span>
                         </button>
-                        <button
-                          onClick={() => {
-                            if (feeds.length > 0 || subreddits.length > 0) {
-                              setImportFlowState('mode_json');
-                            } else {
-                              setPendingReplace(false);
-                              jsonInputRef.current?.click();
-                            }
-                          }}
-                          className="flex flex-col items-center p-3 rounded-xl bg-indigo-950/40 text-indigo-400 border border-indigo-500/25 hover:bg-indigo-900/30 cursor-pointer"
-                        >
-                          <Database className="w-4 h-4 mb-1" />
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-center">
-                            JSON<br />(Everything)
-                          </span>
-                        </button>
+                        {/* [PODCASTS-MODULE:BEGIN] */}
+                        {extraImportOptionSlot}
+                        {/* [PODCASTS-MODULE:END] */}
                       </div>
                       <button
                         onClick={() => setImportFlowState('none')}
@@ -847,8 +830,7 @@ export function SettingsModal({
                         <button
                           onClick={() => {
                             setPendingReplace(true);
-                            if (importFlowState === 'mode_opml') fileInputRef.current?.click();
-                            else jsonInputRef.current?.click();
+                            fileInputRef.current?.click();
                           }}
                           className="flex flex-col items-center p-3 rounded-xl bg-red-950/30 text-red-400 border border-red-500/25 hover:bg-red-950/50 cursor-pointer"
                         >
@@ -858,8 +840,7 @@ export function SettingsModal({
                         <button
                           onClick={() => {
                             setPendingReplace(false);
-                            if (importFlowState === 'mode_opml') fileInputRef.current?.click();
-                            else jsonInputRef.current?.click();
+                            fileInputRef.current?.click();
                           }}
                           className="flex flex-col items-center p-3 rounded-xl bg-indigo-950/40 text-indigo-400 border border-indigo-500/25 hover:bg-indigo-900/30 cursor-pointer"
                         >
@@ -888,7 +869,11 @@ export function SettingsModal({
                   ) : (
                     <div className="p-4 rounded-2xl bg-indigo-900/15 border border-indigo-500/25 space-y-3">
                       <p className="text-xs text-center text-indigo-200 font-medium">Choose export format:</p>
-                      <div className="grid grid-cols-2 gap-2">
+                      <div
+                        className={`grid gap-2 ${
+                          /* [PODCASTS-MODULE:BEGIN] */ extraExportOptionSlot ? 'grid-cols-2' : /* [PODCASTS-MODULE:END] */ 'grid-cols-1'
+                        }`}
+                      >
                         <button
                           onClick={() => {
                             const opml = exportOpml(feeds);
@@ -902,19 +887,13 @@ export function SettingsModal({
                             OPML<br />(Only RSS)
                           </span>
                         </button>
-                        <button
-                          onClick={() => {
-                            const json = exportJsonBackup({ feeds, articles, subreddits, redditPosts, settings });
-                            downloadFile(json, 'flusso2-backup.json', 'application/json');
-                            setExportFlowState('none');
-                          }}
-                          className="flex flex-col items-center p-3 rounded-xl bg-indigo-600/40 text-white hover:bg-indigo-600/60 cursor-pointer"
-                        >
-                          <Database className="w-4 h-4 mb-1" />
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-center">
-                            JSON<br />(Everything)
-                          </span>
-                        </button>
+                        {/* [PODCASTS-MODULE:BEGIN] */}
+                        {extraExportOptionSlot && (
+                          <div className="contents" onClick={() => setExportFlowState('none')}>
+                            {extraExportOptionSlot}
+                          </div>
+                        )}
+                        {/* [PODCASTS-MODULE:END] */}
                       </div>
                       <button
                         onClick={() => setExportFlowState('none')}
@@ -994,7 +973,7 @@ export function SettingsModal({
                     <div className="p-4 rounded-2xl bg-white/5 border border-white/5 space-y-3">
                       <p className="text-sm font-semibold text-white">App Information</p>
                       <p className="text-xs text-gray-400 leading-relaxed">
-                        Flusso2 è un lettore RSS e Reddit mobile-first focalizzato su prestazioni, OLED Pure Black, Reader Mode completo con estrazione testo/immagini e backup OPML/JSON.
+                        Flusso2 è un lettore RSS e Reddit mobile-first focalizzato su prestazioni, OLED Pure Black, Reader Mode completo con estrazione testo/immagini e backup OPML.
                       </p>
                     </div>
 

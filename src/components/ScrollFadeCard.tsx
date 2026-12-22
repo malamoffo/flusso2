@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { ScrollRootBounds, subscribeScrollRoot } from '../utils/scrollCoordinator';
 
 interface ScrollFadeCardProps {
   scrollRootRef?: React.RefObject<HTMLDivElement | null>;
@@ -47,19 +48,14 @@ export const ScrollFadeCard = React.memo(function ScrollFadeCard({
     }
 
     const scrollEl = scrollRootRef?.current ?? findScrollParent(el);
-    let rafId = 0;
     let lastMode: 'none' | 'visible' | 'hidden' | 'fading' = 'none';
     let lastEased = -1;
     let lastTopFlag = false;
+    let lastBlurBucket = -1;
 
-    const updateFade = () => {
-      rafId = 0;
+    const updateFade = (rootRect: ScrollRootBounds) => {
       const rect = el.getBoundingClientRect();
       if (rect.height <= 0) return;
-
-      const rootRect = scrollEl
-        ? scrollEl.getBoundingClientRect()
-        : { top: 0, bottom: window.innerHeight, height: window.innerHeight };
 
       if (rect.bottom < rootRect.top - 120 || rect.top > rootRect.bottom + 120) {
         if (lastMode !== 'hidden') {
@@ -68,6 +64,7 @@ export const ScrollFadeCard = React.memo(function ScrollFadeCard({
           el.style.willChange = 'auto';
           lastMode = 'hidden';
           lastEased = 0;
+          lastBlurBucket = 0;
         }
         return;
       }
@@ -89,6 +86,7 @@ export const ScrollFadeCard = React.memo(function ScrollFadeCard({
           el.style.willChange = 'auto';
           lastMode = 'visible';
           lastEased = 1;
+          lastBlurBucket = 0;
         }
         return;
       }
@@ -100,6 +98,7 @@ export const ScrollFadeCard = React.memo(function ScrollFadeCard({
           el.style.willChange = 'auto';
           lastMode = 'hidden';
           lastEased = 0;
+          lastBlurBucket = 0;
         }
         return;
       }
@@ -108,59 +107,52 @@ export const ScrollFadeCard = React.memo(function ScrollFadeCard({
       if (
         lastMode === 'fading' &&
         isExitingTop === lastTopFlag &&
-        Math.abs(eased - lastEased) < 0.002
+        Math.abs(eased - lastEased) < 0.008
       ) {
         return;
       }
 
       const driftY = (1 - eased) * (isExitingTop ? -22 : 22);
       const scale = 0.84 + 0.16 * eased;
-      const blurPx = (1 - eased) * 12;
+      // Quantize blur to 1px buckets (0..10px) so GPU doesn't recompile blur kernels 120 times per card
+      const blurBucket = Math.min(10, Math.round((1 - eased) * 10));
 
       if (lastMode !== 'fading') {
-        el.style.willChange = 'opacity, transform, filter';
+        el.style.willChange = 'opacity, transform';
         lastMode = 'fading';
       }
       lastEased = eased;
       lastTopFlag = isExitingTop;
 
       el.style.opacity = eased.toFixed(3);
-      el.style.transform = `translate3d(0, ${driftY.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
-      el.style.filter = blurPx >= 0.25 ? `blur(${blurPx.toFixed(1)}px)` : 'none';
-    };
-
-    const scheduleUpdate = () => {
-      if (rafId === 0) {
-        rafId = window.requestAnimationFrame(updateFade);
+      el.style.transform = `translate3d(0, ${driftY.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
+      if (blurBucket !== lastBlurBucket) {
+        lastBlurBucket = blurBucket;
+        el.style.filter = blurBucket >= 1 ? `blur(${blurBucket}px)` : 'none';
       }
     };
 
-    updateFade();
-
-    const target: HTMLElement | Window = scrollEl ?? window;
-    target.addEventListener('scroll', scheduleUpdate, { passive: true });
-    window.addEventListener('resize', scheduleUpdate, { passive: true });
-    window.addEventListener('flusso:refresh-visible', scheduleUpdate);
-
-    let resizeObserver: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(scheduleUpdate);
-      resizeObserver.observe(el);
-    }
+    const sub = subscribeScrollRoot(scrollEl, updateFade);
+    sub.trigger();
 
     return () => {
-      if (rafId !== 0) window.cancelAnimationFrame(rafId);
-      target.removeEventListener('scroll', scheduleUpdate);
-      window.removeEventListener('resize', scheduleUpdate);
-      window.removeEventListener('flusso:refresh-visible', scheduleUpdate);
-      resizeObserver?.disconnect();
+      sub.unsubscribe();
     };
   }, [scrollRootRef, bottomObstruction, topInset, disabled]);
 
   return (
     <div
       ref={wrapperRef}
-      style={{ transformOrigin: 'center center', contain: 'layout style' }}
+      style={
+        disabled
+          ? { transformOrigin: 'center center' }
+          : {
+              transformOrigin: 'center center',
+              contain: 'layout style',
+              contentVisibility: 'auto',
+              containIntrinsicSize: 'auto 148px',
+            }
+      }
       className={className}
       {...rest}
     >

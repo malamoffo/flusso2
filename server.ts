@@ -7,6 +7,9 @@ import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
+// [PODCASTS-MODULE:BEGIN]
+import { registerPodcastRoutes } from './server/podcastsRoutes';
+// [PODCASTS-MODULE:END]
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -232,9 +235,17 @@ async function startServer() {
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
     try {
+      const targetTrimmed = target.trim();
+      const parsedTarget = new URL(targetTrimmed);
+      const targetHost = parsedTarget.hostname.toLowerCase();
+      const isRedditRss =
+        (targetHost === 'reddit.com' || targetHost.endsWith('.reddit.com')) &&
+        /\.(rss|xml)$/i.test(parsedTarget.pathname);
+
       const headers: Record<string, string> = {
-        'User-Agent':
-          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+        'User-Agent': isRedditRss
+          ? 'Googlebot/2.1 (+http://www.google.com/bot.html)'
+          : 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
         Accept: 'application/atom+xml, application/rss+xml, application/xml, text/xml, text/html, */*',
       };
 
@@ -245,7 +256,17 @@ async function startServer() {
         headers['If-Modified-Since'] = ifModifiedSince;
       }
 
-      const upstream = await fetchVerifiedExternal(target.trim(), headers, controller.signal);
+      let upstream = await fetchVerifiedExternal(targetTrimmed, headers, controller.signal);
+      if (isRedditRss && (upstream.status === 403 || upstream.status === 429)) {
+        upstream = await fetchVerifiedExternal(
+          targetTrimmed,
+          {
+            ...headers,
+            'User-Agent': 'Feedfetcher-Google; (+http://www.google.com/feedfetcher.html)',
+          },
+          controller.signal
+        );
+      }
 
       if (upstream.status === 304) {
         res.status(304).end();
@@ -369,6 +390,10 @@ async function startServer() {
       clearTimeout(timeout);
     }
   });
+
+  // [PODCASTS-MODULE:BEGIN]
+  registerPodcastRoutes(app, proxyLimiter, fetchVerifiedExternal);
+  // [PODCASTS-MODULE:END]
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

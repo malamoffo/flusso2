@@ -1,4 +1,4 @@
-import { AppSettings, Article, Feed, RedditPost, Subreddit } from '../types';
+import { Feed } from '../types';
 
 function isRedditFeedUrl(rawUrl: string): boolean {
   try {
@@ -55,25 +55,6 @@ export function parseOpml(xml: string): { title: string; feedUrl: string; link: 
   }
 
   return results;
-}
-
-export function exportJsonBackup(data: {
-  feeds: Feed[];
-  articles: Article[];
-  subreddits: Subreddit[];
-  redditPosts: RedditPost[];
-  settings: AppSettings;
-}): string {
-  return JSON.stringify(
-    {
-      app: 'flusso2',
-      version: 2,
-      exportedAt: Date.now(),
-      ...data,
-    },
-    null,
-    2
-  );
 }
 
 export function downloadFile(content: string, filename: string, mimeType: string) {

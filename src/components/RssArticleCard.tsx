@@ -255,6 +255,7 @@ export const RssArticleCard = React.memo(function RssArticleCard({
       disabled={isExpanded}
       data-saved-article-id={isSavedSection ? article.id : undefined}
       data-inbox-article-id={!isSavedSection ? article.id : undefined}
+      data-unread={!isSavedSection && isUnread ? '1' : undefined}
       className="relative w-full"
     >
       <div className="relative w-full rounded-3xl shadow-md transform-gpu">
@@ -275,14 +276,14 @@ export const RssArticleCard = React.memo(function RssArticleCard({
             onClick(article);
           }}
           style={expandedStyle}
-          className={`relative w-full p-3.5 flex flex-col gap-2.5 cursor-pointer rounded-3xl border backdrop-blur-2xl transform-gpu overflow-hidden transition-[background-color,border-color] duration-500 ${
+          className={`relative w-full p-3.5 flex flex-col gap-2.5 cursor-pointer rounded-3xl border transform-gpu overflow-hidden transition-[background-color,border-color] duration-500 ${
             isExpanded
               ? 'select-text'
               : isSavedSection
-                ? 'select-none bg-[#1f1709]/55 border-amber-400/25 shadow-[0_0_20px_rgba(234,179,8,0.22),inset_0_1px_1px_0_rgba(255,255,255,0.15)]'
-                : `select-none bg-[#101e3b]/55 ${
+                ? 'select-none bg-[#20170a]/88 border-amber-400/28 shadow-[0_0_20px_rgba(234,179,8,0.18),inset_0_1px_1px_0_rgba(255,255,255,0.14)]'
+                : `select-none bg-[#101c36]/88 ${
                     isUnread ? evidenzaBorder : 'border-blue-400/25'
-                  } shadow-[0_0_20px_rgba(59,130,246,0.22),inset_0_1px_1px_0_rgba(255,255,255,0.15)]`
+                  } shadow-[0_0_20px_rgba(59,130,246,0.18),inset_0_1px_1px_0_rgba(255,255,255,0.14)]`
           }`}
         >
           {/* Material 3 Expressive ambient radial glow when expanded (opacity-only GPU fade) */}

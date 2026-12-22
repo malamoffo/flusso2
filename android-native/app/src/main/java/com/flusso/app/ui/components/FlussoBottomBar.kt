@@ -20,6 +20,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+// [PODCASTS-MODULE:BEGIN]
+import androidx.compose.material.icons.rounded.Headphones
+// [PODCASTS-MODULE:END]
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.StarOutline
@@ -40,6 +43,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.flusso.app.ui.model.FlussoSection
 import com.flusso.app.ui.theme.FlussoColors
+// [PODCASTS-MODULE:BEGIN]
+import com.flusso.app.features.podcasts.ui.PodcastColors
+// [PODCASTS-MODULE:END]
 
 @Composable
 fun FlussoBottomBar(
@@ -47,6 +53,9 @@ fun FlussoBottomBar(
     isSettingsOpen: Boolean,
     savedCount: Int,
     unreadCount: Int,
+    // [PODCASTS-MODULE:BEGIN]
+    podcastsUnreadCount: Int = 0,
+    // [PODCASTS-MODULE:END]
     redditUnreadCount: Int,
     themeAccentColor: Color = FlussoColors.InboxIndigo,
     onSelectSection: (FlussoSection) -> Unit,
@@ -58,6 +67,9 @@ fun FlussoBottomBar(
             isSettingsOpen -> FlussoColors.SettingsBarGlass
             activeSection == FlussoSection.SAVED -> FlussoColors.SavedBarGlass
             activeSection == FlussoSection.INBOX -> FlussoColors.InboxBarGlass
+            // [PODCASTS-MODULE:BEGIN]
+            activeSection == FlussoSection.PODCASTS -> PodcastColors.BarGlass
+            // [PODCASTS-MODULE:END]
             else -> FlussoColors.RedditBarGlass
         },
         animationSpec = tween(280),
@@ -68,6 +80,9 @@ fun FlussoBottomBar(
             isSettingsOpen -> FlussoColors.SettingsBarBorder
             activeSection == FlussoSection.SAVED -> FlussoColors.SavedBarBorder
             activeSection == FlussoSection.INBOX -> FlussoColors.InboxBarBorder
+            // [PODCASTS-MODULE:BEGIN]
+            activeSection == FlussoSection.PODCASTS -> PodcastColors.BarBorder
+            // [PODCASTS-MODULE:END]
             else -> FlussoColors.RedditBarBorder
         },
         animationSpec = tween(280),
@@ -104,6 +119,19 @@ fun FlussoBottomBar(
             badgeTextColor = Color.White,
             onClick = { onSelectSection(FlussoSection.INBOX) }
         )
+
+        // [PODCASTS-MODULE:BEGIN]
+        BottomNavTab(
+            icon = Icons.Rounded.Headphones,
+            contentDescription = "Podcasts",
+            isSelected = !isSettingsOpen && activeSection == FlussoSection.PODCASTS,
+            activeColor = PodcastColors.Primary,
+            badgeRingColor = barBg,
+            badgeCount = podcastsUnreadCount,
+            badgeTextColor = Color.White,
+            onClick = { onSelectSection(FlussoSection.PODCASTS) }
+        )
+        // [PODCASTS-MODULE:END]
 
         BottomNavTab(
             icon = Icons.Rounded.ChatBubbleOutline,

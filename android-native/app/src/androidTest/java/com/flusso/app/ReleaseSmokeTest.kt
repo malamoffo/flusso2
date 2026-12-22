@@ -284,7 +284,7 @@ class ReleaseSmokeTest {
         }
         composeRule.onNodeWithText("Reddit Smoke Post R8").assertIsDisplayed()
 
-        // 7. Settings UI + OPML/JSON Backup Serialization + WorkManager Verification
+        // 7. Settings UI + OPML Backup Serialization + WorkManager Verification
         composeRule.onNodeWithContentDescription("Settings").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000) {
             composeRule.onAllNodesWithText("General").fetchSemanticsNodes().isNotEmpty()
@@ -299,15 +299,12 @@ class ReleaseSmokeTest {
         runBlocking {
             val opml = backupRepo.exportOpml()
             assertTrue(opml.contains("Smoke Feed"))
-            val fullJson = backupRepo.exportFullBackupJson()
-            assertTrue(fullJson.contains("SwipeAction") || fullJson.contains("TOGGLE_FAVORITE"))
 
-            val importSummary = backupRepo.importFullBackupJson(fullJson, replaceExisting = true)
+            val importSummary = backupRepo.importOpml(opml, replaceExisting = true)
             assertEquals(1, importSummary.feedsImported)
-            assertEquals(1, importSummary.articlesImported)
-            assertEquals(1, importSummary.subredditsImported)
-            val restoredSettings = db.settingsDao().getSettings()
-            assertEquals(SwipeAction.TOGGLE_FAVORITE, restoredSettings?.swipeLeftAction)
+            val restoredFeeds = db.feedDao().getAll()
+            assertEquals(1, restoredFeeds.size)
+            assertEquals("Smoke Feed", restoredFeeds.first().title)
         }
 
         // Verify WorkManager worker instantiation & scheduling survives R8
