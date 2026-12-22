@@ -1,6 +1,7 @@
 package com.flusso.app.features.podcasts.data
 
 import com.flusso.app.data.network.FlussoHttpClient
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -467,13 +468,15 @@ object PodcastSearchService {
         }
 
         val candidates = mutableListOf<PodcastSearchResult>()
-        val catDeferred = genreId?.let { gid ->
+        val catDeferred: Deferred<List<PodcastSearchResult>>? = genreId?.let { gid ->
             async(Dispatchers.IO) { runCatching { fetchByCategory(gid, limit = 16) }.getOrDefault(emptyList()) }
         }
         val querySeed = (matchedCat?.label ?: title.split(Regex("\\s+")).take(2).joinToString(" ")).trim()
-        val searchDeferred = if (querySeed.length >= 2) {
+        val searchDeferred: Deferred<List<PodcastSearchResult>>? = if (querySeed.length >= 2) {
             async(Dispatchers.IO) { runCatching { searchApple(querySeed) }.getOrDefault(emptyList()) }
-        } else null
+        } else {
+            null
+        }
 
         catDeferred?.await()?.let { candidates.addAll(it) }
         searchDeferred?.await()?.let { candidates.addAll(it) }
