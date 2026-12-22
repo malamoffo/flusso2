@@ -1,9 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
   ChevronDown,
   Flame,
+  // [PODCASTS-MODULE:BEGIN]
+  Headphones,
+  // [PODCASTS-MODULE:END]
   Inbox,
   MessageSquare,
   Plus,
@@ -22,7 +25,6 @@ import { AddSubredditDialog } from './components/AddSubredditDialog';
 import { ImageViewer } from './components/ImageViewer';
 import { InAppWebView } from './components/InAppWebView';
 import { RedditPostCard } from './components/RedditPostCard';
-import { RedditPostReader } from './components/RedditPostReader';
 import { SettingsModal } from './components/SettingsModal';
 import {
   discoverFeedUrl,
@@ -32,6 +34,7 @@ import {
 } from './services/rssEngine';
 import { fetchSubredditPosts, resolveSubreddit } from './services/redditEngine';
 import { preloadImages } from './utils/imagePreloader';
+import { useDebouncedStorage } from './utils/useDebouncedStorage';
 import {
   AppSettings,
   Article,
@@ -43,8 +46,23 @@ import {
   RefreshProgress,
   Subreddit,
 } from './types';
+// [PODCASTS-MODULE:BEGIN]
+import {
+  PodcastDetailModalHost,
+  PodcastEpisodeCard,
+  PodcastMiniPlayer,
+  PodcastSearchDialog,
+  PodcastsExportOptionTile,
+  PodcastsImportOptionTile,
+  PodcastsSection,
+  PodcastsSettingsAccordion,
+  usePodcastsFeature,
+} from './features/podcasts';
+// [PODCASTS-MODULE:END]
 
-const SECTIONS: FlussoSection[] = ['saved', 'inbox', 'reddit'];
+// [PODCASTS-MODULE:BEGIN]
+const SECTIONS: FlussoSection[] = ['saved', 'inbox', 'podcasts', 'reddit'];
+// [PODCASTS-MODULE:END]
 const STORAGE_FEEDS_KEY = 'flusso2_feeds_v1';
 const STORAGE_ARTICLES_KEY = 'flusso2_articles_v1';
 const STORAGE_SUBREDDITS_KEY = 'flusso2_subreddits_v1';
@@ -182,6 +200,13 @@ export default function App() {
 
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  // [PODCASTS-MODULE:BEGIN]
+  const podcastsFeature = usePodcastsFeature(searchQuery);
+  const [openPodcastInfoId, setOpenPodcastInfoId] = useState<string | null>(null);
+  const handleOpenPodcastInfo = useCallback((podcastId: string) => {
+    setOpenPodcastInfoId(podcastId);
+  }, []);
+  // [PODCASTS-MODULE:END]
   const [sourceFilter, setSourceFilter] = useState<string>('all');
   const [subredditFilter, setSubredditFilter] = useState<string>('all');
   const [evidenzaFilter, setEvidenzaFilter] = useState<'all' | EvidenzaLevel>('all');
@@ -202,7 +227,6 @@ export default function App() {
   const [isAddingSubreddit, setIsAddingSubreddit] = useState(false);
   const [addSubredditError, setAddSubredditError] = useState<string | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [headerScrolled, setHeaderScrolled] = useState(false);
   const [stickyUnreadIds, setStickyUnreadIds] = useState<Set<string>>(() => new Set());
   const [selectedArticleId, setSelectedArticleId] = useState<string | null>(null);
   const [selectedRedditPostId, setSelectedRedditPostId] = useState<string | null>(null);
@@ -219,6 +243,9 @@ export default function App() {
 
   const savedScrollRef = useRef<HTMLDivElement>(null);
   const inboxScrollRef = useRef<HTMLDivElement>(null);
+  // [PODCASTS-MODULE:BEGIN]
+  const podcastsScrollRef = useRef<HTMLDivElement>(null);
+  // [PODCASTS-MODULE:END]
   const redditScrollRef = useRef<HTMLDivElement>(null);
   const lastScrollTopRef = useRef(0);
   const [navBarVisible, setNavBarVisible] = useState(true);
@@ -284,60 +311,47 @@ export default function App() {
     if (state.section !== section) return;
     const shouldRefresh = state.active && state.distance >= PULL_REFRESH_THRESHOLD;
     pullRef.current = { section: null, startX: 0, startY: 0, distance: 0, active: false };
-    setPullIndicatorVisual(section, 0, true);
     if (shouldRefresh) {
-      if (section === 'inbox') {
-        handleRefreshFeeds();
-      } else {
-        handleRefreshReddit();
+      const canRefresh = section === 'inbox' ? feeds.length > 0 : subreddits.length > 0;
+      if (canRefresh) {
+        setPullIndicatorVisual(section, PULL_REFRESH_THRESHOLD, true);
+        if (section === 'inbox') {
+          handleRefreshFeeds();
+        } else {
+          handleRefreshReddit();
+        }
+        return;
       }
     }
+    setPullIndicatorVisual(section, 0, true);
   };
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_FEEDS_KEY, JSON.stringify(feeds));
-    } catch {
-      // ignore quota
+    if (!isRefreshing) {
+      setPullIndicatorVisual('inbox', 0, true);
     }
-  }, [feeds]);
+  }, [isRefreshing]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_ARTICLES_KEY, JSON.stringify(articles));
-    } catch {
-      // ignore quota
+    if (!isRedditRefreshing) {
+      setPullIndicatorVisual('reddit', 0, true);
     }
-  }, [articles]);
+  }, [isRedditRefreshing]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_SUBREDDITS_KEY, JSON.stringify(subreddits));
-    } catch {
-      // ignore quota
-    }
-  }, [subreddits]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_REDDIT_POSTS_KEY, JSON.stringify(redditPosts));
-    } catch {
-      // ignore quota
-    }
-  }, [redditPosts]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
-    } catch {
-      // ignore quota
-    }
-  }, [settings]);
+  useDebouncedStorage(STORAGE_FEEDS_KEY, feeds, 600);
+  useDebouncedStorage(STORAGE_ARTICLES_KEY, articles, 700);
+  useDebouncedStorage(STORAGE_SUBREDDITS_KEY, subreddits, 600);
+  useDebouncedStorage(STORAGE_REDDIT_POSTS_KEY, redditPosts, 700);
+  useDebouncedStorage(STORAGE_SETTINGS_KEY, settings, 400);
 
   const scrollToTop = useCallback(() => {
     const activeRef =
       filter === 'saved'
         ? savedScrollRef.current
+        // [PODCASTS-MODULE:BEGIN]
+        : filter === 'podcasts'
+          ? podcastsScrollRef.current
+        // [PODCASTS-MODULE:END]
         : filter === 'reddit'
           ? redditScrollRef.current
           : inboxScrollRef.current;
@@ -345,6 +359,81 @@ export default function App() {
   }, [filter]);
 
   const prevSelectedArticleIdRef = useRef<string | null>(null);
+  const articleExpandedAtRef = useRef<number>(0);
+  const skipArticleRestoreScrollRef = useRef<boolean>(false);
+  const [autoCollapsedArticleId, setAutoCollapsedArticleId] = useState<string | null>(null);
+  const articleScrollAnchorRef = useRef<{ scrollRoot: HTMLElement; selector: string; oldTop: number } | null>(null);
+
+  const redditExpandedAtRef = useRef<number>(0);
+  const skipRedditRestoreScrollRef = useRef<boolean>(false);
+  const [autoCollapsedRedditId, setAutoCollapsedRedditId] = useState<string | null>(null);
+  const redditScrollAnchorRef = useRef<{ scrollRoot: HTMLElement; selector: string; oldTop: number } | null>(null);
+
+  const captureVisibleAnchor = (
+    scrollRoot: HTMLElement,
+    itemSelector: string,
+    excludeEl: HTMLElement,
+    rootTop: number,
+    rootBottom: number
+  ): { scrollRoot: HTMLElement; selector: string; oldTop: number } | null => {
+    const candidates = Array.from(scrollRoot.querySelectorAll<HTMLElement>(itemSelector));
+    let best: HTMLElement | null = null;
+    let bestTop = Infinity;
+    for (const node of candidates) {
+      if (node === excludeEl) continue;
+      const r = node.getBoundingClientRect();
+      if (r.bottom > rootTop + 8 && r.top < rootBottom - 8 && r.top < bestTop) {
+        best = node;
+        bestTop = r.top;
+      }
+    }
+    if (!best) return null;
+    let selector = '';
+    if (best.dataset.savedArticleId) {
+      selector = `[data-saved-article-id="${CSS.escape(best.dataset.savedArticleId)}"]`;
+    } else if (best.dataset.inboxArticleId) {
+      selector = `[data-inbox-article-id="${CSS.escape(best.dataset.inboxArticleId)}"]`;
+    } else if (best.dataset.redditPostId) {
+      selector = `[data-reddit-post-id="${CSS.escape(best.dataset.redditPostId)}"]`;
+    } else if (best.dataset.podcastEpisodeId) {
+      selector = `[data-podcast-episode-id="${CSS.escape(best.dataset.podcastEpisodeId)}"]`;
+    }
+    return selector ? { scrollRoot, selector, oldTop: bestTop } : null;
+  };
+
+  useLayoutEffect(() => {
+    if (selectedArticleId !== null) return;
+    const anchor = articleScrollAnchorRef.current;
+    if (!anchor) return;
+    articleScrollAnchorRef.current = null;
+    const node = anchor.scrollRoot.querySelector<HTMLElement>(anchor.selector);
+    if (node) {
+      const delta = node.getBoundingClientRect().top - anchor.oldTop;
+      if (Math.abs(delta) > 0.5) {
+        anchor.scrollRoot.scrollTop = Math.max(0, anchor.scrollRoot.scrollTop + delta);
+        lastScrollTopRef.current = anchor.scrollRoot.scrollTop;
+      }
+    }
+    const raf = window.requestAnimationFrame(() => setAutoCollapsedArticleId(null));
+    return () => window.cancelAnimationFrame(raf);
+  }, [selectedArticleId]);
+
+  useLayoutEffect(() => {
+    if (selectedRedditPostId !== null) return;
+    const anchor = redditScrollAnchorRef.current;
+    if (!anchor) return;
+    redditScrollAnchorRef.current = null;
+    const node = anchor.scrollRoot.querySelector<HTMLElement>(anchor.selector);
+    if (node) {
+      const delta = node.getBoundingClientRect().top - anchor.oldTop;
+      if (Math.abs(delta) > 0.5) {
+        anchor.scrollRoot.scrollTop = Math.max(0, anchor.scrollRoot.scrollTop + delta);
+        lastScrollTopRef.current = anchor.scrollRoot.scrollTop;
+      }
+    }
+    const raf = window.requestAnimationFrame(() => setAutoCollapsedRedditId(null));
+    return () => window.cancelAnimationFrame(raf);
+  }, [selectedRedditPostId]);
   useEffect(() => {
     const timers: number[] = [];
     let raf1 = 0;
@@ -371,6 +460,7 @@ export default function App() {
 
     if (selectedArticleId && selectedArticleId !== prevId) {
       const id = selectedArticleId;
+      articleExpandedAtRef.current = performance.now();
       setNavBarVisible(true);
       const scrollRoot = getScrollRoot();
       raf1 = window.requestAnimationFrame(() => {
@@ -398,6 +488,14 @@ export default function App() {
     }
 
     if (prevId && !selectedArticleId) {
+      if (skipArticleRestoreScrollRef.current) {
+        skipArticleRestoreScrollRef.current = false;
+        scheduleVisibleRefresh([0, 60, 160, 280, 380]);
+        prevSelectedArticleIdRef.current = null;
+        return () => {
+          timers.forEach((t) => window.clearTimeout(t));
+        };
+      }
       setNavBarVisible(true);
       const scrollRoot = getScrollRoot();
       const el = getArticleEl(prevId);
@@ -422,16 +520,195 @@ export default function App() {
 
   const prevSelectedRedditPostIdRef = useRef<string | null>(null);
   useEffect(() => {
-    if (prevSelectedRedditPostIdRef.current && !selectedRedditPostId) {
-      const id = prevSelectedRedditPostIdRef.current;
-      const el = document.querySelector(`[data-reddit-post-id="${id}"]`);
-      el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    const timers: number[] = [];
+    let raf1 = 0;
+    let raf2 = 0;
+
+    const scheduleVisibleRefresh = (delays: number[]) => {
+      window.dispatchEvent(new Event('flusso:refresh-visible'));
+      for (const ms of delays) {
+        timers.push(window.setTimeout(() => {
+          window.dispatchEvent(new Event('flusso:refresh-visible'));
+        }, ms));
+      }
+    };
+
+    const scrollRoot = redditScrollRef.current;
+    const getPostEl = (id: string) => document.querySelector<HTMLElement>(`[data-reddit-post-id="${id}"]`);
+    const prevId = prevSelectedRedditPostIdRef.current;
+
+    if (selectedRedditPostId && selectedRedditPostId !== prevId) {
+      const id = selectedRedditPostId;
+      redditExpandedAtRef.current = performance.now();
+      setNavBarVisible(true);
+      raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          const el = getPostEl(id);
+          if (el && scrollRoot) {
+            const rootTop = scrollRoot.getBoundingClientRect().top;
+            const elTop = el.getBoundingClientRect().top;
+            const maxScroll = Math.max(0, scrollRoot.scrollHeight - scrollRoot.clientHeight);
+            const targetTop = Math.min(maxScroll, Math.max(0, scrollRoot.scrollTop + (elTop - rootTop) - 66));
+            lastScrollTopRef.current = targetTop;
+            scrollRoot.scrollTo({ top: targetTop, behavior: 'smooth' });
+          } else {
+            el?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+          }
+          scheduleVisibleRefresh([60, 180, 340, 420]);
+        });
+      });
+      prevSelectedRedditPostIdRef.current = selectedRedditPostId;
+      return () => {
+        if (raf1) window.cancelAnimationFrame(raf1);
+        if (raf2) window.cancelAnimationFrame(raf2);
+        timers.forEach((t) => window.clearTimeout(t));
+      };
     }
+
+    if (prevId && !selectedRedditPostId) {
+      if (skipRedditRestoreScrollRef.current) {
+        skipRedditRestoreScrollRef.current = false;
+        scheduleVisibleRefresh([0, 60, 160, 280, 380]);
+        prevSelectedRedditPostIdRef.current = null;
+        return () => {
+          timers.forEach((t) => window.clearTimeout(t));
+        };
+      }
+      setNavBarVisible(true);
+      const el = getPostEl(prevId);
+      if (el && scrollRoot) {
+        const rootTop = scrollRoot.getBoundingClientRect().top;
+        const elTop = el.getBoundingClientRect().top;
+        const targetTop = Math.max(0, scrollRoot.scrollTop + (elTop - rootTop) - 66);
+        if (scrollRoot.scrollTop > targetTop + 8 || elTop < rootTop + 10) {
+          lastScrollTopRef.current = targetTop;
+          scrollRoot.scrollTo({ top: targetTop, behavior: 'auto' });
+        }
+      }
+      scheduleVisibleRefresh([0, 60, 160, 280, 380]);
+      prevSelectedRedditPostIdRef.current = null;
+      return () => {
+        timers.forEach((t) => window.clearTimeout(t));
+      };
+    }
+
     prevSelectedRedditPostIdRef.current = selectedRedditPostId;
   }, [selectedRedditPostId]);
 
+  // [PODCASTS-MODULE:BEGIN]
+  const prevSelectedPodcastEpIdRef = useRef<string | null>(null);
+  const podcastExpandedAtRef = useRef<number>(0);
+  const skipPodcastRestoreScrollRef = useRef<boolean>(false);
+  const [autoCollapsedPodcastEpId, setAutoCollapsedPodcastEpId] = useState<string | null>(null);
+  const podcastScrollAnchorRef = useRef<{ scrollRoot: HTMLElement; selector: string; oldTop: number } | null>(null);
+  useLayoutEffect(() => {
+    if (podcastsFeature.selectedEpisodeId !== null) return;
+    const anchor = podcastScrollAnchorRef.current;
+    if (!anchor) return;
+    podcastScrollAnchorRef.current = null;
+    const node = anchor.scrollRoot.querySelector<HTMLElement>(anchor.selector);
+    if (node) {
+      const delta = node.getBoundingClientRect().top - anchor.oldTop;
+      if (Math.abs(delta) > 0.5) {
+        anchor.scrollRoot.scrollTop = Math.max(0, anchor.scrollRoot.scrollTop + delta);
+        lastScrollTopRef.current = anchor.scrollRoot.scrollTop;
+      }
+    }
+    const raf = window.requestAnimationFrame(() => setAutoCollapsedPodcastEpId(null));
+    return () => window.cancelAnimationFrame(raf);
+  }, [podcastsFeature.selectedEpisodeId]);
+  useEffect(() => {
+    const timers: number[] = [];
+    let raf1 = 0;
+    let raf2 = 0;
+    const scrollRoot = filter === 'saved' ? savedScrollRef.current : podcastsScrollRef.current;
+    const getEpEl = (id: string) => document.querySelector<HTMLElement>(`[data-podcast-episode-id="${id}"]`);
+    const prevId = prevSelectedPodcastEpIdRef.current;
+    const curId = podcastsFeature.selectedEpisodeId;
+    const scheduleVisibleRefresh = (delays: number[]) => {
+      window.dispatchEvent(new Event('flusso:refresh-visible'));
+      for (const ms of delays) {
+        timers.push(window.setTimeout(() => window.dispatchEvent(new Event('flusso:refresh-visible')), ms));
+      }
+    };
+    if (curId && curId !== prevId) {
+      podcastExpandedAtRef.current = performance.now();
+      setNavBarVisible(true);
+      raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          const el = getEpEl(curId);
+          if (el && scrollRoot) {
+            const rootTop = scrollRoot.getBoundingClientRect().top;
+            const elTop = el.getBoundingClientRect().top;
+            const maxScroll = Math.max(0, scrollRoot.scrollHeight - scrollRoot.clientHeight);
+            const targetTop = Math.min(maxScroll, Math.max(0, scrollRoot.scrollTop + (elTop - rootTop) - 66));
+            lastScrollTopRef.current = targetTop;
+            scrollRoot.scrollTo({ top: targetTop, behavior: 'smooth' });
+          }
+          scheduleVisibleRefresh([60, 180, 340, 420]);
+        });
+      });
+      prevSelectedPodcastEpIdRef.current = curId;
+      return () => {
+        if (raf1) window.cancelAnimationFrame(raf1);
+        if (raf2) window.cancelAnimationFrame(raf2);
+        timers.forEach((t) => window.clearTimeout(t));
+      };
+    }
+    if (prevId && !curId) {
+      if (skipPodcastRestoreScrollRef.current) {
+        skipPodcastRestoreScrollRef.current = false;
+        scheduleVisibleRefresh([0, 60, 160, 280, 380]);
+        prevSelectedPodcastEpIdRef.current = null;
+        return () => {
+          timers.forEach((t) => window.clearTimeout(t));
+        };
+      }
+      setNavBarVisible(true);
+      const el = getEpEl(prevId);
+      if (el && scrollRoot) {
+        const rootTop = scrollRoot.getBoundingClientRect().top;
+        const elTop = el.getBoundingClientRect().top;
+        const targetTop = Math.max(0, scrollRoot.scrollTop + (elTop - rootTop) - 66);
+        if (scrollRoot.scrollTop > targetTop + 8 || elTop < rootTop + 10) {
+          lastScrollTopRef.current = targetTop;
+          scrollRoot.scrollTo({ top: targetTop, behavior: 'auto' });
+        }
+      }
+      scheduleVisibleRefresh([0, 60, 160, 280, 380]);
+      prevSelectedPodcastEpIdRef.current = null;
+      return () => {
+        timers.forEach((t) => window.clearTimeout(t));
+      };
+    }
+    prevSelectedPodcastEpIdRef.current = curId;
+  }, [podcastsFeature.selectedEpisodeId, filter]);
+  // [PODCASTS-MODULE:END]
+
   const pendingReadIdsRef = useRef<Set<string>>(new Set());
   const readTimeoutRef = useRef<number | null>(null);
+
+  const commitMarkRead = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const now = Date.now();
+    if (inboxUnreadOnly) {
+      setStickyUnreadIds((prev) => {
+        const next = new Set(prev);
+        idSet.forEach((id) => next.add(id));
+        return next;
+      });
+    }
+    setArticles((prev) =>
+      prev.map((a) => (idSet.has(a.id) && !a.isRead ? { ...a, isRead: 1, readAt: now } : a))
+    );
+  }, [inboxUnreadOnly]);
+
+  const markArticlesReadNow = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    ids.forEach((id) => pendingReadIdsRef.current.delete(id));
+    commitMarkRead(ids);
+  }, [commitMarkRead]);
 
   const scheduleMarkRead = useCallback((ids: string[]) => {
     let added = false;
@@ -446,22 +723,10 @@ export default function App() {
         readTimeoutRef.current = null;
         const idsToMark = Array.from(pendingReadIdsRef.current);
         pendingReadIdsRef.current.clear();
-        if (idsToMark.length > 0) {
-          const now = Date.now();
-          if (inboxUnreadOnly) {
-            setStickyUnreadIds((prev) => {
-              const next = new Set(prev);
-              idsToMark.forEach((id) => next.add(id));
-              return next;
-            });
-          }
-          setArticles((prev) =>
-            prev.map((a) => (idsToMark.includes(a.id) ? { ...a, isRead: 1, readAt: now } : a))
-          );
-        }
-      }, 2000);
+        commitMarkRead(idsToMark);
+      }, 3000);
     }
-  }, [inboxUnreadOnly]);
+  }, [commitMarkRead]);
 
   const handleRefreshReddit = useCallback(
     async (sortOverride?: RedditSort) => {
@@ -474,15 +739,23 @@ export default function App() {
       try {
         const fetchedAll: RedditPost[] = [];
         let lastErr: string | null = null;
-        for (const sub of subreddits) {
-          try {
-            const res = await fetchSubredditPosts(sub, sort);
-            if (res.after) redditCursorsRef.current[sub.name.toLowerCase()] = res.after;
-            fetchedAll.push(...res.posts);
-          } catch (err: any) {
-            lastErr = err?.message || `Errore su r/${sub.name}`;
-          }
-        }
+        let cursor = 0;
+        const workerCount = Math.min(3, subreddits.length);
+
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (cursor < subreddits.length) {
+              const sub = subreddits[cursor++];
+              try {
+                const res = await fetchSubredditPosts(sub, sort);
+                if (res.after) redditCursorsRef.current[sub.name.toLowerCase()] = res.after;
+                fetchedAll.push(...res.posts);
+              } catch (err: any) {
+                lastErr = err?.message || `Errore su r/${sub.name}`;
+              }
+            }
+          })
+        );
 
         if (fetchedAll.length > 0) {
           setRedditPosts((prev) => {
@@ -558,7 +831,6 @@ export default function App() {
       setIsSettingsOpen(false);
       setStickyUnreadIds(new Set());
       setFilter(target);
-      setHeaderScrolled(false);
       return;
     }
 
@@ -569,6 +841,11 @@ export default function App() {
         inboxScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       } else if (filter === 'saved') {
         savedScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      // [PODCASTS-MODULE:BEGIN]
+      } else if (filter === 'podcasts') {
+        podcastsFeature.toggleReadFilter();
+        podcastsScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      // [PODCASTS-MODULE:END]
       } else if (filter === 'reddit') {
         const nextSort: RedditSort = redditSort === 'new' ? 'hot' : 'new';
         setRedditSort(nextSort);
@@ -580,12 +857,16 @@ export default function App() {
 
     setStickyUnreadIds(new Set());
     setSelectedArticleId(null);
+    setSelectedRedditPostId(null);
+    // [PODCASTS-MODULE:BEGIN]
+    podcastsFeature.handleCollapseEpisode();
+    podcastsFeature.setPodcastFilter('all');
+    // [PODCASTS-MODULE:END]
     setFilter(target);
     setSourceFilter('all');
     setSubredditFilter('all');
     setSearchQuery('');
     setIsSearchOpen(false);
-    setHeaderScrolled(false);
     if (target === 'inbox') {
       setInboxUnreadOnly(false);
     } else if (target === 'reddit') {
@@ -601,12 +882,16 @@ export default function App() {
     setNavBarVisible(true);
     setStickyUnreadIds(new Set());
     setSelectedArticleId(null);
+    setSelectedRedditPostId(null);
+    // [PODCASTS-MODULE:BEGIN]
+    podcastsFeature.handleCollapseEpisode();
+    podcastsFeature.setPodcastFilter('all');
+    // [PODCASTS-MODULE:END]
     setFilter(target);
     setSourceFilter('all');
     setSubredditFilter('all');
     setSearchQuery('');
     setIsSearchOpen(false);
-    setHeaderScrolled(false);
     if (target === 'reddit' && redditPosts.length === 0 && subreddits.length > 0) {
       handleRefreshReddit(redditSort);
     }
@@ -779,56 +1064,6 @@ export default function App() {
     }
   };
 
-  const handleImportJsonBackup = (data: any, replace: boolean) => {
-    if (!data || typeof data !== 'object') return;
-    if (replace) {
-      if (Array.isArray(data.feeds)) setFeeds(ensureUniqueFeeds(data.feeds));
-      if (Array.isArray(data.articles)) setArticles(ensureUniqueArticles(data.articles));
-      if (Array.isArray(data.subreddits)) setSubreddits(ensureUniqueSubreddits(data.subreddits));
-      if (Array.isArray(data.redditPosts)) setRedditPosts(ensureUniqueRedditPosts(data.redditPosts));
-    } else {
-      if (Array.isArray(data.feeds)) {
-        setFeeds((prev) => {
-          const map = new Map(prev.map((f) => [f.feedUrl.toLowerCase(), f]));
-          for (const f of data.feeds) {
-            if (!map.has(f.feedUrl.toLowerCase())) map.set(f.feedUrl.toLowerCase(), f);
-          }
-          return ensureUniqueFeeds(Array.from(map.values()));
-        });
-      }
-      if (Array.isArray(data.articles)) {
-        setArticles((prev) => {
-          const map = new Map(prev.map((a) => [a.link, a]));
-          for (const a of data.articles) {
-            if (!map.has(a.link)) map.set(a.link, a);
-          }
-          return ensureUniqueArticles(Array.from(map.values()));
-        });
-      }
-      if (Array.isArray(data.subreddits)) {
-        setSubreddits((prev) => {
-          const map = new Map(prev.map((s) => [s.name.toLowerCase(), s]));
-          for (const s of data.subreddits) {
-            if (!map.has(s.name.toLowerCase())) map.set(s.name.toLowerCase(), s);
-          }
-          return ensureUniqueSubreddits(Array.from(map.values()));
-        });
-      }
-      if (Array.isArray(data.redditPosts)) {
-        setRedditPosts((prev) => {
-          const map = new Map(prev.map((p) => [p.id, p]));
-          for (const p of data.redditPosts) {
-            if (!map.has(p.id)) map.set(p.id, p);
-          }
-          return ensureUniqueRedditPosts(Array.from(map.values()));
-        });
-      }
-    }
-    if (data.settings && typeof data.settings === 'object') {
-      setSettings((prev) => normalizeSettings({ ...prev, ...data.settings }));
-    }
-  };
-
   const handleArticleClick = useCallback(
     (article: Article) => {
       if (selectedArticleId === article.id) {
@@ -853,12 +1088,20 @@ export default function App() {
   }, []);
 
   const handleRedditPostClick = useCallback((post: RedditPost) => {
+    if (selectedRedditPostId === post.id) {
+      setSelectedRedditPostId(null);
+      return;
+    }
     if (!post.isRead) {
       setRedditPosts((prev) =>
         prev.map((p) => (p.id === post.id ? { ...p, isRead: 1, readAt: Date.now() } : p))
       );
     }
     setSelectedRedditPostId(post.id);
+  }, [selectedRedditPostId]);
+
+  const handleCollapseRedditPost = useCallback(() => {
+    setSelectedRedditPostId(null);
   }, []);
 
   const handleUpdateRedditStats = useCallback((postId: string, score: number, numComments: number) => {
@@ -886,6 +1129,10 @@ export default function App() {
       setRedditPosts((prev) =>
         prev.map((p) => (visibleIds.has(p.id) && !p.isRead ? { ...p, isRead: 1, readAt: now } : p))
       );
+    // [PODCASTS-MODULE:BEGIN]
+    } else if (filter === 'podcasts') {
+      podcastsFeature.markAllVisible(podcastsFeature.podcastsUnreadOnly);
+    // [PODCASTS-MODULE:END]
     }
     setIsMarkAllReadOpen(false);
   };
@@ -949,29 +1196,74 @@ export default function App() {
     return [...list].sort((a, b) => b.createdUtc - a.createdUtc);
   }, [redditPosts, subredditFilter, searchQuery, redditSort]);
 
+  const unreadInboxIdSet = useMemo(() => {
+    const ids = new Set<string>();
+    for (const a of inboxArticles) {
+      if (!a.isRead) ids.add(a.id);
+    }
+    return ids;
+  }, [inboxArticles]);
+
+  const [listLimits, setListLimits] = useState({ saved: 60, inbox: 60, reddit: 60 });
+  useEffect(() => {
+    setListLimits({ saved: 60, inbox: 60, reddit: 60 });
+  }, [inboxUnreadOnly, sourceFilter, evidenzaFilter, subredditFilter, searchQuery, redditSort]);
+
+  const visibleInboxArticles = useMemo(() => {
+    let limit = listLimits.inbox;
+    if (selectedArticleId) {
+      const idx = inboxArticles.findIndex((a) => a.id === selectedArticleId);
+      if (idx >= limit) limit = idx + 15;
+    }
+    return inboxArticles.length > limit ? inboxArticles.slice(0, limit) : inboxArticles;
+  }, [inboxArticles, listLimits.inbox, selectedArticleId]);
+
+  const visibleSavedArticles = useMemo(() => {
+    let limit = listLimits.saved;
+    if (selectedArticleId) {
+      const idx = savedArticles.findIndex((a) => a.id === selectedArticleId);
+      if (idx >= limit) limit = idx + 15;
+    }
+    return savedArticles.length > limit ? savedArticles.slice(0, limit) : savedArticles;
+  }, [savedArticles, listLimits.saved, selectedArticleId]);
+
+  // [PODCASTS-MODULE:BEGIN]
+  const podcastArtworkById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of podcastsFeature.podcasts) {
+      if (p.artworkUrl) map.set(p.id, p.artworkUrl);
+    }
+    return map;
+  }, [podcastsFeature.podcasts]);
+
+  const visibleSavedEpisodes = useMemo(() => {
+    const savedEps = podcastsFeature.savedEpisodes;
+    let limit = Math.max(30, listLimits.saved);
+    if (podcastsFeature.selectedEpisodeId) {
+      const idx = savedEps.findIndex((ep) => ep.id === podcastsFeature.selectedEpisodeId);
+      if (idx >= limit) limit = idx + 15;
+    }
+    return savedEps.length > limit ? savedEps.slice(0, limit) : savedEps;
+  }, [podcastsFeature.savedEpisodes, podcastsFeature.selectedEpisodeId, listLimits.saved]);
+  // [PODCASTS-MODULE:END]
+
+  const pagedRedditPosts = useMemo(() => {
+    let limit = listLimits.reddit;
+    if (selectedRedditPostId) {
+      const idx = visibleRedditPosts.findIndex((p) => p.id === selectedRedditPostId);
+      if (idx >= limit) limit = idx + 15;
+    }
+    return visibleRedditPosts.length > limit ? visibleRedditPosts.slice(0, limit) : visibleRedditPosts;
+  }, [visibleRedditPosts, listLimits.reddit, selectedRedditPostId]);
+
   const unreadCount = useMemo(() => articles.filter((a) => !a.isRead).length, [articles]);
-  const savedCount = useMemo(() => articles.filter((a) => Boolean(a.isFavorite)).length, [articles]);
-  const redditUnreadCount = useMemo(() => redditPosts.filter((p) => !p.isRead).length, [redditPosts]);
-
-  const selectedRedditPost = useMemo(
-    () => (selectedRedditPostId ? redditPosts.find((p) => p.id === selectedRedditPostId) || null : null),
-    [redditPosts, selectedRedditPostId]
+  // [PODCASTS-MODULE:BEGIN]
+  const savedCount = useMemo(
+    () => articles.filter((a) => Boolean(a.isFavorite)).length + podcastsFeature.savedCount,
+    [articles, podcastsFeature.savedCount]
   );
-
-  const selectedRedditIndex = selectedRedditPost
-    ? visibleRedditPosts.findIndex((p) => p.id === selectedRedditPost.id)
-    : -1;
-  const hasPrevRedditPost = selectedRedditIndex > 0;
-  const hasNextRedditPost =
-    selectedRedditIndex >= 0 && selectedRedditIndex < visibleRedditPosts.length - 1;
-
-  const handlePrevRedditPost = () => {
-    if (hasPrevRedditPost) handleRedditPostClick(visibleRedditPosts[selectedRedditIndex - 1]);
-  };
-
-  const handleNextRedditPost = () => {
-    if (hasNextRedditPost) handleRedditPostClick(visibleRedditPosts[selectedRedditIndex + 1]);
-  };
+  // [PODCASTS-MODULE:END]
+  const redditUnreadCount = useMemo(() => redditPosts.filter((p) => !p.isRead).length, [redditPosts]);
 
   // Always reset scroll position to the top when opening any section
   const hasInitializedSectionRef = useRef(false);
@@ -984,6 +1276,10 @@ export default function App() {
     const activeRef =
       filter === 'saved'
         ? savedScrollRef.current
+        // [PODCASTS-MODULE:BEGIN]
+        : filter === 'podcasts'
+          ? podcastsScrollRef.current
+        // [PODCASTS-MODULE:END]
         : filter === 'reddit'
           ? redditScrollRef.current
           : inboxScrollRef.current;
@@ -992,8 +1288,17 @@ export default function App() {
     }
     lastScrollTopRef.current = 0;
     setNavBarVisible(true);
-    setHeaderScrolled(false);
-  }, [filter, isSettingsOpen, inboxUnreadOnly]);
+  }, [filter, isSettingsOpen, inboxUnreadOnly, podcastsFeature.podcastsUnreadOnly]);
+
+  const scrollInspectRafRef = useRef<Partial<Record<FlussoSection, number>>>({});
+  useEffect(() => {
+    const rafs = scrollInspectRafRef.current;
+    return () => {
+      Object.values(rafs).forEach((id) => {
+        if (typeof id === 'number') window.cancelAnimationFrame(id);
+      });
+    };
+  }, []);
 
   // Mark scrolled Inbox items as read immediately while keeping them sticky in Unread view until leaving section
   const handlePanelScroll = (e: React.UIEvent<HTMLDivElement>, section: FlussoSection) => {
@@ -1001,65 +1306,168 @@ export default function App() {
     const scrollTop = el.scrollTop;
     const scrollDelta = scrollTop - lastScrollTopRef.current;
 
-    setHeaderScrolled(scrollTop > 16);
-
     if (Math.abs(scrollDelta) > 6) {
       if (scrollDelta > 0 && scrollTop > 50) {
         setNavBarVisible(false); // scrolling down -> hide bar
       } else if (scrollDelta < 0 || scrollTop < 20) {
-        setNavBarVisible(true);  // scrolling up or near top -> show bar
+        setNavBarVisible(true); // scrolling up or near top -> show bar
       }
       lastScrollTopRef.current = scrollTop;
     }
 
-    if (section === 'inbox' && scrollTop > 24) {
-      const containerBottom = el.getBoundingClientRect().bottom;
-      const scrolledOrVisibleIds = new Set<string>();
-      el.querySelectorAll<HTMLElement>('[data-inbox-article-id]').forEach((node) => {
-        if (node.getBoundingClientRect().top < containerBottom - 24) {
-          const id = node.dataset.inboxArticleId;
-          if (id) scrolledOrVisibleIds.add(id);
-        }
-      });
-      const toMark = inboxArticles.filter((a) => !a.isRead && scrolledOrVisibleIds.has(a.id)).map((a) => a.id);
-      if (toMark.length > 0) {
-        scheduleMarkRead(toMark);
+    if (scrollDelta > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 900) {
+      if (section === 'inbox' && inboxArticles.length > listLimits.inbox) {
+        setListLimits((prev) => ({ ...prev, inbox: Math.min(inboxArticles.length, prev.inbox + 60) }));
+      } else if (section === 'reddit' && visibleRedditPosts.length > listLimits.reddit) {
+        setListLimits((prev) => ({ ...prev, reddit: Math.min(visibleRedditPosts.length, prev.reddit + 60) }));
+      } else if (
+        section === 'saved' &&
+        (savedArticles.length > listLimits.saved || /* [PODCASTS-MODULE:BEGIN] */ podcastsFeature.savedEpisodes.length > listLimits.saved /* [PODCASTS-MODULE:END] */)
+      ) {
+        setListLimits((prev) => ({ ...prev, saved: prev.saved + 60 }));
       }
     }
+
+    if (scrollTop <= 4) return;
+    if (scrollInspectRafRef.current[section] !== undefined) return;
+
+    const scrolledDown = scrollDelta > 0;
+    scrollInspectRafRef.current[section] = window.requestAnimationFrame(() => {
+      delete scrollInspectRafRef.current[section];
+      const now = performance.now();
+      const rootRect = el.getBoundingClientRect();
+
+      // Auto-collapse any expanded card once scrolled completely past the top edge
+      if (scrolledDown) {
+        if ((section === 'inbox' || section === 'saved') && selectedArticleId && now - articleExpandedAtRef.current > 550) {
+          const selector = section === 'saved'
+            ? `[data-saved-article-id="${selectedArticleId}"]`
+            : `[data-inbox-article-id="${selectedArticleId}"]`;
+          const openNode = el.querySelector<HTMLElement>(selector);
+          if (openNode && openNode.getBoundingClientRect().bottom <= rootRect.top + 8) {
+            const itemSelector = section === 'saved'
+              ? '[data-saved-article-id], [data-podcast-episode-id]'
+              : '[data-inbox-article-id]';
+            articleScrollAnchorRef.current = captureVisibleAnchor(el, itemSelector, openNode, rootRect.top, rootRect.bottom);
+            setAutoCollapsedArticleId(selectedArticleId);
+            skipArticleRestoreScrollRef.current = true;
+            setSelectedArticleId(null);
+          }
+        }
+
+        if (section === 'reddit' && selectedRedditPostId && now - redditExpandedAtRef.current > 550) {
+          const openNode = el.querySelector<HTMLElement>(`[data-reddit-post-id="${selectedRedditPostId}"]`);
+          if (openNode && openNode.getBoundingClientRect().bottom <= rootRect.top + 8) {
+            redditScrollAnchorRef.current = captureVisibleAnchor(el, '[data-reddit-post-id]', openNode, rootRect.top, rootRect.bottom);
+            setAutoCollapsedRedditId(selectedRedditPostId);
+            skipRedditRestoreScrollRef.current = true;
+            setSelectedRedditPostId(null);
+          }
+        }
+
+        // [PODCASTS-MODULE:BEGIN]
+        if ((section === 'podcasts' || section === 'saved') && podcastsFeature.selectedEpisodeId && now - podcastExpandedAtRef.current > 550) {
+          const openNode = el.querySelector<HTMLElement>(`[data-podcast-episode-id="${podcastsFeature.selectedEpisodeId}"]`);
+          if (openNode && openNode.getBoundingClientRect().bottom <= rootRect.top + 8) {
+            const itemSelector = section === 'saved'
+              ? '[data-saved-article-id], [data-podcast-episode-id]'
+              : '[data-podcast-episode-id]';
+            podcastScrollAnchorRef.current = captureVisibleAnchor(el, itemSelector, openNode, rootRect.top, rootRect.bottom);
+            setAutoCollapsedPodcastEpId(podcastsFeature.selectedEpisodeId);
+            skipPodcastRestoreScrollRef.current = true;
+            podcastsFeature.handleCollapseEpisode();
+          }
+        }
+        // [PODCASTS-MODULE:END]
+      }
+
+      if (section === 'inbox' && unreadInboxIdSet.size > 0) {
+        const unreadPassedTop: string[] = [];
+        const unreadVisible: string[] = [];
+        el.querySelectorAll<HTMLElement>('[data-inbox-article-id][data-unread="1"]').forEach((node) => {
+          const id = node.dataset.inboxArticleId;
+          if (!id || !unreadInboxIdSet.has(id)) return;
+          const r = node.getBoundingClientRect();
+          if (r.bottom <= rootRect.top + 8) {
+            unreadPassedTop.push(id);
+          } else if (r.top < rootRect.bottom - 24 && r.bottom > rootRect.top + 8) {
+            unreadVisible.push(id);
+          }
+        });
+
+        if (unreadPassedTop.length > 0) {
+          markArticlesReadNow(unreadPassedTop);
+        }
+        if (unreadVisible.length > 0) {
+          scheduleMarkRead(unreadVisible);
+        }
+      }
+    });
   };
 
-  // Preload offscreen article & Reddit post images in background so scrolling feels instant
+  // Preload offscreen article, podcast & Reddit post images in background so scrolling feels instant
   useEffect(() => {
     const activeUrls =
       filter === 'saved'
-        ? savedArticles.map((a) => a.imageUrl)
+        ? savedArticles.slice(0, 16).map((a) => a.imageUrl)
+        // [PODCASTS-MODULE:BEGIN]
+        : filter === 'podcasts'
+          ? podcastsFeature.visibleEpisodes.slice(0, 16).map((ep) => ep.artworkUrl)
+        // [PODCASTS-MODULE:END]
         : filter === 'reddit'
-          ? visibleRedditPosts.map((p) => p.imageUrl)
-          : inboxArticles.map((a) => a.imageUrl);
+          ? visibleRedditPosts.slice(0, 16).map((p) => p.imageUrl)
+          : inboxArticles.slice(0, 16).map((a) => a.imageUrl);
     if (activeUrls.length > 0) {
-      preloadImages(activeUrls.slice(0, 36), true);
+      preloadImages(activeUrls, true);
     }
 
     const secondaryUrls: Array<string | undefined> = [];
-    if (filter !== 'inbox') secondaryUrls.push(...inboxArticles.slice(0, 12).map((a) => a.imageUrl));
-    if (filter !== 'saved') secondaryUrls.push(...savedArticles.slice(0, 12).map((a) => a.imageUrl));
-    if (filter !== 'reddit') secondaryUrls.push(...visibleRedditPosts.slice(0, 12).map((p) => p.imageUrl));
+    if (filter !== 'inbox') secondaryUrls.push(...inboxArticles.slice(0, 6).map((a) => a.imageUrl));
+    if (filter !== 'saved') secondaryUrls.push(...savedArticles.slice(0, 6).map((a) => a.imageUrl));
+    // [PODCASTS-MODULE:BEGIN]
+    if (filter !== 'podcasts') secondaryUrls.push(...podcastsFeature.visibleEpisodes.slice(0, 6).map((ep) => ep.artworkUrl));
+    // [PODCASTS-MODULE:END]
+    if (filter !== 'reddit') secondaryUrls.push(...visibleRedditPosts.slice(0, 6).map((p) => p.imageUrl));
     if (secondaryUrls.length > 0) {
       preloadImages(secondaryUrls, false);
     }
-  }, [filter, inboxArticles, savedArticles, visibleRedditPosts]);
+  }, [filter, inboxArticles, savedArticles, visibleRedditPosts, podcastsFeature.visibleEpisodes]);
 
   const headerVisible = navBarVisible || isSearchOpen || Boolean(progress);
 
   const blobColors = useMemo(() => {
     switch (filter) {
       case 'saved':
-        return ['bg-amber-500/70', 'bg-yellow-500/60', 'bg-orange-400/55', 'bg-amber-400/45'];
+        return [
+          'radial-gradient(circle at center, rgba(245, 158, 11, 0.36) 0%, transparent 70%)',
+          'radial-gradient(circle at center, rgba(234, 179, 8, 0.30) 0%, transparent 70%)',
+          'radial-gradient(circle at center, rgba(251, 146, 60, 0.28) 0%, transparent 70%)',
+          'radial-gradient(circle at center, rgba(251, 191, 36, 0.24) 0%, transparent 70%)',
+        ];
+      // [PODCASTS-MODULE:BEGIN]
+      case 'podcasts':
+        return [
+          'radial-gradient(circle at center, rgba(16, 185, 129, 0.36) 0%, transparent 70%)',
+          'radial-gradient(circle at center, rgba(34, 197, 94, 0.30) 0%, transparent 70%)',
+          'radial-gradient(circle at center, rgba(20, 184, 166, 0.30) 0%, transparent 70%)',
+          'radial-gradient(circle at center, rgba(52, 211, 153, 0.24) 0%, transparent 70%)',
+        ];
+      // [PODCASTS-MODULE:END]
       case 'reddit':
-        return ['bg-purple-500/70', 'bg-fuchsia-500/60', 'bg-violet-500/60', 'bg-orange-500/45'];
+        return [
+          'radial-gradient(circle at center, rgba(168, 85, 247, 0.36) 0%, transparent 70%)',
+          'radial-gradient(circle at center, rgba(217, 70, 239, 0.30) 0%, transparent 70%)',
+          'radial-gradient(circle at center, rgba(139, 92, 246, 0.30) 0%, transparent 70%)',
+          'radial-gradient(circle at center, rgba(249, 115, 22, 0.24) 0%, transparent 70%)',
+        ];
       case 'inbox':
       default:
-        return ['bg-blue-500/70', 'bg-indigo-500/60', 'bg-sky-500/60', 'bg-blue-400/50'];
+        return [
+          'radial-gradient(circle at center, rgba(59, 130, 246, 0.36) 0%, transparent 70%)',
+          'radial-gradient(circle at center, rgba(99, 102, 241, 0.30) 0%, transparent 70%)',
+          'radial-gradient(circle at center, rgba(14, 165, 233, 0.30) 0%, transparent 70%)',
+          'radial-gradient(circle at center, rgba(96, 165, 250, 0.26) 0%, transparent 70%)',
+        ];
     }
   }, [filter]);
 
@@ -1071,6 +1479,14 @@ export default function App() {
           bar: 'bg-[#201607]/92 border-amber-400/25',
           drawer: 'bg-[#181106]/95 border-amber-400/20',
         };
+      // [PODCASTS-MODULE:BEGIN]
+      case 'podcasts':
+        return {
+          canvas: 'bg-[#061810]',
+          bar: 'bg-[#081f15]/92 border-emerald-400/25',
+          drawer: 'bg-[#071a12]/95 border-emerald-400/20',
+        };
+      // [PODCASTS-MODULE:END]
       case 'reddit':
         return {
           canvas: 'bg-[#150a22]',
@@ -1095,13 +1511,15 @@ export default function App() {
 
   const beginSwipe = (clientX: number, clientY: number, target: EventTarget | null) => {
     if (
-      selectedRedditPostId ||
       selectedImageUrl ||
       webViewUrl ||
       isMarkAllReadOpen ||
       isSettingsOpen ||
       isAddFeedOpen ||
-      isAddSubredditOpen
+      isAddSubredditOpen ||
+      // [PODCASTS-MODULE:BEGIN]
+      podcastsFeature.isAddOpen
+      // [PODCASTS-MODULE:END]
     )
       return;
     const el = target as HTMLElement | null;
@@ -1177,7 +1595,14 @@ export default function App() {
 
   const currentIdx = SECTIONS.indexOf(filter);
 
-  const hasModalBlur = isSettingsOpen || isMarkAllReadOpen || isAddFeedOpen || isAddSubredditOpen;
+  const hasModalBlur =
+    isSettingsOpen ||
+    isMarkAllReadOpen ||
+    isAddFeedOpen ||
+    isAddSubredditOpen ||
+    // [PODCASTS-MODULE:BEGIN]
+    podcastsFeature.isAddOpen;
+    // [PODCASTS-MODULE:END]
 
   return (
     <div className="min-h-[100dvh] w-full bg-black flex items-center justify-center sm:p-4 font-sans">
@@ -1197,18 +1622,22 @@ export default function App() {
           }`}
         >
         {/* Background Ambient Blobs */}
-        <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden transform-gpu will-change-transform">
+        <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden">
           <div
-            className={`absolute -top-[10%] -left-[10%] w-[75%] h-[58%] rounded-full blur-[80px] transform-gpu opacity-55 transition-colors duration-700 ${blob1}`}
+            className="absolute -top-[18%] -left-[18%] w-[95%] h-[78%] transition-opacity duration-700"
+            style={{ background: blob1 }}
           />
           <div
-            className={`absolute top-[20%] -right-[10%] w-[65%] h-[52%] rounded-full blur-[80px] transform-gpu opacity-45 transition-colors duration-700 ${blob2}`}
+            className="absolute top-[10%] -right-[22%] w-[85%] h-[72%] transition-opacity duration-700"
+            style={{ background: blob2 }}
           />
           <div
-            className={`absolute -bottom-[10%] left-[10%] w-[65%] h-[52%] rounded-full blur-[80px] transform-gpu opacity-40 transition-colors duration-700 ${blob3}`}
+            className="absolute -bottom-[20%] left-0 w-[85%] h-[72%] transition-opacity duration-700"
+            style={{ background: blob3 }}
           />
           <div
-            className={`absolute bottom-[10%] right-[20%] w-[72%] h-[52%] rounded-full blur-[80px] transform-gpu opacity-40 transition-colors duration-700 ${blob4}`}
+            className="absolute bottom-0 right-[6%] w-[88%] h-[70%] transition-opacity duration-700"
+            style={{ background: blob4 }}
           />
         </div>
 
@@ -1233,6 +1662,10 @@ export default function App() {
                   backgroundColor:
                     filter === 'reddit'
                       ? 'rgba(147, 51, 234, 0.12)'
+                      // [PODCASTS-MODULE:BEGIN]
+                      : filter === 'podcasts'
+                        ? 'rgba(16, 185, 129, 0.14)'
+                      // [PODCASTS-MODULE:END]
                       : filter === 'saved'
                         ? 'rgba(234, 179, 8, 0.12)'
                         : 'rgba(37, 99, 235, 0.12)',
@@ -1242,6 +1675,10 @@ export default function App() {
                   className={`w-6 h-6 transition-colors ${
                     filter === 'reddit'
                       ? 'text-purple-400'
+                      // [PODCASTS-MODULE:BEGIN]
+                      : filter === 'podcasts'
+                        ? 'text-emerald-400'
+                      // [PODCASTS-MODULE:END]
                       : filter === 'saved'
                         ? 'text-yellow-400'
                         : 'text-blue-400'
@@ -1290,6 +1727,26 @@ export default function App() {
                   </motion.button>
                 )}
 
+                {/* [PODCASTS-MODULE:BEGIN] */}
+                {filter === 'podcasts' && (
+                  <motion.button
+                    key="podcasts-pill"
+                    type="button"
+                    whileTap={{ scale: 0.95 }}
+                    onClick={scrollToTop}
+                    initial={{ opacity: 0, scale: 0.9, y: -2 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.9, y: 2 }}
+                    transition={{ duration: 0.15 }}
+                    title="Torna all'inizio"
+                    className="text-[10px] font-bold uppercase tracking-widest text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/25 flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                    {podcastsFeature.podcastsUnreadOnly ? 'New' : 'Read'}
+                  </motion.button>
+                )}
+                {/* [PODCASTS-MODULE:END] */}
+
                 {filter === 'reddit' && (
                   <motion.button
                     key="reddit-pill"
@@ -1337,7 +1794,15 @@ export default function App() {
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder={filter === 'reddit' ? 'Search Reddit posts...' : 'Search articles...'}
+                      placeholder={
+                        filter === 'reddit'
+                          ? 'Search Reddit posts...'
+                          // [PODCASTS-MODULE:BEGIN]
+                          : filter === 'podcasts'
+                            ? 'Cerca episodi podcast...'
+                          // [PODCASTS-MODULE:END]
+                          : 'Search articles...'
+                      }
                       className="flex-1 bg-transparent text-white placeholder:text-gray-500 focus:outline-none text-sm"
                       autoFocus
                     />
@@ -1353,7 +1818,24 @@ export default function App() {
                   </div>
 
                   <div className="flex items-center gap-2 overflow-x-auto pb-0.5 scrollbar-hide">
-                    {filter !== 'reddit' ? (
+                    {/* [PODCASTS-MODULE:BEGIN] */}
+                    {filter === 'podcasts' ? (
+                      <div className="relative">
+                        <select
+                          value={podcastsFeature.podcastFilter}
+                          onChange={(e) => podcastsFeature.setPodcastFilter(e.target.value)}
+                          className="appearance-none text-xs bg-white/10 text-gray-300 rounded-full pl-3 pr-8 py-1.5 outline-none"
+                        >
+                          <option value="all">Tutti i podcast</option>
+                          {podcastsFeature.podcasts.map((pod) => (
+                            <option key={pod.id} value={pod.id}>
+                              {pod.title}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none" />
+                      </div>
+                    ) : /* [PODCASTS-MODULE:END] */ filter !== 'reddit' ? (
                       <>
                         <div className="relative">
                           <select
@@ -1456,19 +1938,24 @@ export default function App() {
               <div
                 ref={savedScrollRef}
                 onScroll={(e) => handlePanelScroll(e, 'saved')}
-                className="w-full h-full overflow-y-auto overscroll-y-contain pb-28 pt-[62px] px-1.5 relative z-10"
+                className={`w-full h-full overflow-y-auto overscroll-y-contain pt-[62px] px-1.5 relative z-10 ${
+                  /* [PODCASTS-MODULE:BEGIN] */
+                  podcastsFeature.player.activeEpisode && !selectedImageUrl && !webViewUrl && !isSettingsOpen
+                    ? 'pb-48'
+                    : /* [PODCASTS-MODULE:END] */ 'pb-28'
+                }`}
               >
-                {savedArticles.length === 0 ? (
+                {savedArticles.length === 0 && /* [PODCASTS-MODULE:BEGIN] */ podcastsFeature.savedEpisodes.length === 0 /* [PODCASTS-MODULE:END] */ ? (
                   <div className="h-full flex flex-col items-center justify-center px-6 text-center">
                     <Star className="w-16 h-16 mb-4 text-yellow-500/45 drop-shadow-[0_0_20px_rgba(234,179,8,0.2)]" />
                     <p className="text-lg font-medium text-white mb-1.5">No favorites yet</p>
                     <p className="text-sm text-gray-500 leading-relaxed">
-                      Tieni premuto su un articolo per salvarlo nei preferiti.
+                      Tieni premuto su un articolo o episodio per salvarlo nei preferiti.
                     </p>
                   </div>
                 ) : (
                   <div className="space-y-1.5">
-                    {savedArticles.map((art) => (
+                    {visibleSavedArticles.map((art) => (
                       <RssArticleCard
                         key={`saved-${art.id}`}
                         article={art}
@@ -1476,7 +1963,7 @@ export default function App() {
                         feedName={feedsMap.get(art.feedId)?.title || 'Feed'}
                         isSavedSection={true}
                         isExpanded={selectedArticleId === art.id && filter === 'saved'}
-                        instantCollapse={Boolean(selectedArticleId && selectedArticleId !== art.id)}
+                        instantCollapse={Boolean(selectedArticleId && selectedArticleId !== art.id) || autoCollapsedArticleId === art.id}
                         scrollRootRef={savedScrollRef}
                         onClick={handleArticleClick}
                         onCollapse={handleCollapseArticle}
@@ -1485,6 +1972,26 @@ export default function App() {
                         onOpenWebUrl={setWebViewUrl}
                       />
                     ))}
+                    {/* [PODCASTS-MODULE:BEGIN] */}
+                    {visibleSavedEpisodes.map((ep) => (
+                      <PodcastEpisodeCard
+                        key={`saved-pod-${ep.id}`}
+                        episode={ep}
+                        podcastArtworkUrl={podcastArtworkById.get(ep.podcastId)}
+                        isSavedSection={true}
+                        isExpanded={podcastsFeature.selectedEpisodeId === ep.id && filter === 'saved'}
+                        instantCollapse={Boolean(podcastsFeature.selectedEpisodeId && podcastsFeature.selectedEpisodeId !== ep.id) || autoCollapsedPodcastEpId === ep.id}
+                        scrollRootRef={savedScrollRef}
+                        onClick={podcastsFeature.handleEpisodeClick}
+                        onCollapse={podcastsFeature.handleCollapseEpisode}
+                        onToggleFavorite={podcastsFeature.toggleFavorite}
+                        onImageClick={setSelectedImageUrl}
+                        onOpenWebUrl={setWebViewUrl}
+                        onOpenPodcast={handleOpenPodcastInfo}
+                        player={podcastsFeature.player}
+                      />
+                    ))}
+                    {/* [PODCASTS-MODULE:END] */}
                   </div>
                 )}
               </div>
@@ -1517,10 +2024,15 @@ export default function App() {
                 onTouchMove={(e) => handlePullMove(e, 'inbox')}
                 onTouchEnd={() => handlePullEnd('inbox')}
                 onTouchCancel={() => handlePullEnd('inbox')}
-                className="w-full h-full overflow-y-auto overscroll-y-contain pb-28 pt-[62px] px-1.5 relative z-10"
+                className={`w-full h-full overflow-y-auto overscroll-y-contain touch-pan-y pt-[62px] px-1.5 relative z-10 ${
+                  /* [PODCASTS-MODULE:BEGIN] */
+                  podcastsFeature.player.activeEpisode && !selectedImageUrl && !webViewUrl && !isSettingsOpen
+                    ? 'pb-48'
+                    : /* [PODCASTS-MODULE:END] */ 'pb-28'
+                }`}
               >
                 {inboxArticles.length === 0 ? (
-                  <div className="h-full flex flex-col items-center justify-center px-6 text-center">
+                  <div className="min-h-full flex flex-col items-center justify-center px-6 text-center">
                     <Inbox className="w-16 h-16 mb-4 text-blue-500/45 drop-shadow-[0_0_20px_rgba(59,130,246,0.2)]" />
                     <p className="text-lg font-medium text-white mb-1.5">
                       {feeds.length === 0 ? 'Nessun feed RSS' : 'Tutto letto'}
@@ -1542,7 +2054,7 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="space-y-1.5">
-                    {inboxArticles.map((art) => (
+                    {visibleInboxArticles.map((art) => (
                       <RssArticleCard
                         key={art.id}
                         article={art}
@@ -1550,7 +2062,7 @@ export default function App() {
                         feedName={feedsMap.get(art.feedId)?.title || 'Feed'}
                         isSavedSection={false}
                         isExpanded={selectedArticleId === art.id && filter === 'inbox'}
-                        instantCollapse={Boolean(selectedArticleId && selectedArticleId !== art.id)}
+                        instantCollapse={Boolean(selectedArticleId && selectedArticleId !== art.id) || autoCollapsedArticleId === art.id}
                         scrollRootRef={inboxScrollRef}
                         onClick={handleArticleClick}
                         onCollapse={handleCollapseArticle}
@@ -1564,7 +2076,34 @@ export default function App() {
               </div>
             </div>
 
-            {/* Panel 2: Reddit */}
+            {/* [PODCASTS-MODULE:BEGIN] */}
+            {/* Panel 2: Podcasts */}
+            <PodcastsSection
+              isActive={filter === 'podcasts'}
+              isDragging={isDragging}
+              podcasts={podcastsFeature.podcasts}
+              episodes={podcastsFeature.visibleEpisodes}
+              podcastsUnreadOnly={podcastsFeature.podcastsUnreadOnly}
+              isRefreshing={podcastsFeature.isRefreshing}
+              refreshError={podcastsFeature.refreshError}
+              selectedEpisodeId={podcastsFeature.selectedEpisodeId}
+              autoCollapsedEpisodeId={autoCollapsedPodcastEpId}
+              scrollRef={podcastsScrollRef}
+              onScroll={(e) => handlePanelScroll(e, 'podcasts')}
+              onEpisodeClick={podcastsFeature.handleEpisodeClick}
+              onCollapseEpisode={podcastsFeature.handleCollapseEpisode}
+              onToggleFavorite={podcastsFeature.toggleFavorite}
+              onImageClick={setSelectedImageUrl}
+              onOpenWebUrl={setWebViewUrl}
+              onOpenPodcast={handleOpenPodcastInfo}
+              onRefresh={podcastsFeature.refreshPodcasts}
+              onOpenAddDialog={() => podcastsFeature.setIsAddOpen(true)}
+              player={podcastsFeature.player}
+              hasMiniPlayer={Boolean(podcastsFeature.player.activeEpisode) && !selectedImageUrl && !webViewUrl && !isSettingsOpen}
+            />
+            {/* [PODCASTS-MODULE:END] */}
+
+            {/* Panel 3: Reddit */}
             <div
               className="w-full h-full flex-shrink-0 relative overflow-hidden bg-[#150a22]/75"
               style={{
@@ -1591,10 +2130,15 @@ export default function App() {
                 onTouchMove={(e) => handlePullMove(e, 'reddit')}
                 onTouchEnd={() => handlePullEnd('reddit')}
                 onTouchCancel={() => handlePullEnd('reddit')}
-                className="w-full h-full overflow-y-auto overscroll-y-contain pb-28 pt-[62px] px-1.5 relative z-10"
+                className={`w-full h-full overflow-y-auto overscroll-y-contain touch-pan-y pt-[62px] px-1.5 relative z-10 ${
+                  /* [PODCASTS-MODULE:BEGIN] */
+                  podcastsFeature.player.activeEpisode && !selectedImageUrl && !webViewUrl && !isSettingsOpen
+                    ? 'pb-48'
+                    : /* [PODCASTS-MODULE:END] */ 'pb-28'
+                }`}
               >
                 {visibleRedditPosts.length === 0 ? (
-                  <div className="h-full flex flex-col items-center justify-center px-6 text-center">
+                  <div className="min-h-full flex flex-col items-center justify-center px-6 text-center">
                     <MessageSquare className="w-16 h-16 mb-4 text-purple-500/45 drop-shadow-[0_0_20px_rgba(168,85,247,0.2)]" />
                     <p className="text-lg font-medium text-white mb-1.5">
                       {subreddits.length === 0
@@ -1631,13 +2175,18 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="space-y-1.5">
-                    {visibleRedditPosts.map((post) => (
+                    {pagedRedditPosts.map((post) => (
                       <RedditPostCard
                         key={post.id}
                         post={post}
+                        isExpanded={selectedRedditPostId === post.id && filter === 'reddit'}
+                        instantCollapse={Boolean(selectedRedditPostId && selectedRedditPostId !== post.id) || autoCollapsedRedditId === post.id}
                         scrollRootRef={redditScrollRef}
                         onClick={handleRedditPostClick}
+                        onCollapse={handleCollapseRedditPost}
                         onImageClick={(url) => setSelectedImageUrl(url)}
+                        onOpenWebUrl={setWebViewUrl}
+                        onUpdateStats={handleUpdateRedditStats}
                       />
                     ))}
 
@@ -1659,10 +2208,36 @@ export default function App() {
           </div>
         </div>
 
+        {/* [PODCASTS-MODULE:BEGIN] */}
+        <PodcastMiniPlayer
+          player={podcastsFeature.player}
+          navBarVisible={navBarVisible && !selectedImageUrl && !webViewUrl}
+          hidden={
+            Boolean(selectedImageUrl) ||
+            Boolean(webViewUrl) ||
+            Boolean(isSettingsOpen)
+          }
+          onOpenEpisode={(ep) => {
+            setFilter('podcasts');
+            if (podcastsFeature.podcastsUnreadOnly === Boolean(ep.isRead)) {
+              podcastsFeature.toggleReadFilter();
+            }
+            if (podcastsFeature.selectedEpisodeId !== ep.id) {
+              podcastsFeature.handleEpisodeClick(ep);
+            }
+          }}
+        />
+        {/* [PODCASTS-MODULE:END] */}
+
         {/* Floating Action Stack */}
         <div
-          className={`absolute right-6 bottom-24 flex flex-col gap-4 z-30 items-center transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu will-change-[transform,opacity] ${
-            navBarVisible && !selectedRedditPostId && !selectedImageUrl && !webViewUrl
+          className={`absolute right-6 flex flex-col gap-4 z-30 items-center transition-[transform,opacity,bottom] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu will-change-[transform,opacity] ${
+            /* [PODCASTS-MODULE:BEGIN] */
+            Boolean(podcastsFeature.player.activeEpisode) && !selectedImageUrl && !webViewUrl && !isSettingsOpen
+              ? 'bottom-[172px]'
+              : /* [PODCASTS-MODULE:END] */ 'bottom-24'
+          } ${
+            navBarVisible && !selectedImageUrl && !webViewUrl
               ? 'translate-x-0 opacity-100'
               : 'translate-x-24 opacity-0 pointer-events-none'
           }`}
@@ -1680,18 +2255,38 @@ export default function App() {
             <Search className="w-5 h-5" />
           </motion.button>
 
-          {(filter === 'inbox' || filter === 'reddit') && (
+          {(filter === 'inbox' || filter === 'reddit' || /* [PODCASTS-MODULE:BEGIN] */ filter === 'podcasts' /* [PODCASTS-MODULE:END] */) && (
             <motion.button
               whileTap={{ scale: 0.9 }}
-              onClick={() => (filter === 'reddit' ? handleRefreshReddit() : handleRefreshFeeds())}
+              onClick={() =>
+                filter === 'reddit'
+                  ? handleRefreshReddit()
+                  // [PODCASTS-MODULE:BEGIN]
+                  : filter === 'podcasts'
+                    ? podcastsFeature.refreshPodcasts()
+                  // [PODCASTS-MODULE:END]
+                    : handleRefreshFeeds()
+              }
               className={`w-10 h-10 rounded-full shadow-lg flex items-center justify-center transition-all border cursor-pointer ${
-                (filter === 'reddit' ? isRedditRefreshing : isRefreshing)
+                (filter === 'reddit'
+                  ? isRedditRefreshing
+                  // [PODCASTS-MODULE:BEGIN]
+                  : filter === 'podcasts'
+                    ? podcastsFeature.isRefreshing
+                  // [PODCASTS-MODULE:END]
+                    : isRefreshing)
                   ? 'bg-red-950/90 text-red-400 border-red-500/60'
                   : 'bg-gray-800 text-indigo-400 hover:bg-gray-700 border-transparent'
               }`}
               aria-label="Aggiorna"
             >
-              {(filter === 'reddit' ? isRedditRefreshing : isRefreshing) ? (
+              {(filter === 'reddit'
+                ? isRedditRefreshing
+                // [PODCASTS-MODULE:BEGIN]
+                : filter === 'podcasts'
+                  ? podcastsFeature.isRefreshing
+                // [PODCASTS-MODULE:END]
+                  : isRefreshing) ? (
                 <div className="relative flex items-center justify-center w-full h-full">
                   <RefreshCw className="w-5 h-5 animate-spin text-red-400/30 absolute" />
                   <X className="w-4 h-4 text-red-400 relative z-10" />
@@ -1709,7 +2304,11 @@ export default function App() {
               className={`w-14 h-14 text-white rounded-full shadow-lg flex items-center justify-center transition-colors cursor-pointer ${
                 filter === 'reddit'
                   ? 'bg-purple-600 hover:bg-purple-700 shadow-purple-500/20'
-                  : 'bg-blue-600 hover:bg-blue-700 shadow-blue-500/20'
+                  // [PODCASTS-MODULE:BEGIN]
+                  : filter === 'podcasts'
+                    ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-500/20'
+                  // [PODCASTS-MODULE:END]
+                    : 'bg-blue-600 hover:bg-blue-700 shadow-blue-500/20'
               }`}
               aria-label="Mark all as read"
             >
@@ -1721,7 +2320,7 @@ export default function App() {
         {/* Floating Rounded Bottom Navigation Bar with Hide on Scroll */}
         <div
           className={`absolute bottom-5 left-4 right-4 z-40 flex justify-around py-3 px-4 rounded-3xl backdrop-blur-2xl shadow-2xl border transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu will-change-[transform,opacity] ${bottomBarChrome} ${
-            navBarVisible && !selectedRedditPostId && !selectedImageUrl && !webViewUrl
+            navBarVisible && !selectedImageUrl && !webViewUrl
               ? 'translate-y-0 opacity-100'
               : 'translate-y-24 opacity-0 pointer-events-none'
           }`}
@@ -1788,6 +2387,39 @@ export default function App() {
             )}
           </motion.button>
 
+          {/* [PODCASTS-MODULE:BEGIN] */}
+          <motion.button
+            whileTap={{ scale: 0.9 }}
+            onClick={() => handleBottomBarTap('podcasts')}
+            className={`relative p-2.5 rounded-full outline-none transition-colors cursor-pointer ${
+              !isSettingsOpen && filter === 'podcasts'
+                ? 'text-emerald-400'
+                : 'text-gray-500 hover:text-gray-300'
+            }`}
+            aria-label="Podcasts"
+          >
+            {!isSettingsOpen && filter === 'podcasts' && (
+              <motion.div
+                layoutId="activeNavPill"
+                className="absolute inset-0 rounded-full bg-emerald-500/15 border border-emerald-500/30 shadow-[0_0_12px_rgba(16,185,129,0.25)]"
+                transition={{ type: 'spring', stiffness: 400, damping: 32 }}
+              />
+            )}
+            <Headphones
+              className={`w-6 h-6 relative z-10 transition-transform ${
+                !isSettingsOpen && filter === 'podcasts'
+                  ? 'scale-105 drop-shadow-[0_0_8px_rgba(16,185,129,0.5)]'
+                  : ''
+              }`}
+            />
+            {podcastsFeature.unreadCount > 0 && (
+              <span className="absolute -top-1 -right-1 bg-emerald-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full border-2 border-black z-20">
+                {podcastsFeature.unreadCount > 99 ? '99+' : podcastsFeature.unreadCount}
+              </span>
+            )}
+          </motion.button>
+          {/* [PODCASTS-MODULE:END] */}
+
           <motion.button
             whileTap={{ scale: 0.9 }}
             onClick={() => handleBottomBarTap('reddit')}
@@ -1852,9 +2484,21 @@ export default function App() {
                 exit={{ opacity: 0, scale: 0.95 }}
                 className="w-full max-w-sm p-6 rounded-3xl backdrop-blur-xl border border-white/10 bg-black/60 shadow-[0_8px_32px_rgba(0,0,0,0.45)]"
               >
-                <h3 className="text-lg font-bold mb-2 text-gray-100">Mark all as read?</h3>
+                <h3 className="text-lg font-bold mb-2 text-gray-100">
+                  {/* [PODCASTS-MODULE:BEGIN] */}
+                  {filter === 'podcasts'
+                    ? podcastsFeature.podcastsUnreadOnly
+                      ? 'Segna tutti come Read?'
+                      : 'Segna tutti come New?'
+                    : /* [PODCASTS-MODULE:END] */ 'Mark all as read?'}
+                </h3>
                 <p className="text-sm text-gray-400 mb-6">
-                  This will mark all articles in the current view as read.
+                  {/* [PODCASTS-MODULE:BEGIN] */}
+                  {filter === 'podcasts'
+                    ? podcastsFeature.podcastsUnreadOnly
+                      ? 'Tutti gli episodi podcast nella vista New saranno spostati in Read.'
+                      : 'Tutti gli episodi podcast nella vista Read saranno spostati in New.'
+                    : /* [PODCASTS-MODULE:END] */ 'This will mark all articles in the current view as read.'}
                 </p>
                 <div className="flex gap-3">
                   <button
@@ -1868,10 +2512,19 @@ export default function App() {
                     className={`flex-1 py-2.5 rounded-full font-medium text-white transition-colors cursor-pointer ${
                       filter === 'reddit'
                         ? 'bg-purple-600 hover:bg-purple-700'
-                        : 'bg-blue-600 hover:bg-blue-700'
+                        // [PODCASTS-MODULE:BEGIN]
+                        : filter === 'podcasts'
+                          ? 'bg-emerald-600 hover:bg-emerald-700'
+                        // [PODCASTS-MODULE:END]
+                          : 'bg-blue-600 hover:bg-blue-700'
                     }`}
                   >
-                    Mark All
+                    {/* [PODCASTS-MODULE:BEGIN] */}
+                    {filter === 'podcasts'
+                      ? podcastsFeature.podcastsUnreadOnly
+                        ? 'Segna Read'
+                        : 'Segna New'
+                      : /* [PODCASTS-MODULE:END] */ 'Mark All'}
                   </button>
                 </div>
               </motion.div>
@@ -1888,16 +2541,49 @@ export default function App() {
           feeds={feeds}
           articles={articles}
           subreddits={subreddits}
-          redditPosts={redditPosts}
           onAddFeedClick={() => setIsAddFeedOpen(true)}
           onAddSubredditClick={() => setIsAddSubredditOpen(true)}
           onUpdateFeed={handleUpdateFeed}
           onRemoveFeed={handleRemoveFeed}
           onRemoveSubreddit={handleRemoveSubreddit}
           onImportOpmlFeeds={handleImportOpmlFeeds}
-          onImportJsonBackup={handleImportJsonBackup}
           errorLogs={errorLogs}
           onClearErrorLogs={() => setErrorLogs([])}
+          // [PODCASTS-MODULE:BEGIN]
+          extraAddActionSlot={
+            <button
+              onClick={() => podcastsFeature.setIsAddOpen(true)}
+              className="py-3 px-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer shadow-lg shadow-emerald-500/20"
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" /> Podcast
+            </button>
+          }
+          extraImportOptionSlot={
+            <PodcastsImportOptionTile onImportOpml={podcastsFeature.importPodcastsOpml} />
+          }
+          extraExportOptionSlot={
+            <PodcastsExportOptionTile podcasts={podcastsFeature.podcasts} />
+          }
+          extraSubscriptionsSlot={
+            <PodcastsSettingsAccordion
+              podcasts={podcastsFeature.podcasts}
+              episodes={podcastsFeature.episodes}
+              onRemovePodcast={podcastsFeature.removePodcast}
+              onAddPodcast={podcastsFeature.addPodcast}
+              onOpenWebUrl={setWebViewUrl}
+              onSelectEpisode={(ep) => {
+                setIsSettingsOpen(false);
+                setFilter('podcasts');
+                if (podcastsFeature.podcastsUnreadOnly === Boolean(ep.isRead)) {
+                  podcastsFeature.toggleReadFilter();
+                }
+                if (podcastsFeature.selectedEpisodeId !== ep.id) {
+                  podcastsFeature.handleEpisodeClick(ep);
+                }
+              }}
+            />
+          }
+          // [PODCASTS-MODULE:END]
         />
 
         <AddFeedDialog
@@ -1922,22 +2608,38 @@ export default function App() {
           onAddSubreddit={handleAddSubreddit}
         />
 
-        <AnimatePresence>
-          {selectedRedditPost && (
-            <RedditPostReader
-              key="reddit-reader-overlay"
-              post={selectedRedditPost}
-              onClose={() => setSelectedRedditPostId(null)}
-              onImageClick={(url) => setSelectedImageUrl(url)}
-              onOpenWebUrl={(url) => setWebViewUrl(url)}
-              onUpdateStats={handleUpdateRedditStats}
-              onPrev={handlePrevRedditPost}
-              onNext={handleNextRedditPost}
-              hasPrev={hasPrevRedditPost}
-              hasNext={hasNextRedditPost}
-            />
-          )}
-        </AnimatePresence>
+        {/* [PODCASTS-MODULE:BEGIN] */}
+        <PodcastSearchDialog
+          isOpen={podcastsFeature.isAddOpen}
+          isAdding={podcastsFeature.isAdding}
+          addError={podcastsFeature.addError}
+          subscribedPodcasts={podcastsFeature.podcasts}
+          onClose={() => {
+            podcastsFeature.setIsAddOpen(false);
+            podcastsFeature.clearAddError();
+          }}
+          onAddPodcast={podcastsFeature.addPodcast}
+          onOpenWebUrl={setWebViewUrl}
+        />
+        <PodcastDetailModalHost
+          podcastId={openPodcastInfoId}
+          podcasts={podcastsFeature.podcasts}
+          episodes={podcastsFeature.episodes}
+          onClose={() => setOpenPodcastInfoId(null)}
+          onRemovePodcast={podcastsFeature.removePodcast}
+          onAddPodcast={podcastsFeature.addPodcast}
+          onOpenWebUrl={setWebViewUrl}
+          onSelectEpisode={(ep) => {
+            setFilter('podcasts');
+            if (podcastsFeature.podcastsUnreadOnly === Boolean(ep.isRead)) {
+              podcastsFeature.toggleReadFilter();
+            }
+            if (podcastsFeature.selectedEpisodeId !== ep.id) {
+              podcastsFeature.handleEpisodeClick(ep);
+            }
+          }}
+        />
+        {/* [PODCASTS-MODULE:END] */}
 
         <AnimatePresence>
           {webViewUrl && (

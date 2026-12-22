@@ -1,0 +1,638 @@
+import DOMPurify from 'dompurify';
+import { getSafeUrl, proxyFetch } from '../../services/rssEngine';
+import { Podcast, PodcastChapter, PodcastEpisode, PodcastSearchResult } from './types';
+
+export const STORAGE_PODCASTS_KEY = 'flusso2_podcasts_v1';
+export const STORAGE_PODCAST_EPISODES_KEY = 'flusso2_podcast_episodes_v1';
+export const STORAGE_PODCAST_DISMISSED_KEY = 'flusso2_podcast_dismissed_v1';
+
+const MAX_EPISODES_PER_PODCAST = 60;
+
+export function isEpisodeNearlyCompleted(positionSec?: number, durationSec?: number): boolean {
+  if (!durationSec || !Number.isFinite(durationSec) || durationSec <= 0) return false;
+  if (!positionSec || !Number.isFinite(positionSec) || positionSec <= 0) return false;
+  const remaining = durationSec - positionSec;
+  if (durationSec > 30) return remaining < 30;
+  return remaining <= 2;
+}
+
+export function sanitizeShowNotesHtml(html?: string): string {
+  if (!html) return '';
+  return DOMPurify.sanitize(html, {
+    ALLOWED_TAGS: ['p', 'br', 'strong', 'b', 'em', 'i', 'u', 'a', 'ul', 'ol', 'li', 'h3', 'h4', 'blockquote', 'code'],
+    ALLOWED_ATTR: ['href', 'target', 'rel'],
+  });
+}
+
+export function stripHtmlToText(html?: string): string {
+  if (!html) return '';
+  try {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    return (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
+  } catch {
+    return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+}
+
+export function parseDurationToSeconds(raw?: string | null): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+$/.test(trimmed)) {
+    const sec = Number(trimmed);
+    return Number.isFinite(sec) && sec > 0 ? sec : undefined;
+  }
+  const parts = trimmed.split(':').map((p) => Number(p.trim()));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return undefined;
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return undefined;
+}
+
+export function formatDuration(seconds?: number): string {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return '';
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m} min`;
+  return `${total}s`;
+}
+
+export function formatTimecode(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (h > 0) return `${h}:${pad(m)}:${pad(s)}`;
+  return `${pad(m)}:${pad(s)}`;
+}
+
+export function parseTimecodeToSeconds(raw?: string | null): number | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.trim().replace(/,/, '.');
+  if (!cleaned) return undefined;
+  const parts = cleaned.split(':').map((p) => Number(p.trim()));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return undefined;
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 1) return parts[0];
+  return undefined;
+}
+
+function getPodloveChapters(item: Element): PodcastChapter[] {
+  const nodes = item.getElementsByTagName('*');
+  const chapters: PodcastChapter[] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'psc:chapter' || (node.localName === 'chapter' && node.getAttribute('start'))) {
+      const start = parseTimecodeToSeconds(node.getAttribute('start'));
+      const title = (node.getAttribute('title') || '').trim();
+      if (start === undefined || !title) continue;
+      const href = node.getAttribute('href')?.trim();
+      const image = node.getAttribute('image')?.trim();
+      chapters.push({
+        startTime: Math.max(0, start),
+        title,
+        url: href && /^https?:\/\//i.test(href) ? getSafeUrl(href) : undefined,
+        img: image && /^https?:\/\//i.test(image) ? getSafeUrl(image) : undefined,
+      });
+    }
+  }
+  chapters.sort((a, b) => a.startTime - b.startTime);
+  return chapters;
+}
+
+function getPodcastChaptersUrl(item: Element): string | undefined {
+  const nodes = item.getElementsByTagName('*');
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    if (node.tagName.toLowerCase() === 'podcast:chapters' || (node.localName === 'chapters' && node.getAttribute('url'))) {
+      const url = node.getAttribute('url')?.trim();
+      if (url && /^https?:\/\//i.test(url)) return getSafeUrl(url);
+    }
+  }
+  return undefined;
+}
+
+export function parseChaptersFromShowNotes(htmlOrText?: string, durationSec?: number): PodcastChapter[] {
+  if (!htmlOrText) return [];
+  const normalized = htmlOrText
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|li|div|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&#8211;|&ndash;|&#8212;|&mdash;/gi, '-');
+
+  const lines = normalized.split(/\r?\n/);
+  const re = /^\s*(?:[-*•]\s*)?[\[\(]?((?:\d{1,2}:)?\d{1,2}:\d{2})[\]\)]?\s*(?:[-–—:|]\s*)?(.{2,140}?)\s*$/;
+  const parsed: PodcastChapter[] = [];
+  const seen = new Set<number>();
+
+  for (const line of lines) {
+    const match = line.match(re);
+    if (!match) continue;
+    const start = parseTimecodeToSeconds(match[1]);
+    const title = match[2].replace(/\s+/g, ' ').trim();
+    if (start === undefined || !title) continue;
+    if (durationSec && durationSec > 0 && start > durationSec + 5) continue;
+    if (seen.has(Math.floor(start))) continue;
+    seen.add(Math.floor(start));
+    parsed.push({ startTime: Math.floor(start), title });
+  }
+
+  if (parsed.length < 2) return [];
+  parsed.sort((a, b) => a.startTime - b.startTime);
+  return parsed;
+}
+
+export async function fetchPodcastChapters(
+  chaptersUrl: string,
+  signal?: AbortSignal
+): Promise<PodcastChapter[]> {
+  const safe = getSafeUrl(chaptersUrl);
+  if (!safe) return [];
+  const res = await fetch(`/api/podcasts/chapters?url=${encodeURIComponent(safe)}`, { signal });
+  if (!res.ok) return [];
+  const data = await res.json();
+  if (!Array.isArray(data?.chapters)) return [];
+  return data.chapters
+    .filter(
+      (ch: any): ch is PodcastChapter =>
+        typeof ch?.startTime === 'number' &&
+        Number.isFinite(ch.startTime) &&
+        typeof ch?.title === 'string' &&
+        ch.title.trim().length > 0
+    )
+    .map((ch: PodcastChapter) => ({
+      startTime: Math.max(0, ch.startTime),
+      title: ch.title.trim(),
+      url: ch.url ? getSafeUrl(ch.url) || undefined : undefined,
+      img: ch.img ? getSafeUrl(ch.img) || undefined : undefined,
+    }))
+    .sort((a: PodcastChapter, b: PodcastChapter) => a.startTime - b.startTime);
+}
+
+export function stripChapterLinesFromShowNotes(
+  htmlOrText: string | undefined,
+  chapters: PodcastChapter[]
+): string {
+  if (!htmlOrText || chapters.length === 0) return htmlOrText || '';
+  const chapterStarts = new Set(chapters.map((c) => Math.floor(c.startTime)));
+  const timestampLineRe =
+    /^\s*(?:[-*•]\s*)?[\[\(]?((?:\d{1,2}:)?\d{1,2}:\d{2})[\]\)]?\s*(?:[-–—:|]\s*)?(?:.{1,180})?\s*$/;
+  const chapterHeadingRe =
+    /^\s*(?:capitoli|chapters?|timestamps?|indice(?:\s+dei\s+capitoli)?|scaletta|chapter\s+list)\s*[:\-–—]?\s*$/i;
+
+  let strippedAnyChapterLine = false;
+  const shouldStripTextLine = (rawLine: string): boolean => {
+    const plain = stripHtmlToText(rawLine);
+    if (!plain) return false;
+    const match = plain.match(timestampLineRe);
+    if (!match) return false;
+    const sec = parseTimecodeToSeconds(match[1]);
+    if (sec === undefined) return false;
+    // Strip if it matches a known chapter timestamp OR looks like a clear timestamp-chapter line
+    if (chapterStarts.has(Math.floor(sec)) || (plain.length <= 160 && /\S+\s+\S+/.test(plain))) {
+      strippedAnyChapterLine = true;
+      return true;
+    }
+    return false;
+  };
+
+  try {
+    const doc = new DOMParser().parseFromString(htmlOrText, 'text/html');
+
+    // Remove list items that are chapter entries
+    const listItems = Array.from(doc.body.querySelectorAll('li'));
+    for (const li of listItems) {
+      if (shouldStripTextLine(li.textContent || '')) {
+        li.remove();
+      }
+    }
+
+    // Remove empty lists left over
+    for (const list of Array.from(doc.body.querySelectorAll('ul, ol'))) {
+      if ((list.textContent || '').trim() === '' && list.children.length === 0) {
+        list.remove();
+      }
+    }
+
+    // Process paragraphs/divs/blockquotes, splitting on <br>
+    const blocks = Array.from(doc.body.querySelectorAll('p, div, blockquote'));
+    for (const block of blocks) {
+      if (block.querySelector('p, div, ul, ol, blockquote')) continue;
+      const parts = block.innerHTML.split(/<br\s*\/?>/i);
+      const kept = parts.filter((part) => !shouldStripTextLine(part));
+      if (kept.length !== parts.length) {
+        const rejoined = kept
+          .map((p) => p.trim())
+          .filter(Boolean)
+          .join('<br>');
+        if (!stripHtmlToText(rejoined)) {
+          block.remove();
+        } else {
+          block.innerHTML = rejoined;
+        }
+      }
+    }
+
+    // Remove orphaned "Capitoli:" / "Chapters:" headings if chapter lines were removed
+    if (strippedAnyChapterLine) {
+      for (const el of Array.from(doc.body.querySelectorAll('h1, h2, h3, h4, h5, h6, p, div, strong, b'))) {
+        if (el.children.length > 0 && el.tagName !== 'P' && el.tagName !== 'DIV') continue;
+        const text = stripHtmlToText(el.innerHTML);
+        if (chapterHeadingRe.test(text)) {
+          el.remove();
+        }
+      }
+    }
+
+    // Also handle bare text nodes + <br> directly inside <body>
+    const bodyHtml = doc.body.innerHTML;
+    if (!/<(p|div|ul|ol|li|blockquote)\b/i.test(bodyHtml)) {
+      const lines = bodyHtml.split(/<br\s*\/?>|\r?\n/i);
+      const kept = lines.filter((line) => !shouldStripTextLine(line));
+      return kept.join('<br>').trim();
+    }
+
+    return doc.body.innerHTML
+      .replace(/(?:<br\s*\/?>\s*){3,}/gi, '<br><br>')
+      .replace(/^(?:\s*<br\s*\/?>)+|(?:\s*<br\s*\/?>)+$/gi, '')
+      .trim();
+  } catch {
+    return htmlOrText
+      .split(/\r?\n/)
+      .filter((line) => !shouldStripTextLine(line))
+      .join('\n')
+      .trim();
+  }
+}
+
+export function formatEpisodeDate(ts: number): string {
+  const date = new Date(ts);
+  const now = new Date();
+  const isToday =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (isToday) {
+    return new Intl.DateTimeFormat('it-IT', { hour: '2-digit', minute: '2-digit' }).format(date);
+  }
+  return new Intl.DateTimeFormat('it-IT', { day: '2-digit', month: 'short', year: 'numeric' }).format(date);
+}
+
+function getTagText(parent: Element, localNames: string[]): string {
+  for (const name of localNames) {
+    const nodes = parent.getElementsByTagName('*');
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      if (node.parentElement !== parent) continue;
+      if (node.localName === name || node.tagName.toLowerCase() === name.toLowerCase()) {
+        const val = (node.textContent || '').trim();
+        if (val) return val;
+      }
+    }
+  }
+  return '';
+}
+
+function extractFirstImageFromHtml(html?: string): string | undefined {
+  if (!html) return undefined;
+  const match = html.match(/<img\b[^>]*?\bsrc\s*=\s*(['"])(https?:\/\/[^'"]+)\1/i);
+  if (match?.[2]) {
+    return getSafeUrl(match[2].trim()) || undefined;
+  }
+  return undefined;
+}
+
+function getItunesImage(parent: Element): string | undefined {
+  const imageTags = new Set(['itunes:image', 'podcast:images', 'media:content', 'media:thumbnail', 'image']);
+  const readUrlFromNode = (el: Element): string | undefined => {
+    const attr = el.getAttribute('href') || el.getAttribute('url') || el.getAttribute('src');
+    if (attr && /^https?:\/\//i.test(attr.trim())) {
+      return getSafeUrl(attr.trim()) || undefined;
+    }
+    const children = el.children;
+    for (let j = 0; j < children.length; j++) {
+      const child = children[j];
+      if ((child.localName || child.tagName).toLowerCase() === 'url') {
+        const textUrl = child.textContent?.trim();
+        if (textUrl && /^https?:\/\//i.test(textUrl)) {
+          return getSafeUrl(textUrl) || undefined;
+        }
+      }
+    }
+    return undefined;
+  };
+
+  // First pass: direct children (handles <channel>/<itunes:image> and <item>/<itunes:image>)
+  const directChildren = parent.children;
+  for (let i = 0; i < directChildren.length; i++) {
+    const el = directChildren[i];
+    const tag = el.tagName.toLowerCase();
+    const local = (el.localName || '').toLowerCase();
+    if (imageTags.has(tag) || local === 'image' || local === 'images' || local === 'thumbnail') {
+      const hit = readUrlFromNode(el);
+      if (hit) return hit;
+    }
+  }
+
+  // Second pass: nested descendants (e.g. <media:group><media:content .../>)
+  const descendants = parent.getElementsByTagName('*');
+  for (let i = 0; i < descendants.length; i++) {
+    const el = descendants[i];
+    const tag = el.tagName.toLowerCase();
+    const local = (el.localName || '').toLowerCase();
+    if (imageTags.has(tag) || local === 'image' || local === 'images' || local === 'thumbnail') {
+      const isMediaImg =
+        tag === 'media:content'
+          ? !el.getAttribute('type') || /^image\//i.test(el.getAttribute('type') || '') || el.getAttribute('medium') === 'image'
+          : true;
+      if (!isMediaImg) continue;
+      const hit = readUrlFromNode(el);
+      if (hit) return hit;
+    }
+  }
+
+  return undefined;
+}
+
+function stableEpisodeId(podcastId: string, guidOrKey: string): string {
+  let hash = 5381;
+  const input = `${podcastId}::${guidOrKey}`;
+  for (let i = 0; i < input.length; i++) {
+    hash = ((hash << 5) + hash + input.charCodeAt(i)) | 0;
+  }
+  return `pod_ep_${Math.abs(hash).toString(36)}_${input.length}`;
+}
+
+export interface PodcastCategory {
+  id: string;
+  label: string;
+}
+
+export const PODCAST_CATEGORIES: PodcastCategory[] = [
+  { id: '1318', label: 'Tecnologia' },
+  { id: '1489', label: 'Notizie' },
+  { id: '1533', label: 'Scienza' },
+  { id: '1324', label: 'Società' },
+  { id: '1321', label: 'Business' },
+  { id: '1303', label: 'Comedy' },
+  { id: '1487', label: 'Storia' },
+  { id: '1488', label: 'True Crime' },
+  { id: '1545', label: 'Sport' },
+  { id: '1512', label: 'Salute' },
+  { id: '1310', label: 'Musica' },
+  { id: '1309', label: 'Cinema e TV' },
+  { id: '1304', label: 'Educazione' },
+  { id: '1301', label: 'Arte' },
+];
+
+export async function searchPodcasts(
+  query: string,
+  signal?: AbortSignal
+): Promise<{ results: PodcastSearchResult[]; partialError?: string }> {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) return { results: [] };
+
+  const res = await fetch(`/api/podcasts/search?q=${encodeURIComponent(trimmed)}`, { signal });
+  if (!res.ok) {
+    throw new Error(`Ricerca podcast fallita (HTTP ${res.status})`);
+  }
+  const data = await res.json();
+  const results = Array.isArray(data?.results) ? (data.results as PodcastSearchResult[]) : [];
+  const failedSources: string[] = [];
+  if (data?.sources?.apple === 'error') failedSources.push('Apple Podcasts');
+  if (data?.sources?.spreaker === 'error') failedSources.push('Spreaker');
+  return {
+    results,
+    partialError: failedSources.length > 0 && failedSources.length < 2
+      ? `Risultati parziali (${failedSources.join(', ')} non raggiungibile)`
+      : undefined,
+  };
+}
+
+export async function fetchPodcastsByCategory(
+  genreId: string,
+  signal?: AbortSignal
+): Promise<PodcastSearchResult[]> {
+  const res = await fetch(
+    `/api/podcasts/category?genreId=${encodeURIComponent(genreId)}&limit=18`,
+    { signal }
+  );
+  if (!res.ok) {
+    throw new Error(`Impossibile caricare la categoria (HTTP ${res.status})`);
+  }
+  const data = await res.json();
+  return Array.isArray(data?.results) ? (data.results as PodcastSearchResult[]) : [];
+}
+
+export async function fetchRelatedPodcasts(
+  params: { title: string; author?: string; feedUrl?: string; genre?: string },
+  signal?: AbortSignal
+): Promise<PodcastSearchResult[]> {
+  const qs = new URLSearchParams();
+  if (params.title) qs.set('title', params.title);
+  if (params.author) qs.set('author', params.author);
+  if (params.feedUrl) qs.set('feedUrl', params.feedUrl);
+  if (params.genre) qs.set('genre', params.genre);
+  const res = await fetch(`/api/podcasts/related?${qs.toString()}`, { signal });
+  if (!res.ok) return [];
+  const data = await res.json();
+  return Array.isArray(data?.results) ? (data.results as PodcastSearchResult[]) : [];
+}
+
+export function parsePodcastOpml(xml: string): { title: string; feedUrl: string; link?: string }[] {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(xml, 'application/xml');
+  if (doc.querySelector('parsererror')) {
+    throw new Error('File OPML non valido o corrotto.');
+  }
+  const outlines = Array.from(doc.querySelectorAll('outline[xmlUrl], outline[xmlurl]'));
+  const results: { title: string; feedUrl: string; link?: string }[] = [];
+  const seen = new Set<string>();
+
+  for (const el of outlines) {
+    const rawXml = (el.getAttribute('xmlUrl') || el.getAttribute('xmlurl') || '').trim();
+    if (!rawXml || !/^https?:\/\//i.test(rawXml)) continue;
+    const key = rawXml.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const title = (el.getAttribute('title') || el.getAttribute('text') || rawXml).trim();
+    const link = (el.getAttribute('htmlUrl') || el.getAttribute('htmlurl') || '').trim() || undefined;
+    results.push({ title, feedUrl: rawXml, link });
+  }
+  return results;
+}
+
+export function exportPodcastOpml(podcasts: Podcast[]): string {
+  const escapeXml = (s: string) =>
+    (s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+
+  const outlines = [...podcasts]
+    .sort((a, b) => a.title.localeCompare(b.title))
+    .map(
+      (p) =>
+        `    <outline type="rss" text="${escapeXml(p.title)}" title="${escapeXml(p.title)}" xmlUrl="${escapeXml(p.feedUrl)}" htmlUrl="${escapeXml(p.websiteUrl || p.feedUrl)}" />`
+    )
+    .join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<opml version="1.0">
+  <head>
+    <title>Flusso2 Podcasts</title>
+  </head>
+  <body>
+${outlines}
+  </body>
+</opml>`;
+}
+
+export function parsePodcastRss(
+  xmlString: string,
+  feedUrl: string,
+  existingPodcast?: Partial<Podcast>
+): { podcast: Podcast; episodes: PodcastEpisode[] } {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(xmlString, 'application/xml');
+  const parseErr = doc.querySelector('parsererror');
+  if (parseErr) {
+    throw new Error('Feed XML del podcast non valido.');
+  }
+
+  const channel = doc.querySelector('channel') || doc.documentElement;
+  if (!channel) {
+    throw new Error('Struttura RSS del podcast mancante.');
+  }
+
+  const podcastId = existingPodcast?.id || crypto.randomUUID();
+  const title = getTagText(channel, ['title']) || existingPodcast?.title || 'Podcast';
+  const author =
+    getTagText(channel, ['itunes:author', 'author', 'managingEditor']) || existingPodcast?.author || '';
+  const description = stripHtmlToText(
+    getTagText(channel, ['itunes:summary', 'description', 'subtitle']) || existingPodcast?.description || ''
+  );
+  const websiteUrl = getSafeUrl(getTagText(channel, ['link']) || existingPodcast?.websiteUrl || '');
+  const freshChannelArt = getItunesImage(channel);
+  // Keep cached podcast cover if already stored; otherwise populate from feed
+  const artworkUrl = (existingPodcast?.artworkUrl && getSafeUrl(existingPodcast.artworkUrl)) || freshChannelArt;
+
+  const podcast: Podcast = {
+    id: podcastId,
+    title,
+    author,
+    feedUrl,
+    websiteUrl: websiteUrl || undefined,
+    artworkUrl,
+    description: description || undefined,
+    source: existingPodcast?.source || 'rss',
+    lastFetched: Date.now(),
+    lastRefreshStatus: 'success',
+    error: undefined,
+    etag: existingPodcast?.etag,
+    lastModified: existingPodcast?.lastModified,
+  };
+
+  const items = Array.from(channel.getElementsByTagName('item')).slice(0, MAX_EPISODES_PER_PODCAST);
+  const episodes: PodcastEpisode[] = [];
+  const seenIds = new Set<string>();
+
+  for (const item of items) {
+    const epTitle = getTagText(item, ['title']);
+    if (!epTitle) continue;
+
+    const enclosure = item.getElementsByTagName('enclosure')[0];
+    const audioRaw = enclosure?.getAttribute('url')?.trim() || '';
+    const audioUrl = audioRaw && /^https?:\/\//i.test(audioRaw) ? getSafeUrl(audioRaw) : undefined;
+
+    const guid = getTagText(item, ['guid']) || audioUrl || `${epTitle}-${getTagText(item, ['pubDate'])}`;
+    const id = stableEpisodeId(podcastId, guid);
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    const rawHtml = getTagText(item, ['content:encoded', 'description', 'itunes:summary']);
+    const showNotesHtml = rawHtml ? sanitizeShowNotesHtml(rawHtml) : undefined;
+    const descriptionText = stripHtmlToText(rawHtml);
+
+    const rawDate = getTagText(item, ['pubDate', 'published', 'dc:date']);
+    const parsedTime = rawDate ? Date.parse(rawDate) : NaN;
+    const pubDate = Number.isFinite(parsedTime) ? parsedTime : Date.now();
+
+    const durationSec = parseDurationToSeconds(getTagText(item, ['itunes:duration', 'duration']));
+    const epArt = getItunesImage(item) || extractFirstImageFromHtml(rawHtml) || freshChannelArt || artworkUrl;
+    const episodeUrl = getSafeUrl(getTagText(item, ['link']) || websiteUrl || '');
+    const epNumRaw = Number(getTagText(item, ['itunes:episode']));
+    const seasonNumRaw = Number(getTagText(item, ['itunes:season']));
+    const chaptersUrl = getPodcastChaptersUrl(item);
+    const podloveChapters = getPodloveChapters(item);
+    const chapters =
+      podloveChapters.length > 0
+        ? podloveChapters
+        : parseChaptersFromShowNotes(rawHtml || descriptionText, durationSec);
+
+    episodes.push({
+      id,
+      podcastId,
+      podcastTitle: title,
+      title: epTitle,
+      description: descriptionText,
+      showNotesHtml,
+      pubDate,
+      audioUrl,
+      durationSec,
+      artworkUrl: epArt,
+      episodeUrl: episodeUrl || undefined,
+      episodeNumber: Number.isFinite(epNumRaw) && epNumRaw > 0 ? epNumRaw : undefined,
+      seasonNumber: Number.isFinite(seasonNumRaw) && seasonNumRaw > 0 ? seasonNumRaw : undefined,
+      chaptersUrl: chaptersUrl || undefined,
+      chapters: chapters.length > 0 ? chapters : undefined,
+      isRead: 0,
+      isFavorite: 0,
+    });
+  }
+
+  episodes.sort((a, b) => b.pubDate - a.pubDate);
+  return { podcast, episodes };
+}
+
+export async function fetchPodcastFeed(
+  feedUrl: string,
+  meta?: Partial<Podcast>,
+  signal?: AbortSignal
+): Promise<{ podcast: Podcast; episodes: PodcastEpisode[]; notModified?: boolean }> {
+  const res = await proxyFetch(
+    feedUrl,
+    meta?.etag,
+    meta?.lastModified,
+    signal
+  );
+  if (res.notModified) {
+    return {
+      podcast: {
+        ...(meta as Podcast),
+        feedUrl,
+        lastFetched: Date.now(),
+        lastRefreshStatus: 'success',
+        error: undefined,
+      },
+      episodes: [],
+      notModified: true,
+    };
+  }
+  const parsed = parsePodcastRss(res.body, feedUrl, {
+    ...meta,
+    etag: res.etag,
+    lastModified: res.lastModified,
+  });
+  return parsed;
+}

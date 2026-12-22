@@ -39,10 +39,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
@@ -73,6 +71,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -109,7 +108,21 @@ import com.flusso.app.ui.model.FlussoSection
 import com.flusso.app.ui.theme.FlussoColors
 import com.flusso.app.ui.viewmodel.FlussoViewModel
 import androidx.compose.ui.unit.IntOffset
+import com.flusso.app.data.repository.RedditComment
 import com.flusso.app.util.ImagePreloader
+// [PODCASTS-MODULE:BEGIN]
+import com.flusso.app.features.podcasts.ui.PodcastColors
+import com.flusso.app.features.podcasts.ui.PodcastDetailDialogHost
+import com.flusso.app.features.podcasts.ui.PodcastEpisodeCard
+import com.flusso.app.features.podcasts.ui.PodcastMiniPlayer
+import com.flusso.app.features.podcasts.ui.PodcastSearchDialog
+import com.flusso.app.features.podcasts.ui.PodcastViewModel
+import com.flusso.app.features.podcasts.ui.PodcastsExportOptionTile
+import com.flusso.app.features.podcasts.ui.PodcastsImportOptionTile
+import com.flusso.app.features.podcasts.ui.PodcastsSection
+import com.flusso.app.features.podcasts.ui.PodcastsSettingsAccordion
+// [PODCASTS-MODULE:END]
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -120,9 +133,15 @@ import kotlin.math.roundToInt
 @Composable
 fun MainShellScreen(
     viewModel: FlussoViewModel = viewModel(),
+    // [PODCASTS-MODULE:BEGIN]
+    podcastViewModel: PodcastViewModel = viewModel(),
+    // [PODCASTS-MODULE:END]
     onExitApp: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    // [PODCASTS-MODULE:BEGIN]
+    val podcastUiState by podcastViewModel.uiState.collectAsStateWithLifecycle()
+    // [PODCASTS-MODULE:END]
     val pagerState = rememberPagerState(
         initialPage = FlussoSection.INBOX.index,
         pageCount = { FlussoSection.entries.size }
@@ -131,11 +150,17 @@ fun MainShellScreen(
 
     val savedListState = rememberLazyListState()
     val inboxListState = rememberLazyListState()
+    // [PODCASTS-MODULE:BEGIN]
+    val podcastsListState = rememberLazyListState()
+    // [PODCASTS-MODULE:END]
     val redditListState = rememberLazyListState()
 
     val activeListState = when (uiState.activeSection) {
         FlussoSection.SAVED -> savedListState
         FlussoSection.INBOX -> inboxListState
+        // [PODCASTS-MODULE:BEGIN]
+        FlussoSection.PODCASTS -> podcastsListState
+        // [PODCASTS-MODULE:END]
         FlussoSection.REDDIT -> redditListState
     }
 
@@ -170,7 +195,7 @@ fun MainShellScreen(
 
     // Always start at the top and restore the floating bottom bar when opening a section or switching Unread/All
     var hasInitializedSection by remember { mutableStateOf(false) }
-    LaunchedEffect(uiState.activeSection, uiState.isSettingsOpen, uiState.inboxUnreadOnly) {
+    LaunchedEffect(uiState.activeSection, uiState.isSettingsOpen, uiState.inboxUnreadOnly, /* [PODCASTS-MODULE:BEGIN] */ podcastUiState.unreadOnly /* [PODCASTS-MODULE:END] */) {
         if (!uiState.isSettingsOpen) {
             bottomBarVisible = true
             lastFirstVisibleItemIndex = 0
@@ -179,15 +204,24 @@ fun MainShellScreen(
                 hasInitializedSection = true
                 return@LaunchedEffect
             }
+            // [PODCASTS-MODULE:BEGIN]
+            podcastViewModel.closeEpisode()
+            // [PODCASTS-MODULE:END]
             when (uiState.activeSection) {
                 FlussoSection.SAVED -> savedListState.scrollToItem(0)
                 FlussoSection.INBOX -> inboxListState.scrollToItem(0)
+                // [PODCASTS-MODULE:BEGIN]
+                FlussoSection.PODCASTS -> podcastsListState.scrollToItem(0)
+                // [PODCASTS-MODULE:END]
                 FlussoSection.REDDIT -> redditListState.scrollToItem(0)
             }
         }
     }
 
     var lastExpandedArticleId by remember { mutableStateOf<String?>(null) }
+    var skipArticleRestoreScroll by remember { mutableStateOf(false) }
+    var autoCollapsedArticleId by remember { mutableStateOf<String?>(null) }
+    var articleExpandedAtMs by remember { mutableStateOf(0L) }
     LaunchedEffect(uiState.selectedArticle?.id) {
         val currentId = uiState.selectedArticle?.id
         val state = when (uiState.activeSection) {
@@ -203,6 +237,7 @@ fun MainShellScreen(
         if (currentId != null) {
             val wasSwitching = lastExpandedArticleId != null && lastExpandedArticleId != currentId
             lastExpandedArticleId = currentId
+            articleExpandedAtMs = System.currentTimeMillis()
             bottomBarVisible = true
             val idx = articles.indexOfFirst { it.id == currentId }
             if (idx >= 0) {
@@ -218,24 +253,215 @@ fun MainShellScreen(
         } else if (lastExpandedArticleId != null) {
             val prevId = lastExpandedArticleId
             lastExpandedArticleId = null
-            bottomBarVisible = true
-            val idx = articles.indexOfFirst { it.id == prevId }
-            if (idx >= 0) {
-                state.scrollToItem(idx, 0)
+            if (skipArticleRestoreScroll) {
+                skipArticleRestoreScroll = false
+            } else {
+                bottomBarVisible = true
+                val idx = articles.indexOfFirst { it.id == prevId }
+                if (idx >= 0) {
+                    state.scrollToItem(idx, 0)
+                }
             }
         }
     }
 
     var lastSelectedRedditPostId by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(uiState.selectedRedditPost) {
-        if (uiState.selectedRedditPost != null) {
-            lastSelectedRedditPostId = uiState.selectedRedditPost?.id
-        } else if (lastSelectedRedditPostId != null) {
-            val id = lastSelectedRedditPostId
-            lastSelectedRedditPostId = null
-            val idx = uiState.redditPosts.indexOfFirst { it.id == id }
+    var skipRedditRestoreScroll by remember { mutableStateOf(false) }
+    var autoCollapsedRedditId by remember { mutableStateOf<String?>(null) }
+    var redditExpandedAtMs by remember { mutableStateOf(0L) }
+    LaunchedEffect(uiState.selectedRedditPost?.id) {
+        val currentId = uiState.selectedRedditPost?.id
+        if (currentId != null) {
+            val wasSwitching = lastSelectedRedditPostId != null && lastSelectedRedditPostId != currentId
+            lastSelectedRedditPostId = currentId
+            redditExpandedAtMs = System.currentTimeMillis()
+            bottomBarVisible = true
+            val idx = uiState.redditPosts.indexOfFirst { it.id == currentId }
             if (idx >= 0) {
-                redditListState.animateScrollToItem(idx)
+                delay(if (wasSwitching) 36L else 60L)
+                redditListState.animateScrollToItem(idx, 0)
+                if (wasSwitching) {
+                    delay(140L)
+                    if (redditListState.firstVisibleItemIndex != idx || redditListState.firstVisibleItemScrollOffset != 0) {
+                        redditListState.animateScrollToItem(idx, 0)
+                    }
+                }
+            }
+        } else if (lastSelectedRedditPostId != null) {
+            val prevId = lastSelectedRedditPostId
+            lastSelectedRedditPostId = null
+            if (skipRedditRestoreScroll) {
+                skipRedditRestoreScroll = false
+            } else {
+                bottomBarVisible = true
+                val idx = uiState.redditPosts.indexOfFirst { it.id == prevId }
+                if (idx >= 0) {
+                    redditListState.scrollToItem(idx, 0)
+                }
+            }
+        }
+    }
+
+    // [PODCASTS-MODULE:BEGIN]
+    LaunchedEffect(uiState.searchQuery) {
+        podcastViewModel.setSearchQuery(uiState.searchQuery)
+    }
+
+    var lastExpandedPodcastEpId by remember { mutableStateOf<String?>(null) }
+    var skipPodcastRestoreScroll by remember { mutableStateOf(false) }
+    var autoCollapsedPodcastEpId by remember { mutableStateOf<String?>(null) }
+    var openedPodcastInfoId by remember { mutableStateOf<String?>(null) }
+    var podcastExpandedAtMs by remember { mutableStateOf(0L) }
+    LaunchedEffect(podcastUiState.selectedEpisodeId) {
+        val currentId = podcastUiState.selectedEpisodeId
+        if (currentId != null) {
+            val wasSwitching = lastExpandedPodcastEpId != null && lastExpandedPodcastEpId != currentId
+            lastExpandedPodcastEpId = currentId
+            podcastExpandedAtMs = System.currentTimeMillis()
+            bottomBarVisible = true
+            val idx = podcastUiState.visibleEpisodes.indexOfFirst { it.id == currentId }
+            if (idx >= 0 && uiState.activeSection == FlussoSection.PODCASTS) {
+                delay(if (wasSwitching) 36L else 60L)
+                podcastsListState.animateScrollToItem(idx, 0)
+            }
+        } else if (lastExpandedPodcastEpId != null) {
+            val prevId = lastExpandedPodcastEpId
+            lastExpandedPodcastEpId = null
+            if (skipPodcastRestoreScroll) {
+                skipPodcastRestoreScroll = false
+            } else {
+                bottomBarVisible = true
+                val idx = podcastUiState.visibleEpisodes.indexOfFirst { it.id == prevId }
+                if (idx >= 0 && uiState.activeSection == FlussoSection.PODCASTS) {
+                    podcastsListState.scrollToItem(idx, 0)
+                }
+            }
+        }
+    }
+
+    // Transparent scroll-anchored auto-collapse for expanded podcast episode past top edge
+    LaunchedEffect(podcastUiState.selectedEpisodeId, uiState.activeSection) {
+        val openId = podcastUiState.selectedEpisodeId ?: return@LaunchedEffect
+        val listState = when (uiState.activeSection) {
+            FlussoSection.SAVED -> savedListState
+            FlussoSection.PODCASTS -> podcastsListState
+            else -> return@LaunchedEffect
+        }
+        val openKey: Any = if (uiState.activeSection == FlussoSection.SAVED) "saved_pod_$openId" else openId
+        snapshotFlow {
+            Triple(
+                listState.isScrollInProgress,
+                listState.firstVisibleItemIndex,
+                listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == openKey }
+            )
+        }.collect { (scrolling, firstIdx, itemInfo) ->
+            if (!scrolling || System.currentTimeMillis() - podcastExpandedAtMs < 600L) return@collect
+            val layout = listState.layoutInfo
+            val passedTop = when {
+                itemInfo != null -> itemInfo.offset + itemInfo.size <= layout.viewportStartOffset
+                else -> {
+                    val targetIdx = if (uiState.activeSection == FlussoSection.SAVED) {
+                        val podIdx = podcastUiState.savedEpisodes.indexOfFirst { it.id == openId }
+                        if (podIdx >= 0) uiState.savedArticles.size + podIdx else -1
+                    } else {
+                        podcastUiState.visibleEpisodes.indexOfFirst { it.id == openId }
+                    }
+                    targetIdx >= 0 && targetIdx < firstIdx
+                }
+            }
+            if (passedTop) {
+                val anchor = layout.visibleItemsInfo.firstOrNull { it.key != openKey }
+                val anchorIdx = anchor?.index
+                val anchorOffset = anchor?.let { (layout.viewportStartOffset - it.offset).coerceAtLeast(0) } ?: 0
+                autoCollapsedPodcastEpId = openId
+                skipPodcastRestoreScroll = true
+                podcastViewModel.closeEpisode()
+                if (anchorIdx != null && anchorIdx >= 0) {
+                    withFrameNanos { }
+                    listState.scrollToItem(anchorIdx, anchorOffset)
+                }
+                withFrameNanos { }
+                autoCollapsedPodcastEpId = null
+            }
+        }
+    }
+    // [PODCASTS-MODULE:END]
+
+    // Transparent scroll-anchored auto-collapse for expanded article past top edge (Inbox & Saved)
+    LaunchedEffect(uiState.selectedArticle?.id, uiState.activeSection) {
+        val openId = uiState.selectedArticle?.id ?: return@LaunchedEffect
+        val listState = when (uiState.activeSection) {
+            FlussoSection.SAVED -> savedListState
+            FlussoSection.INBOX -> inboxListState
+            else -> return@LaunchedEffect
+        }
+        snapshotFlow {
+            Triple(
+                listState.isScrollInProgress,
+                listState.firstVisibleItemIndex,
+                listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == openId }
+            )
+        }.collect { (scrolling, firstIdx, itemInfo) ->
+            if (!scrolling || System.currentTimeMillis() - articleExpandedAtMs < 600L) return@collect
+            val layout = listState.layoutInfo
+            val passedTop = when {
+                itemInfo != null -> itemInfo.offset + itemInfo.size <= layout.viewportStartOffset
+                else -> {
+                    val list = if (uiState.activeSection == FlussoSection.SAVED) uiState.savedArticles else uiState.inboxArticles
+                    val targetIdx = list.indexOfFirst { it.id == openId }
+                    targetIdx >= 0 && targetIdx < firstIdx
+                }
+            }
+            if (passedTop) {
+                val anchor = layout.visibleItemsInfo.firstOrNull { it.key != openId }
+                val anchorIdx = anchor?.index
+                val anchorOffset = anchor?.let { (layout.viewportStartOffset - it.offset).coerceAtLeast(0) } ?: 0
+                autoCollapsedArticleId = openId
+                skipArticleRestoreScroll = true
+                viewModel.closeArticle()
+                if (anchorIdx != null && anchorIdx >= 0) {
+                    withFrameNanos { }
+                    listState.scrollToItem(anchorIdx, anchorOffset)
+                }
+                withFrameNanos { }
+                autoCollapsedArticleId = null
+            }
+        }
+    }
+
+    // Transparent scroll-anchored auto-collapse for expanded Reddit post past top edge
+    LaunchedEffect(uiState.selectedRedditPost?.id, uiState.activeSection) {
+        val openId = uiState.selectedRedditPost?.id ?: return@LaunchedEffect
+        if (uiState.activeSection != FlussoSection.REDDIT) return@LaunchedEffect
+        snapshotFlow {
+            Triple(
+                redditListState.isScrollInProgress,
+                redditListState.firstVisibleItemIndex,
+                redditListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == openId }
+            )
+        }.collect { (scrolling, firstIdx, itemInfo) ->
+            if (!scrolling || System.currentTimeMillis() - redditExpandedAtMs < 600L) return@collect
+            val layout = redditListState.layoutInfo
+            val passedTop = when {
+                itemInfo != null -> itemInfo.offset + itemInfo.size <= layout.viewportStartOffset
+                else -> {
+                    val targetIdx = uiState.redditPosts.indexOfFirst { it.id == openId }
+                    targetIdx >= 0 && targetIdx < firstIdx
+                }
+            }
+            if (passedTop) {
+                val anchor = layout.visibleItemsInfo.firstOrNull { it.key != openId }
+                val anchorIdx = anchor?.index
+                val anchorOffset = anchor?.let { (layout.viewportStartOffset - it.offset).coerceAtLeast(0) } ?: 0
+                autoCollapsedRedditId = openId
+                skipRedditRestoreScroll = true
+                viewModel.closeRedditPost()
+                if (anchorIdx != null && anchorIdx >= 0) {
+                    withFrameNanos { }
+                    redditListState.scrollToItem(anchorIdx, anchorOffset)
+                }
+                withFrameNanos { }
+                autoCollapsedRedditId = null
             }
         }
     }
@@ -257,12 +483,14 @@ fun MainShellScreen(
         wasRedditRefreshing = uiState.isRedditRefreshing
     }
 
-    // Mark visible & scrolled-past Inbox articles as read after 2 seconds dwell time (sticky until leaving section)
+    // Mark Inbox articles as read immediately once scrolled past the top edge,
+    // or after 3 continuous seconds visible on screen (sticky in Unread until leaving section).
     val latestInboxArticles by rememberUpdatedState(uiState.inboxArticles)
     LaunchedEffect(inboxListState, uiState.activeSection, uiState.inboxUnreadOnly) {
         if (uiState.activeSection != FlussoSection.INBOX) return@LaunchedEffect
         var userHasScrolled = false
         val markedInSession = HashSet<String>()
+        var dwellJob: Job? = null
         snapshotFlow {
             val info = inboxListState.layoutInfo
             val firstIdx = inboxListState.firstVisibleItemIndex
@@ -270,23 +498,46 @@ fun MainShellScreen(
             val lastVisibleIdx = info.visibleItemsInfo.lastOrNull()?.index ?: -1
             Triple(firstIdx, firstOffset, lastVisibleIdx)
         }.collect { (firstIdx, firstOffset, lastVisibleIdx) ->
-            if (firstIdx > 0 || firstOffset > 24) {
+            if (firstIdx > 0 || firstOffset > 8) {
                 userHasScrolled = true
             }
+            val articles = latestInboxArticles
+            if (articles.isEmpty()) return@collect
+
+            // Immediate mark-as-read for cards completely scrolled past the top edge
+            if (firstIdx > 0) {
+                val topPassedLimit = (firstIdx - 1).coerceAtMost(articles.lastIndex)
+                val passedTop = ArrayList<String>()
+                for (i in 0..topPassedLimit) {
+                    val art = articles[i]
+                    if (!art.isRead && markedInSession.add(art.id)) {
+                        passedTop.add(art.id)
+                    }
+                }
+                if (passedTop.isNotEmpty()) {
+                    viewModel.markVisibleArticlesAsRead(passedTop)
+                }
+            }
+
+            // 3-second dwell timer for unread cards currently visible on screen
+            dwellJob?.cancel()
             if (userHasScrolled && lastVisibleIdx >= 0) {
-                delay(2000L)
-                val articles = latestInboxArticles
-                if (articles.isNotEmpty()) {
-                    val limit = lastVisibleIdx.coerceAtMost(articles.lastIndex)
-                    val toMark = ArrayList<String>()
-                    for (i in 0..limit) {
-                        val art = articles[i]
+                val startIdx = firstIdx.coerceAtLeast(0)
+                val endIdx = lastVisibleIdx.coerceAtMost(articles.lastIndex)
+                dwellJob = launch {
+                    delay(3000L)
+                    val currentArticles = latestInboxArticles
+                    if (currentArticles.isEmpty()) return@launch
+                    val limit = endIdx.coerceAtMost(currentArticles.lastIndex)
+                    val visibleUnread = ArrayList<String>()
+                    for (i in startIdx..limit) {
+                        val art = currentArticles[i]
                         if (!art.isRead && markedInSession.add(art.id)) {
-                            toMark.add(art.id)
+                            visibleUnread.add(art.id)
                         }
                     }
-                    if (toMark.isNotEmpty()) {
-                        viewModel.markVisibleArticlesAsRead(toMark)
+                    if (visibleUnread.isNotEmpty()) {
+                        viewModel.markVisibleArticlesAsRead(visibleUnread)
                     }
                 }
             }
@@ -296,6 +547,10 @@ fun MainShellScreen(
     BackHandler {
         when {
             uiState.selectedImageUrl != null -> viewModel.closeImageViewer()
+            // [PODCASTS-MODULE:BEGIN]
+            podcastUiState.isSearchDialogOpen -> podcastViewModel.setSearchDialogOpen(false)
+            podcastUiState.selectedEpisodeId != null -> podcastViewModel.closeEpisode()
+            // [PODCASTS-MODULE:END]
             uiState.selectedRedditPost != null -> viewModel.closeRedditPost()
             uiState.selectedArticle != null -> viewModel.closeArticle()
             uiState.isAddSubredditDialogOpen -> viewModel.setAddSubredditDialogOpen(false)
@@ -323,17 +578,20 @@ fun MainShellScreen(
         }
     }
 
-    // Background preload of offscreen article & Reddit post images via Coil 3
-    LaunchedEffect(uiState.activeSection, uiState.inboxArticles, uiState.savedArticles, uiState.redditPosts) {
+    // Background preload of offscreen article, podcast & Reddit post images via Coil 3
+    LaunchedEffect(uiState.activeSection, uiState.inboxArticles, uiState.savedArticles, uiState.redditPosts, /* [PODCASTS-MODULE:BEGIN] */ podcastUiState.visibleEpisodes /* [PODCASTS-MODULE:END] */) {
         val activeUrls = when (uiState.activeSection) {
             FlussoSection.SAVED -> uiState.savedArticles.take(24).map { it.imageUrl }
+            // [PODCASTS-MODULE:BEGIN]
+            FlussoSection.PODCASTS -> podcastUiState.visibleEpisodes.take(24).map { it.artworkUrl }
+            // [PODCASTS-MODULE:END]
             FlussoSection.REDDIT -> uiState.redditPosts.take(24).map { it.imageUrl }
             FlussoSection.INBOX -> uiState.inboxArticles.take(24).map { it.imageUrl }
         }
         ImagePreloader.prefetchUrls(context, activeUrls, limit = 24)
     }
 
-    LaunchedEffect(activeListState, uiState.activeSection, uiState.inboxArticles, uiState.savedArticles, uiState.redditPosts) {
+    LaunchedEffect(activeListState, uiState.activeSection, uiState.inboxArticles, uiState.savedArticles, uiState.redditPosts, /* [PODCASTS-MODULE:BEGIN] */ podcastUiState.visibleEpisodes /* [PODCASTS-MODULE:END] */) {
         snapshotFlow { activeListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
             .collect { lastVisible ->
                 val urls = when (uiState.activeSection) {
@@ -341,6 +599,12 @@ fun MainShellScreen(
                         .drop((lastVisible + 1).coerceAtLeast(0))
                         .take(12)
                         .map { it.imageUrl }
+                    // [PODCASTS-MODULE:BEGIN]
+                    FlussoSection.PODCASTS -> podcastUiState.visibleEpisodes
+                        .drop((lastVisible + 1).coerceAtLeast(0))
+                        .take(12)
+                        .map { it.artworkUrl }
+                    // [PODCASTS-MODULE:END]
                     FlussoSection.REDDIT -> uiState.redditPosts
                         .drop((lastVisible + 1).coerceAtLeast(0))
                         .take(12)
@@ -360,6 +624,9 @@ fun MainShellScreen(
         targetValue = when (uiState.activeSection) {
             FlussoSection.SAVED -> FlussoColors.SavedBg
             FlussoSection.INBOX -> FlussoColors.InboxBg
+            // [PODCASTS-MODULE:BEGIN]
+            FlussoSection.PODCASTS -> PodcastColors.Bg
+            // [PODCASTS-MODULE:END]
             FlussoSection.REDDIT -> FlussoColors.RedditBg
         },
         animationSpec = tween(durationMillis = 450),
@@ -369,7 +636,10 @@ fun MainShellScreen(
     val hasModalOverlay = uiState.isSettingsOpen ||
         uiState.isMarkAllDialogOpen ||
         uiState.isAddFeedDialogOpen ||
-        uiState.isAddSubredditDialogOpen
+        uiState.isAddSubredditDialogOpen ||
+        // [PODCASTS-MODULE:BEGIN]
+        podcastUiState.isSearchDialogOpen
+        // [PODCASTS-MODULE:END]
     val modalBlurModifier = if (hasModalOverlay && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         Modifier.blur(16.dp)
     } else {
@@ -391,7 +661,7 @@ fun MainShellScreen(
             Box(modifier = Modifier.fillMaxSize()) {
             HorizontalPager(
                 state = pagerState,
-                userScrollEnabled = uiState.selectedRedditPost == null && uiState.selectedImageUrl == null,
+                userScrollEnabled = uiState.selectedImageUrl == null,
                 modifier = Modifier.fillMaxSize()
             ) { pageIndex ->
                 val section = FlussoSection.fromIndex(pageIndex)
@@ -401,6 +671,9 @@ fun MainShellScreen(
                 val sectionPageBg = when (section) {
                     FlussoSection.SAVED -> FlussoColors.SavedBg.copy(alpha = 0.72f)
                     FlussoSection.INBOX -> FlussoColors.InboxBg.copy(alpha = 0.72f)
+                    // [PODCASTS-MODULE:BEGIN]
+                    FlussoSection.PODCASTS -> PodcastColors.Bg.copy(alpha = 0.72f)
+                    // [PODCASTS-MODULE:END]
                     FlussoSection.REDDIT -> FlussoColors.RedditBg.copy(alpha = 0.72f)
                 }
 
@@ -419,28 +692,70 @@ fun MainShellScreen(
 
                     when (section) {
                         FlussoSection.SAVED -> {
-                            ArticleSectionList(
-                                listState = savedListState,
-                                articles = uiState.savedArticles,
-                                feedsMap = feedsMap,
-                                isSavedSection = true,
-                                topContentPadding = topHeaderPaddingDp,
-                                selectedArticleId = uiState.selectedArticle?.id,
-                                readerContent = uiState.readerContent,
-                                isReaderLoading = uiState.isReaderLoading,
-                                onArticleClick = viewModel::toggleArticle,
-                                onCollapseArticle = viewModel::closeArticle,
-                                onToggleFavorite = viewModel::toggleFavorite,
-                                onImageClick = viewModel::openImageViewer,
-                                emptyContent = {
-                                    EmptySectionPlaceholder(
-                                        icon = Icons.Rounded.StarOutline,
-                                        iconTint = FlussoColors.SavedAmber.copy(alpha = 0.45f),
-                                        title = "No favorites yet",
-                                        subtitle = "Tieni premuto su un articolo per salvarlo nei preferiti."
-                                    )
-                                }
-                            )
+                            // [PODCASTS-MODULE:BEGIN]
+                            val savedPodEps = podcastUiState.savedEpisodes
+                            // [PODCASTS-MODULE:END]
+                            if (uiState.savedArticles.isEmpty() && /* [PODCASTS-MODULE:BEGIN] */ savedPodEps.isEmpty() /* [PODCASTS-MODULE:END] */) {
+                                EmptySectionPlaceholder(
+                                    icon = Icons.Rounded.StarOutline,
+                                    iconTint = FlussoColors.SavedAmber.copy(alpha = 0.45f),
+                                    title = "No favorites yet",
+                                    subtitle = "Tieni premuto su un articolo o episodio per salvarlo nei preferiti."
+                                )
+                            } else {
+                                ArticleSectionList(
+                                    listState = savedListState,
+                                    articles = uiState.savedArticles,
+                                    feedsMap = feedsMap,
+                                    isSavedSection = true,
+                                    topContentPadding = topHeaderPaddingDp,
+                                    bottomContentPadding = /* [PODCASTS-MODULE:BEGIN] */ if (podcastUiState.activeEpisode != null && !uiState.isSettingsOpen && uiState.selectedImageUrl == null) 188.dp else /* [PODCASTS-MODULE:END] */ 104.dp,
+                                    selectedArticleId = uiState.selectedArticle?.id,
+                                    autoCollapsedArticleId = autoCollapsedArticleId,
+                                    readerContent = uiState.readerContent,
+                                    isReaderLoading = uiState.isReaderLoading,
+                                    onArticleClick = viewModel::toggleArticle,
+                                    onCollapseArticle = viewModel::closeArticle,
+                                    onToggleFavorite = viewModel::toggleFavorite,
+                                    onImageClick = viewModel::openImageViewer,
+                                    // [PODCASTS-MODULE:BEGIN]
+                                    trailingItems = {
+                                        items(savedPodEps, key = { "saved_pod_${it.id}" }, contentType = { "podcast_episode" }) { ep ->
+                                            val isExp = podcastUiState.selectedEpisodeId == ep.id
+                                            Box(
+                                                modifier = if (isExp) Modifier else Modifier.scrollFadeItem(
+                                                    listState = savedListState,
+                                                    itemKey = "saved_pod_${ep.id}"
+                                                )
+                                            ) {
+                                                PodcastEpisodeCard(
+                                                    episode = ep,
+                                                    isSavedSection = true,
+                                                    isExpanded = isExp,
+                                                    instantCollapse = (podcastUiState.selectedEpisodeId != null && !isExp) || autoCollapsedPodcastEpId == ep.id,
+                                                    onClick = { podcastViewModel.toggleEpisode(ep) },
+                                                    onCollapse = podcastViewModel::closeEpisode,
+                                                    onToggleFavorite = { podcastViewModel.toggleFavorite(ep) },
+                                                    onImageClick = viewModel::openImageViewer,
+                                                    playback = podcastUiState.playback,
+                                                    isLoadingChapters = podcastUiState.loadingChaptersId == ep.id,
+                                                    onEnsureChapters = { podcastViewModel.ensureChaptersLoaded(ep) },
+                                                    onTogglePlay = { podcastViewModel.togglePlayEpisode(ep) },
+                                                    onSeek = { sec -> podcastViewModel.seekTo(sec, ep) },
+                                                    onSkip = { delta -> podcastViewModel.skipBy(delta, ep) },
+                                                    onJumpToChapter = { sec -> podcastViewModel.jumpToChapter(ep, sec) },
+                                                    onCycleRate = podcastViewModel::cyclePlaybackRate,
+                                                    onOpenPodcast = { openedPodcastInfoId = ep.podcastId },
+                                                    playbackFlow = podcastViewModel.playbackFlow,
+                                                    podcastArtworkUrl = podcastUiState.podcasts.firstOrNull { it.id == ep.podcastId }?.artworkUrl
+                                                )
+                                            }
+                                        }
+                                    },
+                                    // [PODCASTS-MODULE:END]
+                                    emptyContent = {}
+                                )
+                            }
                         }
 
                         FlussoSection.INBOX -> {
@@ -466,7 +781,9 @@ fun MainShellScreen(
                                     feedsMap = feedsMap,
                                     isSavedSection = false,
                                     topContentPadding = topHeaderPaddingDp,
+                                    bottomContentPadding = /* [PODCASTS-MODULE:BEGIN] */ if (podcastUiState.activeEpisode != null && !uiState.isSettingsOpen && uiState.selectedImageUrl == null) 188.dp else /* [PODCASTS-MODULE:END] */ 104.dp,
                                     selectedArticleId = uiState.selectedArticle?.id,
+                                    autoCollapsedArticleId = autoCollapsedArticleId,
                                     readerContent = uiState.readerContent,
                                     isReaderLoading = uiState.isReaderLoading,
                                     onArticleClick = viewModel::toggleArticle,
@@ -493,6 +810,37 @@ fun MainShellScreen(
                             }
                         }
 
+                        // [PODCASTS-MODULE:BEGIN]
+                        FlussoSection.PODCASTS -> {
+                            PodcastsSection(
+                                uiState = podcastUiState,
+                                listState = podcastsListState,
+                                topContentPadding = topHeaderPaddingDp,
+                                onRefresh = podcastViewModel::refreshPodcasts,
+                                onEpisodeClick = podcastViewModel::toggleEpisode,
+                                onCollapseEpisode = podcastViewModel::closeEpisode,
+                                onToggleFavorite = podcastViewModel::toggleFavorite,
+                                onImageClick = viewModel::openImageViewer,
+                                onOpenAddDialog = { podcastViewModel.setSearchDialogOpen(true) },
+                                onEnsureChapters = podcastViewModel::ensureChaptersLoaded,
+                                onTogglePlay = podcastViewModel::togglePlayEpisode,
+                                onSeek = { ep, sec -> podcastViewModel.seekTo(sec, ep) },
+                                onSkip = { ep, delta -> podcastViewModel.skipBy(delta, ep) },
+                                onJumpToChapter = podcastViewModel::jumpToChapter,
+                                onCycleRate = podcastViewModel::cyclePlaybackRate,
+                                onOpenPodcast = { podcastId -> openedPodcastInfoId = podcastId },
+                                hasMiniPlayer = podcastUiState.activeEpisode != null &&
+                                    !uiState.isSettingsOpen &&
+                                    uiState.selectedImageUrl == null,
+                                autoCollapsedEpisodeId = autoCollapsedPodcastEpId,
+                                itemScrollModifier = { key ->
+                                    Modifier.scrollFadeItem(listState = podcastsListState, itemKey = key)
+                                },
+                                playbackFlow = podcastViewModel.playbackFlow
+                            )
+                        }
+                        // [PODCASTS-MODULE:END]
+
                         FlussoSection.REDDIT -> {
                             val redditPullState = rememberPullToRefreshState()
                             PullToRefreshBox(
@@ -516,7 +864,15 @@ fun MainShellScreen(
                                     subredditsEmpty = uiState.subreddits.isEmpty(),
                                     isLoadingMore = uiState.isLoadingMoreReddit,
                                     topContentPadding = topHeaderPaddingDp,
-                                    onPostClick = { post -> viewModel.openRedditPost(post) },
+                                    bottomContentPadding = /* [PODCASTS-MODULE:BEGIN] */ if (podcastUiState.activeEpisode != null && !uiState.isSettingsOpen && uiState.selectedImageUrl == null) 188.dp else /* [PODCASTS-MODULE:END] */ 104.dp,
+                                    selectedPostId = uiState.selectedRedditPost?.id,
+                                    autoCollapsedPostId = autoCollapsedRedditId,
+                                    comments = uiState.redditComments,
+                                    isCommentsLoading = uiState.isRedditCommentsLoading,
+                                    commentsError = uiState.redditCommentsError,
+                                    onPostClick = viewModel::toggleRedditPost,
+                                    onCollapsePost = viewModel::closeRedditPost,
+                                    onRetryComments = viewModel::retryRedditComments,
                                     onImageClick = viewModel::openImageViewer,
                                     onLoadMore = viewModel::loadMoreReddit,
                                     onAddSubreddit = { viewModel.setAddSubredditDialogOpen(true) }
@@ -551,6 +907,12 @@ fun MainShellScreen(
                 selectedSourceId = uiState.selectedSourceId,
                 subreddits = uiState.subreddits,
                 selectedSubreddit = uiState.selectedSubreddit,
+                // [PODCASTS-MODULE:BEGIN]
+                podcastsUnreadOnly = podcastUiState.unreadOnly,
+                podcastOptions = podcastUiState.podcasts.map { it.id to it.title },
+                selectedPodcastId = podcastUiState.selectedPodcastId,
+                onPodcastChange = podcastViewModel::setPodcastFilter,
+                // [PODCASTS-MODULE:END]
                 progress = uiState.refreshProgress,
                 onScrollToTop = {
                     scope.launch { activeListState.animateScrollToItem(0) }
@@ -579,7 +941,7 @@ fun MainShellScreen(
             )
         }
 
-        val controlsVisible = bottomBarVisible && !uiState.isSettingsOpen && uiState.selectedRedditPost == null && uiState.selectedImageUrl == null
+        val controlsVisible = bottomBarVisible && !uiState.isSettingsOpen && uiState.selectedImageUrl == null
         val fabOffsetXPx = with(density) { 120.dp.toPx() }
         val bottomBarOffsetYPx = with(density) { 160.dp.toPx() }
         val fabOffsetXState = animateFloatAsState(
@@ -593,16 +955,72 @@ fun MainShellScreen(
             label = "fabAlpha"
         )
 
+        // [PODCASTS-MODULE:BEGIN]
+        val activePodcastEpisode = podcastUiState.activeEpisode
+        val showPodcastMiniPlayer = activePodcastEpisode != null &&
+            !uiState.isSettingsOpen &&
+            uiState.selectedImageUrl == null
+        val miniPlayerDockedLiftPx = with(density) { 82.dp.toPx() }
+        val fabMiniPlayerLiftPx = with(density) { 78.dp.toPx() }
+        val miniPlayerTranslationYState = animateFloatAsState(
+            targetValue = if (controlsVisible) -miniPlayerDockedLiftPx else 0f,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.8f),
+            label = "podcastMiniPlayerY"
+        )
+        val fabMiniPlayerLiftState = animateFloatAsState(
+            targetValue = if (showPodcastMiniPlayer && controlsVisible) fabMiniPlayerLiftPx else 0f,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.8f),
+            label = "fabPodcastLift"
+        )
+        AnimatedVisibility(
+            visible = showPodcastMiniPlayer,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .graphicsLayer {
+                    translationY = miniPlayerTranslationYState.value
+                }
+        ) {
+            activePodcastEpisode?.let { ep ->
+                PodcastMiniPlayer(
+                    episode = ep,
+                    playback = podcastUiState.playback,
+                    onOpenEpisode = { target ->
+                        scope.launch { pagerState.animateScrollToPage(FlussoSection.PODCASTS.index) }
+                        podcastViewModel.openAndExpandEpisode(target)
+                    },
+                    onTogglePlayPause = podcastViewModel::togglePlayPause,
+                    onSkipForward15 = { podcastViewModel.skipBy(15, ep) },
+                    onClose = podcastViewModel::stopAndClosePlayer,
+                    playbackFlow = podcastViewModel.playbackFlow,
+                    podcastArtworkUrl = podcastUiState.podcasts.firstOrNull { it.id == ep.podcastId }?.artworkUrl
+                )
+            }
+        }
+        // [PODCASTS-MODULE:END]
+
         FlussoFloatingActions(
             activeSection = uiState.activeSection,
             isSearchOpen = uiState.isSearchOpen,
-            isRefreshing = if (uiState.activeSection == FlussoSection.REDDIT) {
-                uiState.isRedditRefreshing
-            } else {
-                uiState.isRefreshing
+            isRefreshing = when (uiState.activeSection) {
+                FlussoSection.REDDIT -> uiState.isRedditRefreshing
+                // [PODCASTS-MODULE:BEGIN]
+                FlussoSection.PODCASTS -> podcastUiState.isRefreshing
+                // [PODCASTS-MODULE:END]
+                else -> uiState.isRefreshing
             },
             onToggleSearch = viewModel::toggleSearch,
-            onRefreshFeeds = viewModel::refreshActiveSection,
+            onRefreshFeeds = {
+                // [PODCASTS-MODULE:BEGIN]
+                if (uiState.activeSection == FlussoSection.PODCASTS) {
+                    podcastViewModel.refreshPodcasts()
+                } else /* [PODCASTS-MODULE:END] */ {
+                    viewModel.refreshActiveSection()
+                }
+            },
             onOpenMarkAllDialog = { viewModel.setMarkAllDialogOpen(true) },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -613,6 +1031,9 @@ fun MainShellScreen(
                 }
                 .graphicsLayer {
                     translationX = fabOffsetXState.value
+                    // [PODCASTS-MODULE:BEGIN]
+                    translationY = -fabMiniPlayerLiftState.value
+                    // [PODCASTS-MODULE:END]
                     alpha = fabAlphaState.value
                 }
         )
@@ -640,12 +1061,20 @@ fun MainShellScreen(
             FlussoBottomBar(
                 activeSection = uiState.activeSection,
                 isSettingsOpen = uiState.isSettingsOpen,
-                savedCount = uiState.savedCount,
+                savedCount = uiState.savedCount + /* [PODCASTS-MODULE:BEGIN] */ podcastUiState.savedCount /* [PODCASTS-MODULE:END] */,
                 unreadCount = uiState.unreadCount,
+                // [PODCASTS-MODULE:BEGIN]
+                podcastsUnreadCount = podcastUiState.unreadCount,
+                // [PODCASTS-MODULE:END]
                 redditUnreadCount = uiState.redditUnreadCount,
                 themeAccentColor = accentColor,
                 onSelectSection = { target ->
                     val isSame = !uiState.isSettingsOpen && uiState.activeSection == target
+                    // [PODCASTS-MODULE:BEGIN]
+                    if (isSame && target == FlussoSection.PODCASTS) {
+                        podcastViewModel.toggleReadFilter()
+                    }
+                    // [PODCASTS-MODULE:END]
                     viewModel.onBottomBarSectionTap(target)
                     scope.launch {
                         if (isSame) {
@@ -667,8 +1096,19 @@ fun MainShellScreen(
         if (uiState.isMarkAllDialogOpen) {
             MarkAllReadDialog(
                 activeSection = uiState.activeSection,
+                // [PODCASTS-MODULE:BEGIN]
+                podcastsUnreadOnly = podcastUiState.unreadOnly,
+                // [PODCASTS-MODULE:END]
                 onDismiss = { viewModel.setMarkAllDialogOpen(false) },
-                onConfirm = viewModel::markAllAsRead
+                onConfirm = {
+                    // [PODCASTS-MODULE:BEGIN]
+                    if (uiState.activeSection == FlussoSection.PODCASTS) {
+                        podcastViewModel.markAllVisible()
+                        viewModel.setMarkAllDialogOpen(false)
+                    } else /* [PODCASTS-MODULE:END] */ {
+                        viewModel.markAllAsRead()
+                    }
+                }
             )
         }
 
@@ -690,28 +1130,64 @@ fun MainShellScreen(
             )
         }
 
-        AnimatedVisibility(
-            visible = uiState.selectedRedditPost != null,
-            enter = fadeIn() + slideInVertically { it / 12 },
-            exit = fadeOut() + slideOutVertically { it / 12 }
-        ) {
-            uiState.selectedRedditPost?.let { post ->
-                val currentIdx = uiState.redditPosts.indexOfFirst { it.id == post.id }
-                RedditPostReaderScreen(
-                    post = post,
-                    comments = uiState.redditComments,
-                    isLoading = uiState.isRedditCommentsLoading,
-                    error = uiState.redditCommentsError,
-                    hasPrev = currentIdx > 0,
-                    hasNext = currentIdx in 0 until (uiState.redditPosts.size - 1),
-                    onClose = viewModel::closeRedditPost,
-                    onPrev = viewModel::openPrevRedditPost,
-                    onNext = viewModel::openNextRedditPost,
-                    onRetry = viewModel::retryRedditComments,
-                    onImageClick = viewModel::openImageViewer
-                )
-            }
+        // [PODCASTS-MODULE:BEGIN]
+        if (podcastUiState.isSearchDialogOpen) {
+            PodcastSearchDialog(
+                subscribedPodcasts = podcastUiState.podcasts,
+                results = podcastUiState.searchResults,
+                isSearching = podcastUiState.isSearching,
+                searchError = podcastUiState.searchError,
+                isAdding = podcastUiState.isAdding,
+                addError = podcastUiState.addError,
+                activeCategoryId = podcastUiState.activeCategoryId,
+                categoryResults = podcastUiState.categoryResults,
+                isLoadingCategory = podcastUiState.isLoadingCategory,
+                categoryError = podcastUiState.categoryError,
+                previewTarget = podcastUiState.previewTarget,
+                previewPodcast = podcastUiState.previewPodcast,
+                previewEpisodes = podcastUiState.previewEpisodes,
+                isLoadingPreview = podcastUiState.isLoadingPreview,
+                onQueryChange = podcastViewModel::searchDirectory,
+                onToggleCategory = podcastViewModel::toggleCategory,
+                onOpenPreview = podcastViewModel::openPreview,
+                onDismissPreview = podcastViewModel::dismissPreview,
+                onAddResult = { res ->
+                    podcastViewModel.addPodcast(
+                        feedUrl = res.feedUrl,
+                        titleHint = res.title,
+                        authorHint = res.author,
+                        artworkHint = res.artworkUrl,
+                        descriptionHint = res.description,
+                        source = res.sources.firstOrNull()?.name?.lowercase() ?: "apple"
+                    )
+                },
+                onAddDirectUrl = { url -> podcastViewModel.addPodcast(feedUrl = url, source = "rss") },
+                onDismiss = { podcastViewModel.setSearchDialogOpen(false) }
+            )
         }
+        PodcastDetailDialogHost(
+            podcastId = openedPodcastInfoId,
+            podcasts = podcastUiState.podcasts,
+            allEpisodes = podcastUiState.allEpisodes,
+            isAdding = podcastUiState.isAdding,
+            onDismiss = { openedPodcastInfoId = null },
+            onRemovePodcast = podcastViewModel::removePodcast,
+            onAddPodcast = { res ->
+                podcastViewModel.addPodcast(
+                    feedUrl = res.feedUrl,
+                    titleHint = res.title,
+                    authorHint = res.author,
+                    artworkHint = res.artworkUrl,
+                    descriptionHint = res.description,
+                    source = res.sources.firstOrNull()?.name?.lowercase() ?: "apple"
+                )
+            },
+            onSelectEpisode = { ep ->
+                scope.launch { pagerState.animateScrollToPage(FlussoSection.PODCASTS.index) }
+                podcastViewModel.openAndExpandEpisode(ep)
+            }
+        )
+        // [PODCASTS-MODULE:END]
 
         AnimatedVisibility(
             visible = uiState.isSettingsOpen,
@@ -742,12 +1218,60 @@ fun MainShellScreen(
                 onLoadFeedXml = viewModel::loadFeedXml,
                 onClearFeedXml = viewModel::clearFeedXml,
                 onBuildOpmlExport = viewModel::buildOpmlExport,
-                onBuildJsonBackupExport = viewModel::buildJsonBackupExport,
                 onImportOpml = viewModel::importOpml,
-                onImportJsonBackup = viewModel::importJsonBackup,
                 onCheckUpdates = viewModel::checkForUpdates,
                 onClearErrorLogs = viewModel::clearRefreshErrorLogs,
-                onClearStatusNotice = viewModel::clearStatusNotice
+                onClearStatusNotice = viewModel::clearStatusNotice,
+                // [PODCASTS-MODULE:BEGIN]
+                extraAddActionSlot = {
+                    Button(
+                        onClick = { podcastViewModel.setSearchDialogOpen(true) },
+                        colors = ButtonDefaults.buttonColors(containerColor = PodcastColors.Deep),
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Text(" Podcast", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                },
+                extraImportOptionSlot = {
+                    PodcastsImportOptionTile(
+                        isImportingOpml = podcastUiState.isImportingOpml,
+                        onImportOpmlXml = podcastViewModel::importOpmlXml,
+                        modifier = Modifier.weight(1f)
+                    )
+                },
+                extraExportOptionSlot = {
+                    PodcastsExportOptionTile(
+                        podcasts = podcastUiState.podcasts,
+                        modifier = Modifier.weight(1f)
+                    )
+                },
+                extraSubscriptionsSlot = {
+                    PodcastsSettingsAccordion(
+                        podcasts = podcastUiState.podcasts,
+                        allEpisodes = podcastUiState.allEpisodes,
+                        isAdding = podcastUiState.isAdding,
+                        onRemovePodcast = podcastViewModel::removePodcast,
+                        onAddPodcast = { res ->
+                            podcastViewModel.addPodcast(
+                                feedUrl = res.feedUrl,
+                                titleHint = res.title,
+                                authorHint = res.author,
+                                artworkHint = res.artworkUrl,
+                                descriptionHint = res.description,
+                                source = res.sources.firstOrNull()?.name?.lowercase() ?: "apple"
+                            )
+                        },
+                        onSelectEpisode = { ep ->
+                            viewModel.toggleSettingsOpen()
+                            scope.launch { pagerState.animateScrollToPage(FlussoSection.PODCASTS.index) }
+                            podcastViewModel.openAndExpandEpisode(ep)
+                        }
+                    )
+                }
+                // [PODCASTS-MODULE:END]
             )
         }
 
@@ -773,7 +1297,15 @@ private fun RedditSectionList(
     subredditsEmpty: Boolean,
     isLoadingMore: Boolean,
     topContentPadding: Dp,
+    bottomContentPadding: Dp = 104.dp,
+    selectedPostId: String?,
+    autoCollapsedPostId: String? = null,
+    comments: List<RedditComment>,
+    isCommentsLoading: Boolean,
+    commentsError: String?,
     onPostClick: (RedditPostEntity) -> Unit,
+    onCollapsePost: () -> Unit,
+    onRetryComments: () -> Unit,
     onImageClick: (String) -> Unit,
     onLoadMore: () -> Unit,
     onAddSubreddit: () -> Unit
@@ -794,15 +1326,29 @@ private fun RedditSectionList(
     } else {
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(start = 6.dp, top = topContentPadding, end = 6.dp, bottom = 104.dp),
+            contentPadding = PaddingValues(start = 6.dp, top = topContentPadding, end = 6.dp, bottom = bottomContentPadding),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.fillMaxSize()
         ) {
             items(posts, key = { it.id }, contentType = { "reddit_post" }) { post ->
-                Box(modifier = Modifier.scrollFadeItem(listState = listState, itemKey = post.id)) {
+                val isExpanded = selectedPostId == post.id
+                Box(
+                    modifier = if (isExpanded) {
+                        Modifier
+                    } else {
+                        Modifier.scrollFadeItem(listState = listState, itemKey = post.id)
+                    }
+                ) {
                     RedditPostCard(
                         post = post,
+                        isExpanded = isExpanded,
+                        instantCollapse = (selectedPostId != null && selectedPostId != post.id) || autoCollapsedPostId == post.id,
+                        comments = if (isExpanded) comments else emptyList(),
+                        isCommentsLoading = isExpanded && isCommentsLoading,
+                        commentsError = if (isExpanded) commentsError else null,
                         onClick = { onPostClick(post) },
+                        onCollapse = onCollapsePost,
+                        onRetry = onRetryComments,
                         onImageClick = onImageClick
                     )
                 }
@@ -854,16 +1400,21 @@ private fun ArticleSectionList(
     feedsMap: Map<String, com.flusso.app.data.model.FeedEntity>,
     isSavedSection: Boolean,
     topContentPadding: Dp,
+    bottomContentPadding: Dp = 104.dp,
     selectedArticleId: String?,
+    autoCollapsedArticleId: String? = null,
     readerContent: com.flusso.app.data.model.ArticleContentEntity?,
     isReaderLoading: Boolean,
     onArticleClick: (ArticleEntity) -> Unit,
     onCollapseArticle: () -> Unit,
     onToggleFavorite: (ArticleEntity) -> Unit,
     onImageClick: (String) -> Unit,
+    // [PODCASTS-MODULE:BEGIN]
+    trailingItems: (androidx.compose.foundation.lazy.LazyListScope.() -> Unit)? = null,
+    // [PODCASTS-MODULE:END]
     emptyContent: @Composable () -> Unit
 ) {
-    if (articles.isEmpty()) {
+    if (articles.isEmpty() && /* [PODCASTS-MODULE:BEGIN] */ trailingItems == null /* [PODCASTS-MODULE:END] */) {
         emptyContent()
     } else {
         val pulseAlphaProvider: () -> Float = if (!isSavedSection) {
@@ -881,7 +1432,7 @@ private fun ArticleSectionList(
 
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(start = 6.dp, top = topContentPadding, end = 6.dp, bottom = 104.dp),
+            contentPadding = PaddingValues(start = 6.dp, top = topContentPadding, end = 6.dp, bottom = bottomContentPadding),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.fillMaxSize()
         ) {
@@ -901,7 +1452,7 @@ private fun ArticleSectionList(
                         feedImageUrl = feed?.imageUrl,
                         isSavedSection = isSavedSection,
                         isExpanded = isExpanded,
-                        instantCollapse = selectedArticleId != null && selectedArticleId != article.id,
+                        instantCollapse = (selectedArticleId != null && selectedArticleId != article.id) || autoCollapsedArticleId == article.id,
                         fullContent = if (isExpanded) readerContent else null,
                         isReaderLoading = isExpanded && isReaderLoading,
                         onClick = { onArticleClick(article) },
@@ -912,6 +1463,9 @@ private fun ArticleSectionList(
                     )
                 }
             }
+            // [PODCASTS-MODULE:BEGIN]
+            trailingItems?.invoke(this)
+            // [PODCASTS-MODULE:END]
         }
     }
 }
@@ -1140,45 +1694,50 @@ private fun EmptySectionPlaceholder(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 32.dp)
-            .padding(bottom = 96.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
+    LazyColumn(
+        modifier = Modifier.fillMaxSize()
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = iconTint,
-            modifier = Modifier.size(64.dp)
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = title,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Medium,
-            color = Color.White,
-            textAlign = TextAlign.Center
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = subtitle,
-            fontSize = 14.sp,
-            color = FlussoColors.TextMuted,
-            textAlign = TextAlign.Center
-        )
-        if (actionLabel != null && onAction != null) {
-            Spacer(modifier = Modifier.height(20.dp))
-            Button(
-                onClick = onAction,
-                colors = ButtonDefaults.buttonColors(containerColor = FlussoColors.InboxBlueDeep),
-                shape = CircleShape
+        item(key = "empty_placeholder") {
+            Column(
+                modifier = Modifier
+                    .fillParentMaxSize()
+                    .padding(horizontal = 32.dp)
+                    .padding(bottom = 96.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text(" $actionLabel", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(64.dp)
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = title,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color.White,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = subtitle,
+                    fontSize = 14.sp,
+                    color = FlussoColors.TextMuted,
+                    textAlign = TextAlign.Center
+                )
+                if (actionLabel != null && onAction != null) {
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Button(
+                        onClick = onAction,
+                        colors = ButtonDefaults.buttonColors(containerColor = FlussoColors.InboxBlueDeep),
+                        shape = CircleShape
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text(" $actionLabel", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         }
     }

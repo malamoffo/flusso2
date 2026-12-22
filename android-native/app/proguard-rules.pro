@@ -35,4 +35,8 @@
 -keep public class com.flusso.app.widget.FlussoLatestWidgetProvider { public <init>(); }
 -keep public class com.flusso.app.widget.FlussoWidgetService { public <init>(); }
 -keep public class com.flusso.app.worker.BootReceiver { public <init>(); }
+# [PODCASTS-MODULE:BEGIN]
+-keep public class com.flusso.app.features.podcasts.playback.PodcastPlaybackService { public <init>(); }
+# [PODCASTS-MODULE:END]
+
 

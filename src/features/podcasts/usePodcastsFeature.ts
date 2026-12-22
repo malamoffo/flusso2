@@ -1,0 +1,525 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useDebouncedStorage } from '../../utils/useDebouncedStorage';
+import {
+  fetchPodcastFeed,
+  isEpisodeNearlyCompleted,
+  STORAGE_PODCAST_DISMISSED_KEY,
+  STORAGE_PODCAST_EPISODES_KEY,
+  STORAGE_PODCASTS_KEY,
+} from './podcastEngine';
+import { Podcast, PodcastChapter, PodcastEpisode } from './types';
+import { usePodcastAudioPlayer } from './usePodcastAudioPlayer';
+
+const MAX_DISMISSED_IDS = 2000;
+
+function appendDismissedIds(prev: string[], additions: string[]): string[] {
+  if (additions.length === 0) return prev;
+  const seen = new Set(prev);
+  let changed = false;
+  const next = [...prev];
+  for (const id of additions) {
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      next.push(id);
+      changed = true;
+    }
+  }
+  if (!changed) return prev;
+  return next.length > MAX_DISMISSED_IDS ? next.slice(next.length - MAX_DISMISSED_IDS) : next;
+}
+
+function loadStored<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function normalizeUrlKey(url: string): string {
+  return (url || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
+}
+
+function ensureUniquePodcasts(items: Podcast[]): Podcast[] {
+  const seenIds = new Set<string>();
+  const seenUrls = new Set<string>();
+  const out: Podcast[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const urlKey = normalizeUrlKey(item.feedUrl);
+    if (urlKey && seenUrls.has(urlKey)) continue;
+    if (urlKey) seenUrls.add(urlKey);
+    const id = item.id && !seenIds.has(item.id) ? item.id : crypto.randomUUID();
+    seenIds.add(id);
+    out.push(id === item.id ? item : { ...item, id });
+  }
+  return out;
+}
+
+function ensureUniqueEpisodes(items: PodcastEpisode[]): PodcastEpisode[] {
+  const seenIds = new Set<string>();
+  const out: PodcastEpisode[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    if (!item.id || seenIds.has(item.id)) continue;
+    seenIds.add(item.id);
+    out.push(item);
+  }
+  return out.sort((a, b) => b.pubDate - a.pubDate);
+}
+
+/**
+ * Self-contained React hook owning ALL Podcast Phase 1 state & business logic.
+ * - NO scroll or view auto-read.
+ * - Read/Unread changes ONLY via mark-all button (unread <-> read) or favoriting.
+ */
+export function usePodcastsFeature(searchQuery: string) {
+  const [podcasts, setPodcasts] = useState<Podcast[]>(() =>
+    ensureUniquePodcasts(loadStored<Podcast[]>(STORAGE_PODCASTS_KEY, []))
+  );
+
+  const initialBootstrap = useMemo(() => {
+    const rawDismissed = loadStored<string[]>(STORAGE_PODCAST_DISMISSED_KEY, []);
+    const validDismissed = Array.isArray(rawDismissed)
+      ? rawDismissed.filter((x): x is string => typeof x === 'string' && x.length > 0)
+      : [];
+    const dismissedSet = new Set(validDismissed);
+    const rawEpisodes = ensureUniqueEpisodes(
+      loadStored<PodcastEpisode[]>(STORAGE_PODCAST_EPISODES_KEY, [])
+    );
+    const autoPrunedIds: string[] = [];
+    const kept = rawEpisodes.filter((ep) => {
+      if (dismissedSet.has(ep.id)) return false;
+      if (isEpisodeNearlyCompleted(ep.playbackPositionSec, ep.durationSec)) {
+        autoPrunedIds.push(ep.id);
+        return false;
+      }
+      if (ep.isRead && !ep.isFavorite) {
+        autoPrunedIds.push(ep.id);
+        return false;
+      }
+      return true;
+    });
+    return {
+      dismissed: appendDismissedIds(validDismissed, autoPrunedIds),
+      episodes: kept,
+    };
+  }, []);
+
+  const [dismissedIds, setDismissedIds] = useState<string[]>(initialBootstrap.dismissed);
+  const dismissedIdsRef = useRef<Set<string>>(new Set(initialBootstrap.dismissed));
+  useEffect(() => {
+    dismissedIdsRef.current = new Set(dismissedIds);
+  }, [dismissedIds]);
+
+  const [episodes, setEpisodes] = useState<PodcastEpisode[]>(initialBootstrap.episodes);
+  const [podcastsUnreadOnly, setPodcastsUnreadOnly] = useState(true);
+  const [podcastFilter, setPodcastFilter] = useState<string>('all');
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isAddOpen, setIsAddOpen] = useState(false);
+  const [isAdding, setIsAdding] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [selectedEpisodeId, setSelectedEpisodeId] = useState<string | null>(null);
+  const refreshAbortRef = useRef<AbortController | null>(null);
+
+  useDebouncedStorage(STORAGE_PODCASTS_KEY, podcasts, 600);
+  useDebouncedStorage(STORAGE_PODCAST_EPISODES_KEY, episodes, 600);
+  useDebouncedStorage(STORAGE_PODCAST_DISMISSED_KEY, dismissedIds, 600);
+
+  const visibleEpisodes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return episodes.filter((ep) => {
+      if (podcastsUnreadOnly ? Boolean(ep.isRead) : !ep.isRead) return false;
+      if (podcastFilter !== 'all' && ep.podcastId !== podcastFilter) return false;
+      if (q) {
+        const hitTitle = ep.title.toLowerCase().includes(q);
+        const hitPodcast = ep.podcastTitle.toLowerCase().includes(q);
+        const hitDesc = ep.description.toLowerCase().includes(q);
+        if (!hitTitle && !hitPodcast && !hitDesc) return false;
+      }
+      return true;
+    });
+  }, [episodes, podcastsUnreadOnly, podcastFilter, searchQuery]);
+
+  const savedEpisodes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return episodes.filter((ep) => {
+      if (!ep.isFavorite) return false;
+      if (q) {
+        const hitTitle = ep.title.toLowerCase().includes(q);
+        const hitPodcast = ep.podcastTitle.toLowerCase().includes(q);
+        const hitDesc = ep.description.toLowerCase().includes(q);
+        if (!hitTitle && !hitPodcast && !hitDesc) return false;
+      }
+      return true;
+    });
+  }, [episodes, searchQuery]);
+
+  const unreadCount = useMemo(
+    () => episodes.filter((ep) => !ep.isRead).length,
+    [episodes]
+  );
+
+  const savedCount = useMemo(
+    () => episodes.filter((ep) => Boolean(ep.isFavorite)).length,
+    [episodes]
+  );
+
+  const toggleReadFilter = useCallback(() => {
+    setSelectedEpisodeId(null);
+    setPodcastsUnreadOnly((prev) => !prev);
+  }, []);
+
+  const handleEpisodeClick = useCallback((episode: PodcastEpisode) => {
+    // Deliberately does NOT mark as read on view/open (requirement #5)
+    setSelectedEpisodeId((prev) => (prev === episode.id ? null : episode.id));
+  }, []);
+
+  const handleCollapseEpisode = useCallback(() => {
+    setSelectedEpisodeId(null);
+  }, []);
+
+  const addDismissed = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    ids.forEach((id) => dismissedIdsRef.current.add(id));
+    setDismissedIds((prev) => appendDismissedIds(prev, ids));
+  }, []);
+
+  const completeAndRemoveEpisode = useCallback((episodeId: string) => {
+    addDismissed([episodeId]);
+    setEpisodes((prev) => prev.filter((ep) => ep.id !== episodeId));
+    setSelectedEpisodeId((prev) => (prev === episodeId ? null : prev));
+  }, [addDismissed]);
+
+  const toggleFavorite = useCallback((episodeId: string) => {
+    const now = Date.now();
+    let shouldDismiss = false;
+    setEpisodes((prev) =>
+      prev.flatMap((ep) => {
+        if (ep.id !== episodeId) return [ep];
+        const nextFav = ep.isFavorite ? 0 : 1;
+        if (!nextFav && ep.isRead) {
+          shouldDismiss = true;
+          return [];
+        }
+        // Favoriting is the only action besides the mark-all button allowed to change read/unread status
+        return [{
+          ...ep,
+          isFavorite: nextFav,
+          isRead: nextFav ? 1 : ep.isRead,
+          readAt: nextFav ? now : ep.readAt,
+        }];
+      })
+    );
+    if (shouldDismiss) {
+      addDismissed([episodeId]);
+      setSelectedEpisodeId((prev) => (prev === episodeId ? null : prev));
+    }
+  }, [addDismissed]);
+
+  const markAllVisible = useCallback((markAsRead: boolean) => {
+    const visibleIds = new Set(visibleEpisodes.map((ep) => ep.id));
+    if (visibleIds.size === 0) return;
+    if (markAsRead) {
+      const removedNonFavIds = visibleEpisodes
+        .filter((ep) => !ep.isFavorite)
+        .map((ep) => ep.id);
+      addDismissed(removedNonFavIds);
+    }
+    setEpisodes((prev) => {
+      if (markAsRead) {
+        return prev.filter((ep) => {
+          if (!visibleIds.has(ep.id)) return true;
+          return Boolean(ep.isFavorite);
+        });
+      } else {
+        return prev.map((ep) => {
+          if (!visibleIds.has(ep.id)) return ep;
+          return { ...ep, isRead: 0, readAt: undefined };
+        });
+      }
+    });
+  }, [visibleEpisodes, addDismissed]);
+
+  const saveEpisodePosition = useCallback((episodeId: string, positionSec: number) => {
+    let completedByPosition = false;
+    setEpisodes((prev) => {
+      let changed = false;
+      const next: PodcastEpisode[] = [];
+      for (const ep of prev) {
+        if (ep.id !== episodeId) {
+          next.push(ep);
+          continue;
+        }
+        if (isEpisodeNearlyCompleted(positionSec, ep.durationSec)) {
+          completedByPosition = true;
+          changed = true;
+          continue;
+        }
+        if ((ep.playbackPositionSec || 0) === positionSec) {
+          next.push(ep);
+          continue;
+        }
+        changed = true;
+        next.push({ ...ep, playbackPositionSec: positionSec });
+      }
+      return changed ? next : prev;
+    });
+    if (completedByPosition) {
+      addDismissed([episodeId]);
+      setSelectedEpisodeId((prev) => (prev === episodeId ? null : prev));
+    }
+  }, [addDismissed]);
+
+  const saveEpisodeChapters = useCallback((episodeId: string, chapters: PodcastChapter[]) => {
+    if (chapters.length === 0) return;
+    setEpisodes((prev) =>
+      prev.map((ep) => (ep.id === episodeId ? { ...ep, chapters } : ep))
+    );
+  }, []);
+
+  const player = usePodcastAudioPlayer({
+    episodes,
+    onSavePosition: saveEpisodePosition,
+    onSaveChapters: saveEpisodeChapters,
+    onCompleteAndRemove: completeAndRemoveEpisode,
+  });
+
+  const addPodcast = useCallback(async (candidate: {
+    feedUrl: string;
+    title?: string;
+    author?: string;
+    artworkUrl?: string;
+    description?: string;
+    source?: 'apple' | 'spreaker' | 'rss';
+  }) => {
+    setIsAdding(true);
+    setAddError(null);
+    try {
+      const targetUrl = candidate.feedUrl.trim();
+      const targetKey = normalizeUrlKey(targetUrl);
+      if (podcasts.some((p) => normalizeUrlKey(p.feedUrl) === targetKey)) {
+        setAddError('Podcast già presente.');
+        return;
+      }
+      const parsed = await fetchPodcastFeed(targetUrl, {
+        title: candidate.title,
+        author: candidate.author,
+        artworkUrl: candidate.artworkUrl,
+        description: candidate.description,
+        source: candidate.source || 'rss',
+      });
+      setPodcasts((prev) => ensureUniquePodcasts([...prev, parsed.podcast]));
+      if (parsed.episodes.length > 0) {
+        setEpisodes((prev) => {
+          const map = new Map(prev.map((ep) => [ep.id, ep]));
+          for (const ep of parsed.episodes) {
+            if (dismissedIdsRef.current.has(ep.id)) continue;
+            if (!map.has(ep.id)) map.set(ep.id, ep);
+          }
+          return ensureUniqueEpisodes(Array.from(map.values()));
+        });
+      }
+      setIsAddOpen(false);
+    } catch (err: any) {
+      setAddError(err?.message || 'Impossibile leggere il feed del podcast.');
+    } finally {
+      setIsAdding(false);
+    }
+  }, [podcasts]);
+
+  const removePodcast = useCallback((podcastId: string) => {
+    if (player.activeEpisode?.podcastId === podcastId) {
+      player.stopAndClose();
+    }
+    setPodcasts((prev) => prev.filter((p) => p.id !== podcastId));
+    setEpisodes((prev) => prev.filter((ep) => ep.podcastId !== podcastId));
+    setPodcastFilter((prev) => (prev === podcastId ? 'all' : prev));
+    setSelectedEpisodeId(null);
+  }, [player]);
+
+  const refreshPodcasts = useCallback(async () => {
+    if (isRefreshing) {
+      refreshAbortRef.current?.abort();
+      refreshAbortRef.current = null;
+      setIsRefreshing(false);
+      return;
+    }
+    if (podcasts.length === 0) return;
+
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
+    setIsRefreshing(true);
+    setRefreshError(null);
+
+    try {
+      const updatedPodcasts: Podcast[] = new Array(podcasts.length);
+      const fetchedEpisodes: PodcastEpisode[] = [];
+      let lastErr: string | null = null;
+      let cursor = 0;
+
+      const episodesMissingArtByPodcast = new Set(
+        episodes.filter((ep) => !ep.artworkUrl).map((ep) => ep.podcastId)
+      );
+      const workerCount = Math.min(4, podcasts.length);
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (cursor < podcasts.length) {
+            if (controller.signal.aborted) break;
+            const idx = cursor++;
+            const pod = podcasts[idx];
+            const needsArtRepair = !pod.artworkUrl || episodesMissingArtByPodcast.has(pod.id);
+            const fetchMeta = needsArtRepair
+              ? { ...pod, etag: undefined, lastModified: undefined }
+              : pod;
+            try {
+              const res = await fetchPodcastFeed(pod.feedUrl, fetchMeta, controller.signal);
+              updatedPodcasts[idx] = res.podcast;
+              if (!res.notModified && res.episodes.length > 0) {
+                fetchedEpisodes.push(...res.episodes);
+              }
+            } catch (err: any) {
+              if (controller.signal.aborted) return;
+              const errMsg: string = err?.message || `Errore su ${pod.title}`;
+              lastErr = errMsg;
+              updatedPodcasts[idx] = {
+                ...pod,
+                lastRefreshStatus: 'error',
+                error: errMsg,
+              };
+            }
+          }
+        })
+      );
+
+      if (!controller.signal.aborted) {
+        setPodcasts(ensureUniquePodcasts(updatedPodcasts.filter(Boolean)));
+        if (fetchedEpisodes.length > 0) {
+          setEpisodes((prev) => {
+            const map = new Map(prev.map((ep) => [ep.id, ep]));
+            for (const ep of fetchedEpisodes) {
+              if (dismissedIdsRef.current.has(ep.id)) continue;
+              const old = map.get(ep.id);
+              if (old) {
+                map.set(ep.id, {
+                  ...ep,
+                  artworkUrl: ep.artworkUrl || old.artworkUrl,
+                  isRead: old.isRead,
+                  readAt: old.readAt,
+                  isFavorite: old.isFavorite,
+                  playbackPositionSec: old.playbackPositionSec,
+                  chapters:
+                    ep.chapters && ep.chapters.length > 0 ? ep.chapters : old.chapters,
+                });
+              } else {
+                map.set(ep.id, ep);
+              }
+            }
+            return ensureUniqueEpisodes(Array.from(map.values()));
+          });
+        }
+        if (lastErr && fetchedEpisodes.length === 0) {
+          setRefreshError(lastErr);
+        }
+      }
+    } finally {
+      setIsRefreshing(false);
+      refreshAbortRef.current = null;
+    }
+  }, [isRefreshing, podcasts, episodes]);
+
+  const importPodcastsOpml = useCallback(async (
+    items: { title: string; feedUrl: string; link?: string }[]
+  ): Promise<{ added: number; skipped: number; failed: number }> => {
+    const existingKeys = new Set(podcasts.map((p) => normalizeUrlKey(p.feedUrl)));
+    let added = 0;
+    let skipped = 0;
+    let failed = 0;
+    const newPodcasts: Podcast[] = [];
+    const newEpisodes: PodcastEpisode[] = [];
+    const pendingItems: { title: string; feedUrl: string }[] = [];
+
+    for (const item of items) {
+      const feedUrl = item.feedUrl.trim();
+      const key = normalizeUrlKey(feedUrl);
+      if (!feedUrl || existingKeys.has(key)) {
+        skipped += 1;
+        continue;
+      }
+      existingKeys.add(key);
+      pendingItems.push({ title: item.title, feedUrl });
+    }
+
+    let cursor = 0;
+    const workerCount = Math.min(4, Math.max(1, pendingItems.length));
+    if (pendingItems.length > 0) {
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (cursor < pendingItems.length) {
+            const item = pendingItems[cursor++];
+            try {
+              const parsed = await fetchPodcastFeed(item.feedUrl, {
+                title: item.title,
+                source: 'rss',
+              });
+              newPodcasts.push(parsed.podcast);
+              if (parsed.episodes.length > 0) {
+                newEpisodes.push(...parsed.episodes);
+              }
+              added += 1;
+            } catch {
+              failed += 1;
+            }
+          }
+        })
+      );
+    }
+
+    if (newPodcasts.length > 0) {
+      setPodcasts((prev) => ensureUniquePodcasts([...prev, ...newPodcasts]));
+    }
+    if (newEpisodes.length > 0) {
+      setEpisodes((prev) => {
+        const map = new Map(prev.map((ep) => [ep.id, ep]));
+        for (const ep of newEpisodes) {
+          if (dismissedIdsRef.current.has(ep.id)) continue;
+          if (!map.has(ep.id)) map.set(ep.id, ep);
+        }
+        return ensureUniqueEpisodes(Array.from(map.values()));
+      });
+    }
+    return { added, skipped, failed };
+  }, [podcasts]);
+
+  return {
+    podcasts,
+    episodes,
+    visibleEpisodes,
+    savedEpisodes,
+    unreadCount,
+    savedCount,
+    podcastsUnreadOnly,
+    podcastFilter,
+    isRefreshing,
+    isAddOpen,
+    isAdding,
+    addError,
+    refreshError,
+    selectedEpisodeId,
+    setPodcastFilter,
+    setIsAddOpen,
+    clearAddError: () => setAddError(null),
+    toggleReadFilter,
+    handleEpisodeClick,
+    handleCollapseEpisode,
+    toggleFavorite,
+    markAllVisible,
+    addPodcast,
+    removePodcast,
+    refreshPodcasts,
+    importPodcastsOpml,
+    player,
+  };
+}

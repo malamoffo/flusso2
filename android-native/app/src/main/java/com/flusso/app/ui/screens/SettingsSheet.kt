@@ -17,7 +17,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.exclude
@@ -116,7 +118,7 @@ private enum class SettingsTab {
 }
 
 private enum class ImportFlowState {
-    NONE, MENU, MODE_OPML, MODE_JSON
+    NONE, MENU, MODE_OPML
 }
 
 @Composable
@@ -144,12 +146,16 @@ fun SettingsSheet(
     onLoadFeedXml: (String) -> Unit,
     onClearFeedXml: () -> Unit,
     onBuildOpmlExport: suspend () -> String,
-    onBuildJsonBackupExport: suspend () -> String,
     onImportOpml: (String, Boolean) -> Unit,
-    onImportJsonBackup: (String, Boolean) -> Unit,
     onCheckUpdates: () -> Unit,
     onClearErrorLogs: () -> Unit,
-    onClearStatusNotice: () -> Unit
+    onClearStatusNotice: () -> Unit,
+    // [PODCASTS-MODULE:BEGIN]
+    extraSubscriptionsSlot: (@Composable () -> Unit)? = null,
+    extraAddActionSlot: (@Composable RowScope.() -> Unit)? = null,
+    extraImportOptionSlot: (@Composable RowScope.() -> Unit)? = null,
+    extraExportOptionSlot: (@Composable RowScope.() -> Unit)? = null
+    // [PODCASTS-MODULE:END]
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -182,18 +188,6 @@ fun SettingsSheet(
         importFlow = ImportFlowState.NONE
     }
 
-    val jsonOpenLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            val content = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            if (!content.isNullOrBlank()) {
-                onImportJsonBackup(content, pendingReplaceImport)
-            }
-        }
-        importFlow = ImportFlowState.NONE
-    }
-
     val opmlSaveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/xml")
     ) { uri ->
@@ -201,18 +195,6 @@ fun SettingsSheet(
             scope.launch {
                 val xml = onBuildOpmlExport()
                 context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(xml) }
-            }
-        }
-        showExportMenu = false
-    }
-
-    val jsonSaveLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val json = onBuildJsonBackupExport()
-                context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(json) }
             }
         }
         showExportMenu = false
@@ -457,7 +439,7 @@ fun SettingsSheet(
                         MainSettingsNavCard(
                             icon = Icons.AutoMirrored.Rounded.FormatListBulleted,
                             title = "Subscriptions",
-                            subtitle = "${feeds.size} feed RSS · ${subreddits.size} subreddit · OPML/JSON",
+                            subtitle = "${feeds.size} feed RSS · ${subreddits.size} subreddit · OPML",
                             accentColor = accentColor,
                             onClick = {
                                 expandArticles = false
@@ -514,26 +496,31 @@ fun SettingsSheet(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Button(
                                 onClick = onOpenAddFeed,
                                 colors = ButtonDefaults.buttonColors(containerColor = FlussoColors.InboxBlueDeep),
                                 shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Text(" Feed RSS", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Text(" RSS", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                             Button(
                                 onClick = onOpenAddSubreddit,
                                 colors = ButtonDefaults.buttonColors(containerColor = FlussoColors.RedditPurpleDeep),
                                 shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Text(" Subreddit", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Text(" Reddit", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
+                            // [PODCASTS-MODULE:BEGIN]
+                            extraAddActionSlot?.invoke(this)
+                            // [PODCASTS-MODULE:END]
                         }
 
                         // Articles Accordion
@@ -557,10 +544,10 @@ fun SettingsSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Description, contentDescription = null, tint = Color(0xFFD1D5DB), modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.Description, contentDescription = null, tint = Color(0xFF60A5FA), modifier = Modifier.size(16.dp))
                                     Text(
                                         text = "ARTICLES (${sortedFeeds.size})",
-                                        color = Color(0xFFD1D5DB),
+                                        color = Color(0xFF60A5FA),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         letterSpacing = 0.8.sp
@@ -630,7 +617,7 @@ fun SettingsSheet(
                                     Icon(Icons.Rounded.Storage, contentDescription = null, tint = Color(0xFFC084FC), modifier = Modifier.size(16.dp))
                                     Text(
                                         text = "SUBREDDITS (${sortedSubreddits.size})",
-                                        color = Color(0xFFD1D5DB),
+                                        color = Color(0xFFC084FC),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         letterSpacing = 0.8.sp
@@ -704,6 +691,10 @@ fun SettingsSheet(
                             }
                         }
 
+                        // [PODCASTS-MODULE:BEGIN]
+                        extraSubscriptionsSlot?.invoke()
+                        // [PODCASTS-MODULE:END]
+
                         // Import Subscriptions
                         when (importFlow) {
                             ImportFlowState.NONE -> {
@@ -745,19 +736,9 @@ fun SettingsSheet(
                                                 opmlOpenLauncher.launch(arrayOf("*/*"))
                                             }
                                         }
-                                        BackupFormatTile(
-                                            icon = Icons.Rounded.Storage,
-                                            title = "JSON\n(Everything)",
-                                            accentColor = accentColor,
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            if (feeds.isNotEmpty() || subreddits.isNotEmpty()) {
-                                                importFlow = ImportFlowState.MODE_JSON
-                                            } else {
-                                                pendingReplaceImport = false
-                                                jsonOpenLauncher.launch(arrayOf("application/json", "*/*"))
-                                            }
-                                        }
+                                        // [PODCASTS-MODULE:BEGIN]
+                                        extraImportOptionSlot?.invoke(this)
+                                        // [PODCASTS-MODULE:END]
                                     }
                                     Text(
                                         text = "Cancel",
@@ -771,7 +752,7 @@ fun SettingsSheet(
                                 }
                             }
 
-                            ImportFlowState.MODE_OPML, ImportFlowState.MODE_JSON -> {
+                            ImportFlowState.MODE_OPML -> {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -782,7 +763,7 @@ fun SettingsSheet(
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Text(
-                                        text = "You have existing subscriptions.",
+                                        text = "You have existing RSS subscriptions.",
                                         color = Color(0xFFE0E7FF),
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium
@@ -795,11 +776,7 @@ fun SettingsSheet(
                                             modifier = Modifier.weight(1f)
                                         ) {
                                             pendingReplaceImport = true
-                                            if (importFlow == ImportFlowState.MODE_OPML) {
-                                                opmlOpenLauncher.launch(arrayOf("*/*"))
-                                            } else {
-                                                jsonOpenLauncher.launch(arrayOf("application/json", "*/*"))
-                                            }
+                                            opmlOpenLauncher.launch(arrayOf("*/*"))
                                         }
                                         BackupFormatTile(
                                             icon = Icons.Rounded.Add,
@@ -808,11 +785,7 @@ fun SettingsSheet(
                                             modifier = Modifier.weight(1f)
                                         ) {
                                             pendingReplaceImport = false
-                                            if (importFlow == ImportFlowState.MODE_OPML) {
-                                                opmlOpenLauncher.launch(arrayOf("*/*"))
-                                            } else {
-                                                jsonOpenLauncher.launch(arrayOf("application/json", "*/*"))
-                                            }
+                                            opmlOpenLauncher.launch(arrayOf("*/*"))
                                         }
                                     }
                                     Text(
@@ -861,14 +834,9 @@ fun SettingsSheet(
                                     ) {
                                         opmlSaveLauncher.launch("flusso2-subscriptions.opml")
                                     }
-                                    BackupFormatTile(
-                                        icon = Icons.Rounded.Storage,
-                                        title = "JSON\n(Everything)",
-                                        accentColor = accentColor,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        jsonSaveLauncher.launch("flusso2-backup.json")
-                                    }
+                                    // [PODCASTS-MODULE:BEGIN]
+                                    extraExportOptionSlot?.invoke(this)
+                                    // [PODCASTS-MODULE:END]
                                 }
                                 Text(
                                     text = "Cancel",
@@ -1512,7 +1480,7 @@ private fun AboutSettingsPanel(
         ) {
             Text("App Information", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             Text(
-                text = "Flusso2 è un lettore RSS & Reddit nativo progettato per velocità, OLED Pure Black e Reader Mode completo con supporto OPML, JSON e WorkManager.",
+                text = "Flusso2 è un lettore RSS & Reddit nativo progettato per velocità, OLED Pure Black e Reader Mode completo con supporto OPML e WorkManager.",
                 color = Color(0xFF9CA3AF),
                 fontSize = 13.sp,
                 lineHeight = 19.sp

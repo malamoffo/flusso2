@@ -233,7 +233,18 @@ const NOISE_ROLES = new Set([
   'toolbar',
 ]);
 
+const MAX_CONTENT_CACHE = 60;
 const contentCache = new Map<string, ArticleContentData>();
+
+function setContentCache(id: string, data: ArticleContentData): void {
+  if (contentCache.size >= MAX_CONTENT_CACHE && !contentCache.has(id)) {
+    const oldestKey = contentCache.keys().next().value;
+    if (oldestKey) {
+      contentCache.delete(oldestKey);
+    }
+  }
+  contentCache.set(id, data);
+}
 const STORAGE_CACHE_KEY = 'flusso2_article_content_cache_v6';
 const STALE_NOISE_MARKER_REGEX =
   /follow topics and authors|advertiser content from|this is the title for the native ad|\bmost popular\b|where to buy:|sign up to get the best deals|posts from this author will be added|kill the newsletter!\s*feed settings/i;
@@ -775,7 +786,7 @@ export async function getOrFetchArticleContent(article: Article, signal?: AbortS
 
   const disk = loadDiskCache()[article.id];
   if (isCacheValid(disk)) {
-    contentCache.set(article.id, disk);
+    setContentCache(article.id, disk);
     return disk;
   }
 
@@ -784,7 +795,7 @@ export async function getOrFetchArticleContent(article: Article, signal?: AbortS
     if (res.body) {
       const scraped = extractReadableContent(res.body, article);
       if (scraped && scraped.contentHtml.length > 100) {
-        contentCache.set(article.id, scraped);
+        setContentCache(article.id, scraped);
         saveToDiskCache(scraped);
         return scraped;
       }
@@ -811,7 +822,7 @@ export async function getOrFetchArticleContent(article: Article, signal?: AbortS
     siteName: '',
     isScraped: false,
   };
-  contentCache.set(article.id, fallback);
+  setContentCache(article.id, fallback);
   return fallback;
 }
 
@@ -868,7 +879,7 @@ export function extractPrimaryArticleImage(
   return null;
 }
 
-function normalizeImageSignature(rawUrl: string): { exact: string; pathKey: string; fileStem: string } {
+export function normalizeImageSignature(rawUrl: string): { exact: string; pathKey: string; fileStem: string } {
   const exact = rawUrl.trim().toLowerCase();
   try {
     const parsed = new URL(rawUrl.trim());
@@ -881,7 +892,7 @@ function normalizeImageSignature(rawUrl: string): { exact: string; pathKey: stri
     return {
       exact,
       pathKey: `${host}${path}`,
-      fileStem: fileStem.length >= 10 && !/^(image|photo|cover|thumb|thumbnail|default|banner|featured)$/.test(fileStem) ? fileStem : '',
+      fileStem: fileStem.length >= 8 && !/^(image|photo|cover|thumb|thumbnail|default|banner|featured)$/.test(fileStem) ? fileStem : '',
     };
   } catch {
     return { exact, pathKey: exact, fileStem: '' };
@@ -941,14 +952,18 @@ export function stripCoverImageFromHtml(html: string, coverUrls: Array<string | 
   Array.from(body.querySelectorAll('img')).forEach((img) => {
     const src = img.getAttribute('src') || '';
     if (!src || !isCoverMatch(src)) return;
+    const anchor = img.closest('a');
     const figure = img.closest('figure');
     img.remove();
+    if (anchor && !anchor.querySelector('img, video, audio, iframe') && !cleanText(anchor.textContent || '')) {
+      anchor.remove();
+    }
     if (figure && !figure.querySelector('img, video, audio, iframe')) {
       figure.remove();
     }
   });
 
-  Array.from(body.querySelectorAll('p, div, figure')).forEach((el) => {
+  Array.from(body.querySelectorAll('a, p, div, figure')).forEach((el) => {
     if (!el.querySelector('img, video, audio, iframe') && !cleanText(el.textContent || '')) {
       el.remove();
     }

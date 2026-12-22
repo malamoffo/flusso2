@@ -21,6 +21,8 @@ import org.jsoup.parser.Parser
 import java.net.URI
 import java.time.Instant
 import java.time.OffsetDateTime
+import java.util.Collections
+import java.util.LinkedHashMap
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -35,7 +37,8 @@ data class RedditComment(
     val createdUtc: Long,
     val depth: Int,
     val replies: List<RedditComment> = emptyList(),
-    val mediaUrls: List<String> = emptyList()
+    val mediaUrls: List<String> = emptyList(),
+    val parentId: String? = null
 )
 
 data class RedditCommentsResult(
@@ -48,8 +51,133 @@ class RedditRepository(private val db: FlussoDatabase) {
     private val subredditDao = db.subredditDao()
     private val postDao = db.redditPostDao()
 
-    private val commentsCache = ConcurrentHashMap<String, RedditCommentsResult>()
+    private val commentsCache: MutableMap<String, RedditCommentsResult> =
+        Collections.synchronizedMap(object : LinkedHashMap<String, RedditCommentsResult>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, RedditCommentsResult>?): Boolean {
+                return size > 50
+            }
+        })
     private val cursorsBySubreddit = ConcurrentHashMap<String, String>()
+
+    companion object {
+        private data class ImageSignature(
+            val exact: String,
+            val pathKey: String,
+            val fileStem: String
+        )
+
+        private fun normalizeImageSignature(rawUrl: String): ImageSignature {
+            val clean = Parser.unescapeEntities(rawUrl.trim(), false)
+            return runCatching {
+                val uri = URI(clean)
+                val host = (uri.host ?: "").lowercase(Locale.ROOT).removePrefix("www.")
+                val path = (uri.path ?: "").lowercase(Locale.ROOT)
+                val query = uri.rawQuery?.let { "?$it" } ?: ""
+                val isRedditMedia = host == "preview.redd.it" ||
+                    host == "i.redd.it" ||
+                    host == "external-preview.redd.it" ||
+                    host == "i.imgur.com"
+                val fileName = path.substringAfterLast('/')
+                val stem = fileName.substringBeforeLast('.')
+                ImageSignature(
+                    exact = "$host$path$query",
+                    pathKey = if (isRedditMedia) "reddit-media:$path" else "$host$path",
+                    fileStem = if (stem.length >= 8) stem else ""
+                )
+            }.getOrElse {
+                val lower = clean.lowercase(Locale.ROOT)
+                ImageSignature(exact = lower, pathKey = lower, fileStem = "")
+            }
+        }
+
+        internal fun cleanRedditSelftextHtml(
+            rawHtml: String?,
+            heroImageUrl: String? = null,
+            postUrl: String? = null
+        ): String? {
+            if (rawHtml.isNullOrBlank()) return null
+            val working = rawHtml.replace(Regex("<!--\\s*SC_(?:OFF|ON)\\s*-->", RegexOption.IGNORE_CASE), "")
+            val doc = Jsoup.parseBodyFragment(working)
+
+            // Strip Reddit Atom feed wrapper tables ("submitted by /u/... [link] [comments]")
+            for (table in doc.body().select("table").toList()) {
+                val txt = table.text().replace(Regex("\\s+"), " ").trim()
+                val hasRedditMeta = Regex("\\bsubmitted by\\b", RegexOption.IGNORE_CASE).containsMatchIn(txt) ||
+                    Regex("\\[\\s*comments\\s*\\]", RegexOption.IGNORE_CASE).containsMatchIn(txt) ||
+                    table.selectFirst("a[href*=/user/]") != null
+                if (hasRedditMeta) {
+                    val mdBlocks = table.select(".md")
+                    for (md in mdBlocks) {
+                        table.before(md.outerHtml())
+                    }
+                    table.remove()
+                }
+            }
+
+            // Strip RSS boilerplate links ("Comments", "[comments]", "[link]")
+            for (a in doc.body().select("a").toList()) {
+                val href = a.attr("href")
+                val txt = a.text().replace(Regex("\\s+"), " ").trim()
+                val isRssMetaLink = Regex("^(?:\\[?\\s*comments?\\s*\\]?|\\[?\\s*link\\s*\\]?)$", RegexOption.IGNORE_CASE).matches(txt) &&
+                    (Regex("reddit\\.com/r/[^/]+/comments/", RegexOption.IGNORE_CASE).containsMatchIn(href) ||
+                        postUrl.isNullOrBlank() ||
+                        href == postUrl)
+                if (isRssMetaLink) {
+                    a.remove()
+                }
+            }
+
+            val coverSigs = listOfNotNull(heroImageUrl, postUrl)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .map { normalizeImageSignature(it) }
+
+            fun isHeroMatch(candidate: String?): Boolean {
+                if (candidate.isNullOrBlank() || coverSigs.isEmpty()) return false
+                val sig = normalizeImageSignature(candidate)
+                return coverSigs.any { cov ->
+                    cov.exact == sig.exact ||
+                        (cov.pathKey.isNotEmpty() && cov.pathKey == sig.pathKey) ||
+                        (cov.fileStem.isNotEmpty() && cov.fileStem == sig.fileStem)
+                }
+            }
+
+            if (coverSigs.isNotEmpty()) {
+                for (img in doc.body().select("img").toList()) {
+                    val src = img.attr("src").ifBlank { img.attr("data-src") }
+                    if (src.isBlank() || isHeroMatch(src)) {
+                        val parentAnchor = img.parent()?.takeIf { it.tagName().equals("a", ignoreCase = true) }
+                        img.remove()
+                        if (parentAnchor != null &&
+                            parentAnchor.selectFirst("img") == null &&
+                            parentAnchor.text().isBlank()
+                        ) {
+                            parentAnchor.remove()
+                        }
+                    }
+                }
+
+                for (a in doc.body().select("a").toList()) {
+                    val href = a.attr("href")
+                    if (!isHeroMatch(href)) continue
+                    val txt = a.text().replace(Regex("\\s+"), " ").trim()
+                    val isUrlOrImageLabel = txt.isEmpty() ||
+                        txt.startsWith("http://", ignoreCase = true) ||
+                        txt.startsWith("https://", ignoreCase = true) ||
+                        isHeroMatch(txt) ||
+                        Regex("\\.(?:jpg|jpeg|png|gif|webp)$", RegexOption.IGNORE_CASE).containsMatchIn(txt)
+                    if (isUrlOrImageLabel && a.selectFirst("img") == null) {
+                        a.remove()
+                    }
+                }
+            }
+
+            val cleaned = doc.body().html()
+                .replace(Regex("^(?:\\s*<br\\s*/?>)+|(?:\\s*<br\\s*/?>)+$", RegexOption.IGNORE_CASE), "")
+                .trim()
+            return cleaned.takeIf { it.isNotBlank() && doc.body().text().isNotBlank() }
+        }
+    }
 
     val subredditsFlow: Flow<List<SubredditEntity>> = subredditDao.observeAll()
     val postsFlow: Flow<List<RedditPostEntity>> = postDao.observeAll()
@@ -295,6 +423,10 @@ class RedditRepository(private val db: FlussoDatabase) {
 
             val rawSelftextHtml = child.optString("selftext_html").takeIf { it.isNotBlank() && it != "null" }
             val plainSelftext = child.optString("selftext").takeIf { it.isNotBlank() && it != "null" && it != "[removed]" && it != "[deleted]" }
+            val resolvedPostUrl = urlStr.ifBlank { "https://www.reddit.com${child.optString("permalink")}" }
+            val resolvedImageUrl = imageUrl?.let { Parser.unescapeEntities(it, false) }
+            val rawCombinedHtml = rawSelftextHtml?.let { Parser.unescapeEntities(it, false) }
+                ?: plainSelftext?.let { "<p>${Parser.unescapeEntities(it, false).replace("\n\n", "</p><p>").replace("\n", "<br/>")}</p>" }
             out += RedditPostEntity(
                 id = fullId,
                 originalId = postId,
@@ -302,14 +434,13 @@ class RedditRepository(private val db: FlussoDatabase) {
                 subredditName = subName,
                 title = Parser.unescapeEntities(child.optString("title"), false),
                 author = child.optString("author").ifBlank { "reddit_user" },
-                url = urlStr.ifBlank { "https://www.reddit.com${child.optString("permalink")}" },
+                url = resolvedPostUrl,
                 permalink = child.optString("permalink"),
                 score = child.optInt("score", child.optInt("ups", 1)),
                 numComments = child.optInt("num_comments", 0),
                 createdUtc = (child.optDouble("created_utc", System.currentTimeMillis() / 1000.0) * 1000.0).toLong(),
-                selftextHtml = rawSelftextHtml?.let { Parser.unescapeEntities(it, false) }
-                    ?: plainSelftext?.let { "<p>${Parser.unescapeEntities(it, false).replace("\n\n", "</p><p>").replace("\n", "<br/>")}</p>" },
-                imageUrl = imageUrl?.let { Parser.unescapeEntities(it, false) },
+                selftextHtml = cleanRedditSelftextHtml(rawCombinedHtml, resolvedImageUrl, resolvedPostUrl),
+                imageUrl = resolvedImageUrl,
                 isRead = prev?.isRead ?: false,
                 readAt = prev?.readAt,
                 isFavorite = prev?.isFavorite ?: false
@@ -407,8 +538,29 @@ class RedditRepository(private val db: FlussoDatabase) {
             val updated = entry.selectFirst("updated")?.text() ?: entry.selectFirst("published")?.text()
             val createdMs = parseIsoDate(updated)
             val contentHtml = entry.selectFirst("content")?.text().orEmpty()
-            val thumb = entry.selectFirst("media|thumbnail, thumbnail")?.attr("url")
+            var imageUrl = entry.selectFirst("media|thumbnail, thumbnail")?.attr("url")
                 ?.takeIf { it.startsWith("http") }
+                ?.let { Parser.unescapeEntities(it, false) }
+            var outboundUrl = link.ifBlank { "https://www.reddit.com$permalink" }
+
+            if (contentHtml.isNotBlank()) {
+                val htmlDoc = Jsoup.parseBodyFragment(contentHtml)
+                val bodyImg = htmlDoc.selectFirst("img")?.attr("src")
+                    ?.takeIf { it.startsWith("http") }
+                    ?.let { Parser.unescapeEntities(it, false) }
+                if (!bodyImg.isNullOrBlank() &&
+                    (imageUrl.isNullOrBlank() || Regex("width=(?:108|140)\\b", RegexOption.IGNORE_CASE).containsMatchIn(imageUrl))
+                ) {
+                    imageUrl = bodyImg
+                }
+                val linkAnchor = htmlDoc.select("a").firstOrNull { a ->
+                    Regex("^\\[\\s*link\\s*\\]$", RegexOption.IGNORE_CASE).matches(a.text().trim())
+                }
+                val safeOutbound = linkAnchor?.attr("href")?.takeIf { it.startsWith("http") }
+                if (!safeOutbound.isNullOrBlank()) {
+                    outboundUrl = safeOutbound
+                }
+            }
 
             out += RedditPostEntity(
                 id = fullId,
@@ -417,13 +569,13 @@ class RedditRepository(private val db: FlussoDatabase) {
                 subredditName = subreddit.name,
                 title = Parser.unescapeEntities(title, false),
                 author = author,
-                url = link.ifBlank { "https://www.reddit.com$permalink" },
+                url = outboundUrl,
                 permalink = permalink,
                 score = max(1, prev?.score ?: 1),
                 numComments = prev?.numComments ?: 0,
                 createdUtc = createdMs,
-                selftextHtml = contentHtml.ifBlank { null },
-                imageUrl = thumb,
+                selftextHtml = cleanRedditSelftextHtml(contentHtml, imageUrl, outboundUrl),
+                imageUrl = imageUrl,
                 isRead = prev?.isRead ?: false,
                 readAt = prev?.readAt,
                 isFavorite = prev?.isFavorite ?: false
@@ -530,6 +682,34 @@ class RedditRepository(private val db: FlussoDatabase) {
                 }
             }
 
+            // Reddit Atom comment feed (reliable even when .json is blocked with 403)
+            val subPath = if (postId.isNotBlank() && post.subredditName.isNotBlank()) {
+                "/r/${post.subredditName}/comments/$postId"
+            } else cleanPath
+            val rssPaths = listOf(subPath, cleanPath)
+                .filter { it.contains("/r/") && it.contains("/comments/") }
+                .distinct()
+
+            for (pathItem in rssPaths) {
+                val atomRes = runCatching {
+                    val rssUrl = "https://www.reddit.com$pathItem/.rss"
+                    val textRes = FlussoHttpClient.fetchText(rssUrl, isRss = true)
+                    if (!textRes.body.contains("<entry")) return@runCatching null
+                    val parsedComments = parseRedditAtomComments(textRes.body, postId)
+                    if (parsedComments.isNotEmpty() || post.numComments == 0) {
+                        RedditCommentsResult(parsedComments, null, max(post.numComments, countAllComments(parsedComments)))
+                    } else null
+                }.getOrNull()
+                if (atomRes != null) {
+                    val total = countAllComments(atomRes.comments)
+                    if (total > post.numComments) {
+                        postDao.updateStats(post.id, post.score, total)
+                    }
+                    commentsCache[post.permalink] = atomRes
+                    return@withContext atomRes
+                }
+            }
+
             // Fallback: Arctic Shift comment tree
             if (postId.isNotBlank()) {
                 val arcticTree = runCatching {
@@ -541,8 +721,34 @@ class RedditRepository(private val db: FlussoDatabase) {
                     if (parsedComments.isNotEmpty()) RedditCommentsResult(parsedComments, null, countAllComments(parsedComments)) else null
                 }.getOrNull()
                 if (arcticTree != null) {
+                    val total = countAllComments(arcticTree.comments)
+                    if (total > post.numComments) {
+                        postDao.updateStats(post.id, post.score, total)
+                    }
                     commentsCache[post.permalink] = arcticTree
                     return@withContext arcticTree
+                }
+            }
+
+            // Fallback: RSS2JSON comment feed bridge
+            for (pathItem in rssPaths) {
+                val r2jRes = runCatching {
+                    val targetRss = "https://www.reddit.com$pathItem/.rss"
+                    val encoded = java.net.URLEncoder.encode(targetRss, "UTF-8")
+                    val r2jUrl = "https://api.rss2json.com/v1/api.json?rss_url=$encoded"
+                    val textRes = FlussoHttpClient.fetchText(r2jUrl, isRss = false)
+                    val parsedComments = parseRss2JsonComments(textRes.body)
+                    if (parsedComments.isNotEmpty()) {
+                        RedditCommentsResult(parsedComments, null, countAllComments(parsedComments))
+                    } else null
+                }.getOrNull()
+                if (r2jRes != null) {
+                    val total = countAllComments(r2jRes.comments)
+                    if (total > post.numComments) {
+                        postDao.updateStats(post.id, post.score, total)
+                    }
+                    commentsCache[post.permalink] = r2jRes
+                    return@withContext r2jRes
                 }
             }
 
@@ -588,26 +794,39 @@ class RedditRepository(private val db: FlussoDatabase) {
         val out = mutableListOf<RedditComment>()
         for (i in 0 until children.length()) {
             val child = children.optJSONObject(i) ?: continue
-            if (child.optString("kind") != "t1") continue
-            val data = child.optJSONObject("data") ?: continue
+            val kind = child.optString("kind")
+            if (kind.isNotBlank() && kind != "t1") continue
+            val data = when {
+                kind == "t1" -> child.optJSONObject("data")
+                child.has("data") && !child.has("body") -> child.optJSONObject("data")
+                else -> child
+            } ?: continue
+            if (!data.has("body") && !data.has("body_html")) continue
 
             val id = data.optString("id").ifBlank { UUID.randomUUID().toString() }
-            val author = data.optString("author").ifBlank { "unknown" }
+            val parentId = data.optString("parent_id").takeIf { it.isNotBlank() }
+            val author = data.optString("author").removePrefix("/u/").removePrefix("u/").ifBlank { "unknown" }
             val bodyText = data.optString("body").trim()
             val rawHtml = data.optString("body_html")
                 .takeIf { it.isNotBlank() && it != "null" }
                 ?.let { Parser.unescapeEntities(it, false) }
                 ?: "<p>${Parser.unescapeEntities(bodyText, false)}</p>"
-            val score = data.optInt("score", 1)
+            val score = data.optInt("score", data.optInt("ups", 1))
             val createdMs = (data.optDouble("created_utc", System.currentTimeMillis() / 1000.0) * 1000.0).toLong()
 
             val repliesList = mutableListOf<RedditComment>()
-            val repliesObj = data.optJSONObject("replies")
+            val repliesChildren = data.optJSONObject("replies")
                 ?.optJSONObject("data")
                 ?.optJSONArray("children")
-            if (repliesObj != null) {
-                repliesList += parseCommentChildrenJson(repliesObj, depth + 1)
+                ?: data.optJSONArray("replies")
+            if (repliesChildren != null) {
+                repliesList += parseCommentChildrenJson(repliesChildren, depth + 1)
             }
+
+            val isRemovedShell = (author == "[deleted]" || bodyText == "[removed]" || bodyText == "[deleted]") &&
+                repliesList.isEmpty() &&
+                (bodyText == "[removed]" || bodyText == "[deleted]")
+            if (isRemovedShell) continue
 
             out += RedditComment(
                 id = id,
@@ -618,7 +837,130 @@ class RedditRepository(private val db: FlussoDatabase) {
                 createdUtc = createdMs,
                 depth = depth,
                 replies = repliesList,
-                mediaUrls = extractCommentMediaUrls(data, bodyText)
+                mediaUrls = extractCommentMediaUrls(data, bodyText),
+                parentId = parentId
+            )
+        }
+        return buildCommentTree(out)
+    }
+
+    private fun buildCommentTree(flatComments: List<RedditComment>): List<RedditComment> {
+        if (flatComments.isEmpty()) return emptyList()
+        class MutableNode(
+            val comment: RedditComment,
+            val children: MutableList<MutableNode> = mutableListOf()
+        )
+        val byId = mutableMapOf<String, MutableNode>()
+        for (c in flatComments) {
+            val clean = c.id.removePrefix("t1_").removePrefix("T1_")
+            byId[clean] = MutableNode(c.copy(replies = emptyList()))
+        }
+        val roots = mutableListOf<MutableNode>()
+        for (c in flatComments) {
+            val clean = c.id.removePrefix("t1_").removePrefix("T1_")
+            val node = byId[clean] ?: continue
+            val parentClean = c.parentId?.removePrefix("t1_")?.removePrefix("T1_")?.takeIf { it.isNotBlank() && !it.startsWith("t3_") }
+            val parentNode = parentClean?.let { byId[it] }
+            if (parentNode != null && parentNode !== node) {
+                parentNode.children.add(node)
+            } else {
+                roots.add(node)
+            }
+        }
+        fun toImmutable(node: MutableNode, d: Int): RedditComment {
+            val children = node.children.map { toImmutable(it, d + 1) }
+            return node.comment.copy(depth = d, replies = children)
+        }
+        return roots.map { toImmutable(it, 0) }
+    }
+
+    private fun parseRedditAtomComments(xml: String, postId: String): List<RedditComment> {
+        val doc: Document = Jsoup.parse(xml, "", Parser.xmlParser())
+        val entries = doc.select("entry")
+        val out = mutableListOf<RedditComment>()
+
+        entries.forEachIndexed { idx, entry ->
+            val rawId = entry.selectFirst("id")?.text()?.trim().orEmpty()
+            if (rawId.startsWith("t3_", ignoreCase = true)) return@forEachIndexed
+            if (postId.isNotBlank() && rawId == postId) return@forEachIndexed
+
+            val titleText = Parser.unescapeEntities(entry.selectFirst("title")?.text().orEmpty(), false)
+            val authorEl = entry.selectFirst("author > name")?.text().orEmpty()
+            val titleAuthorMatch = Regex("^/?u/([^\\s]+)\\s+on\\s+", RegexOption.IGNORE_CASE).find(titleText)
+            if (!rawId.startsWith("t1_", ignoreCase = true) && titleAuthorMatch == null) return@forEachIndexed
+
+            val author = (authorEl.ifBlank { titleAuthorMatch?.groupValues?.getOrNull(1).orEmpty() })
+                .removePrefix("/u/")
+                .removePrefix("u/")
+                .trim()
+                .ifBlank { "unknown" }
+
+            val rawContent = entry.selectFirst("content")?.text().orEmpty()
+            val bodyHtml = cleanRedditSelftextHtml(rawContent) ?: return@forEachIndexed
+            val plain = Jsoup.parseBodyFragment(bodyHtml).text().trim()
+            if (plain.isBlank() || ((plain == "[deleted]" || plain == "[removed]") && author == "[deleted]")) {
+                return@forEachIndexed
+            }
+
+            val updated = entry.selectFirst("updated")?.text() ?: entry.selectFirst("published")?.text()
+            val createdMs = parseIsoDate(updated)
+            val commentId = rawId.removePrefix("t1_").removePrefix("T1_").ifBlank { "atom_$idx" }
+
+            out += RedditComment(
+                id = commentId,
+                author = author,
+                bodyHtml = bodyHtml,
+                bodyText = plain,
+                score = 1,
+                createdUtc = createdMs,
+                depth = 0,
+                replies = emptyList(),
+                mediaUrls = extractCommentMediaUrls(JSONObject(), rawContent)
+            )
+        }
+        return out
+    }
+
+    private fun parseRss2JsonComments(rawBody: String): List<RedditComment> {
+        val idxStart = rawBody.indexOf('{').coerceAtLeast(0)
+        val items = runCatching { JSONObject(rawBody.substring(idxStart)).optJSONArray("items") }.getOrNull()
+            ?: return emptyList()
+
+        val out = mutableListOf<RedditComment>()
+        for (idx in 0 until items.length()) {
+            val item = items.optJSONObject(idx) ?: continue
+            val guid = item.optString("guid").trim()
+            if (guid.startsWith("t3_", ignoreCase = true)) continue
+            val title = item.optString("title")
+            val titleAuthorMatch = Regex("^/?u/([^\\s]+)\\s+on\\s+", RegexOption.IGNORE_CASE).find(title)
+            if (!guid.startsWith("t1_", ignoreCase = true) && titleAuthorMatch == null) continue
+
+            val author = item.optString("author")
+                .ifBlank { titleAuthorMatch?.groupValues?.getOrNull(1).orEmpty() }
+                .removePrefix("/u/")
+                .removePrefix("u/")
+                .trim()
+                .ifBlank { "unknown" }
+
+            val rawContent = item.optString("content").ifBlank { item.optString("description") }
+            val bodyHtml = cleanRedditSelftextHtml(rawContent) ?: continue
+            val plain = Jsoup.parseBodyFragment(bodyHtml).text().trim()
+            if (plain.isBlank() || plain == "[deleted]" || plain == "[removed]") continue
+
+            val pubDateStr = item.optString("pubDate").trim().takeIf { it.isNotBlank() }
+                ?.let { "${it.replace(" ", "T")}Z" }
+            val createdMs = parseIsoDate(pubDateStr)
+
+            out += RedditComment(
+                id = guid.removePrefix("t1_").removePrefix("T1_").ifBlank { "r2j_${idx}_$author" },
+                author = author,
+                bodyHtml = bodyHtml,
+                bodyText = plain,
+                score = 1,
+                createdUtc = createdMs,
+                depth = 0,
+                replies = emptyList(),
+                mediaUrls = extractCommentMediaUrls(JSONObject(), rawContent)
             )
         }
         return out

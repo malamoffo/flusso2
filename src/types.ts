@@ -1,4 +1,6 @@
-export type FlussoSection = 'saved' | 'inbox' | 'reddit';
+// [PODCASTS-MODULE:BEGIN]
+export type FlussoSection = 'saved' | 'inbox' | 'podcasts' | 'reddit';
+// [PODCASTS-MODULE:END]
 export type RedditSort = 'hot' | 'new';
 export type EvidenzaLevel = 'alta' | 'media' | 'bassa';
 export type SwipeAction = 'toggleFavorite' | 'remove' | 'none';
@@ -69,6 +71,7 @@ export interface RedditComment {
   depth: number;
   replies?: RedditComment[];
   mediaUrls?: string[];
+  parentId?: string;
 }
 
 export interface RefreshProgress {

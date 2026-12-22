@@ -66,6 +66,9 @@ import com.flusso.app.ui.model.FlussoSection
 import com.flusso.app.ui.model.RedditSort
 import com.flusso.app.ui.model.RefreshProgress
 import com.flusso.app.ui.theme.FlussoColors
+// [PODCASTS-MODULE:BEGIN]
+import com.flusso.app.features.podcasts.ui.PodcastColors
+// [PODCASTS-MODULE:END]
 import java.util.Locale
 
 @Composable
@@ -81,6 +84,12 @@ fun FlussoHeader(
     selectedSourceId: String = "all",
     subreddits: List<com.flusso.app.data.model.SubredditEntity> = emptyList(),
     selectedSubreddit: String = "all",
+    // [PODCASTS-MODULE:BEGIN]
+    podcastsUnreadOnly: Boolean = true,
+    podcastOptions: List<Pair<String, String>> = emptyList(),
+    selectedPodcastId: String = "all",
+    onPodcastChange: (String) -> Unit = {},
+    // [PODCASTS-MODULE:END]
     progress: RefreshProgress?,
     onScrollToTop: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
@@ -94,6 +103,9 @@ fun FlussoHeader(
         targetValue = when (activeSection) {
             FlussoSection.SAVED -> if (headerScrolled) FlussoColors.SavedBarGlassScrolled else FlussoColors.SavedBarGlass
             FlussoSection.INBOX -> if (headerScrolled) FlussoColors.InboxBarGlassScrolled else FlussoColors.InboxBarGlass
+            // [PODCASTS-MODULE:BEGIN]
+            FlussoSection.PODCASTS -> if (headerScrolled) PodcastColors.BarGlassScrolled else PodcastColors.BarGlass
+            // [PODCASTS-MODULE:END]
             FlussoSection.REDDIT -> if (headerScrolled) FlussoColors.RedditBarGlassScrolled else FlussoColors.RedditBarGlass
         },
         animationSpec = tween(280),
@@ -103,6 +115,9 @@ fun FlussoHeader(
         targetValue = when (activeSection) {
             FlussoSection.SAVED -> FlussoColors.SavedDrawerGlass
             FlussoSection.INBOX -> FlussoColors.InboxDrawerGlass
+            // [PODCASTS-MODULE:BEGIN]
+            FlussoSection.PODCASTS -> PodcastColors.DrawerGlass
+            // [PODCASTS-MODULE:END]
             FlussoSection.REDDIT -> FlussoColors.RedditDrawerGlass
         },
         animationSpec = tween(280),
@@ -112,6 +127,9 @@ fun FlussoHeader(
         targetValue = when (activeSection) {
             FlussoSection.SAVED -> FlussoColors.SavedBarBorder
             FlussoSection.INBOX -> FlussoColors.InboxBarBorder
+            // [PODCASTS-MODULE:BEGIN]
+            FlussoSection.PODCASTS -> PodcastColors.BarBorder
+            // [PODCASTS-MODULE:END]
             FlussoSection.REDDIT -> FlussoColors.RedditBarBorder
         },
         animationSpec = tween(280),
@@ -121,6 +139,9 @@ fun FlussoHeader(
     val sectionAccent = when (activeSection) {
         FlussoSection.SAVED -> FlussoColors.SavedAmber
         FlussoSection.INBOX -> FlussoColors.InboxBlue
+        // [PODCASTS-MODULE:BEGIN]
+        FlussoSection.PODCASTS -> PodcastColors.Primary
+        // [PODCASTS-MODULE:END]
         FlussoSection.REDDIT -> FlussoColors.RedditPurple
     }
 
@@ -182,6 +203,9 @@ fun FlussoHeader(
                         tint = when (activeSection) {
                             FlussoSection.SAVED -> Color(0xFFFACC15)
                             FlussoSection.INBOX -> FlussoColors.InboxBlueLight
+                            // [PODCASTS-MODULE:BEGIN]
+                            FlussoSection.PODCASTS -> PodcastColors.Light
+                            // [PODCASTS-MODULE:END]
                             FlussoSection.REDDIT -> FlussoColors.RedditPurpleLight
                         },
                         modifier = Modifier.size(24.dp)
@@ -220,6 +244,17 @@ fun FlussoHeader(
                             onClick = onScrollToTop
                         )
                     }
+                    // [PODCASTS-MODULE:BEGIN]
+                    FlussoSection.PODCASTS -> {
+                        StatusDotPill(
+                            label = if (podcastsUnreadOnly) "New" else "Read",
+                            accent = PodcastColors.Light,
+                            dotColor = PodcastColors.Primary,
+                            dotAlpha = pulseAlpha,
+                            onClick = onScrollToTop
+                        )
+                    }
+                    // [PODCASTS-MODULE:END]
                     FlussoSection.REDDIT -> {
                         Row(
                             modifier = Modifier
@@ -291,10 +326,12 @@ fun FlussoHeader(
                     Box(modifier = Modifier.weight(1f)) {
                         if (searchQuery.isEmpty()) {
                             Text(
-                                text = if (activeSection == FlussoSection.REDDIT) {
-                                    "Search Reddit posts..."
-                                } else {
-                                    "Search articles..."
+                                text = when (activeSection) {
+                                    FlussoSection.REDDIT -> "Search Reddit posts..."
+                                    // [PODCASTS-MODULE:BEGIN]
+                                    FlussoSection.PODCASTS -> "Cerca episodi podcast..."
+                                    // [PODCASTS-MODULE:END]
+                                    else -> "Search articles..."
                                 },
                                 color = FlussoColors.TextSecondary,
                                 fontSize = 15.sp
@@ -331,7 +368,15 @@ fun FlussoHeader(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (activeSection != FlussoSection.REDDIT) {
+                    // [PODCASTS-MODULE:BEGIN]
+                    if (activeSection == FlussoSection.PODCASTS) {
+                        val podLabel = podcastOptions.find { it.first == selectedPodcastId }?.second ?: "Tutti i podcast"
+                        SimpleFilterDropdownPill(
+                            label = podLabel,
+                            options = listOf("all" to "Tutti i podcast") + podcastOptions,
+                            onSelect = onPodcastChange
+                        )
+                    } else /* [PODCASTS-MODULE:END] */ if (activeSection != FlussoSection.REDDIT) {
                         val selectedFeedTitle = feeds.find { it.id == selectedSourceId }?.title ?: "All Sources"
                         SimpleFilterDropdownPill(
                             label = selectedFeedTitle,

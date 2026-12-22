@@ -48,6 +48,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.flusso.app.ui.model.FlussoSection
 import com.flusso.app.ui.theme.FlussoColors
+// [PODCASTS-MODULE:BEGIN]
+import com.flusso.app.features.podcasts.ui.PodcastColors
+// [PODCASTS-MODULE:END]
 
 @Composable
 fun FlussoFloatingActions(
@@ -139,16 +142,18 @@ fun FlussoFloatingActions(
             }
         }
 
-        // 3. Mark All Read FAB (INBOX and REDDIT, 56.dp)
+        // 3. Mark All Read FAB (INBOX, PODCASTS and REDDIT, 56.dp)
         AnimatedVisibility(
             visible = activeSection != FlussoSection.SAVED,
             enter = fadeIn() + scaleIn(),
             exit = fadeOut() + scaleOut()
         ) {
-            val primaryColor = if (activeSection == FlussoSection.REDDIT) {
-                FlussoColors.RedditPurpleDeep
-            } else {
-                FlussoColors.InboxBlueDeep
+            val primaryColor = when (activeSection) {
+                FlussoSection.REDDIT -> FlussoColors.RedditPurpleDeep
+                // [PODCASTS-MODULE:BEGIN]
+                FlussoSection.PODCASTS -> PodcastColors.Deep
+                // [PODCASTS-MODULE:END]
+                else -> FlussoColors.InboxBlueDeep
             }
 
             Box(
@@ -179,14 +184,35 @@ fun FlussoFloatingActions(
 @Composable
 fun MarkAllReadDialog(
     activeSection: FlussoSection,
+    // [PODCASTS-MODULE:BEGIN]
+    podcastsUnreadOnly: Boolean = true,
+    // [PODCASTS-MODULE:END]
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
     val confirmColor = when (activeSection) {
         FlussoSection.REDDIT -> FlussoColors.RedditPurpleDeep
+        // [PODCASTS-MODULE:BEGIN]
+        FlussoSection.PODCASTS -> PodcastColors.Deep
+        // [PODCASTS-MODULE:END]
         FlussoSection.SAVED -> Color(0xFFCA8A04)
         FlussoSection.INBOX -> FlussoColors.InboxBlueDeep
     }
+    // [PODCASTS-MODULE:BEGIN]
+    val dialogTitle = if (activeSection == FlussoSection.PODCASTS) {
+        if (podcastsUnreadOnly) "Segna tutti come Read?" else "Segna tutti come New?"
+    } else "Mark all as read?"
+    val dialogBody = if (activeSection == FlussoSection.PODCASTS) {
+        if (podcastsUnreadOnly) {
+            "Tutti gli episodi podcast nella vista New saranno spostati in Read."
+        } else {
+            "Tutti gli episodi podcast nella vista Read saranno spostati in New."
+        }
+    } else "This will mark all articles in the current view as read."
+    val confirmLabel = if (activeSection == FlussoSection.PODCASTS) {
+        if (podcastsUnreadOnly) "Segna Read" else "Segna New"
+    } else "Mark All"
+    // [PODCASTS-MODULE:END]
 
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -198,14 +224,14 @@ fun MarkAllReadDialog(
                 .padding(24.dp)
         ) {
             Text(
-                text = "Mark all as read?",
+                text = dialogTitle,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = FlussoColors.TextPrimary
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "This will mark all articles in the current view as read.",
+                text = dialogBody,
                 fontSize = 14.sp,
                 color = FlussoColors.TextSecondary
             )
@@ -235,7 +261,7 @@ fun MarkAllReadDialog(
                     shape = CircleShape,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Mark All", fontWeight = FontWeight.Medium)
+                    Text(confirmLabel, fontWeight = FontWeight.Medium)
                 }
             }
         }

@@ -1,0 +1,309 @@
+package com.flusso.app.features.podcasts.data
+
+import androidx.room.withTransaction
+import com.flusso.app.data.network.FlussoHttpClient
+import com.flusso.app.features.podcasts.playback.PodcastPlaybackManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+
+class PodcastRepository(private val db: PodcastDatabase) {
+    val podcastsFlow: Flow<List<PodcastEntity>> = db.podcastDao().observeAll()
+    val episodesFlow: Flow<List<PodcastEpisodeEntity>> = db.episodeDao().observeAll()
+
+    suspend fun pruneCompletedAndReadNonFavorites() = withContext(Dispatchers.IO) {
+        val all = db.episodeDao().getAllOnce()
+        val toRemoveIds = all.filter { ep ->
+            (ep.isRead && !ep.isFavorite) ||
+                isEpisodeNearlyCompleted(ep.playbackPositionSec, ep.durationSec)
+        }.map { it.id }
+
+        if (toRemoveIds.isNotEmpty()) {
+            dismissAndDelete(toRemoveIds)
+            PodcastPlaybackManager.notifyLibraryChanged()
+        }
+    }
+
+    suspend fun addPodcast(
+        feedUrl: String,
+        titleHint: String? = null,
+        authorHint: String? = null,
+        artworkHint: String? = null,
+        descriptionHint: String? = null,
+        source: String = "rss"
+    ): Result<PodcastEntity> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanUrl = feedUrl.trim()
+            val normalizedKey = PodcastSearchService.normalizeUrlKey(cleanUrl)
+            val existingList = db.podcastDao().getAll()
+            if (existingList.any { PodcastSearchService.normalizeUrlKey(it.feedUrl) == normalizedKey }) {
+                error("Podcast già presente.")
+            }
+
+            val fetched = FlussoHttpClient.fetchText(cleanUrl, isRss = true)
+            val parsed = PodcastParser.parseRss(fetched.body, cleanUrl)
+            val resolvedArt = parsed.podcast.artworkUrl ?: artworkHint
+            val entity = parsed.podcast.copy(
+                title = parsed.podcast.title.ifBlank { titleHint ?: "Podcast" },
+                author = parsed.podcast.author.ifBlank { authorHint.orEmpty() },
+                artworkUrl = resolvedArt,
+                description = parsed.podcast.description ?: descriptionHint,
+                source = source,
+                etag = fetched.etag,
+                lastModified = fetched.lastModified
+            )
+            val dismissedIds = db.dismissedDao().getAllIds().toHashSet()
+            val filteredEpisodes = parsed.episodes
+                .filterNot { it.id in dismissedIds }
+                .map { ep ->
+                    if (ep.artworkUrl.isNullOrBlank() && !resolvedArt.isNullOrBlank()) {
+                        ep.copy(artworkUrl = resolvedArt)
+                    } else ep
+                }
+
+            db.withTransaction {
+                db.podcastDao().upsert(entity)
+                if (filteredEpisodes.isNotEmpty()) {
+                    db.episodeDao().insertMissing(filteredEpisodes)
+                }
+            }
+            PodcastPlaybackManager.notifyLibraryChanged()
+            entity
+        }
+    }
+
+    suspend fun removePodcast(podcastId: String) = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            db.episodeDao().deleteByPodcastId(podcastId)
+            db.podcastDao().deleteById(podcastId)
+        }
+        PodcastPlaybackManager.notifyLibraryChanged()
+    }
+
+    suspend fun refreshAll(): String? = withContext(Dispatchers.IO) {
+        val list = db.podcastDao().getAll()
+        if (list.isEmpty()) return@withContext null
+
+        val dismissedIds = db.dismissedDao().getAllIds().toHashSet()
+        val missingEpArtPodcastIds = db.episodeDao().getPodcastIdsWithMissingEpisodeArtwork().toHashSet()
+
+        val semaphore = Semaphore(4)
+        val errors: List<String?> = coroutineScope {
+            list.map { pod ->
+                async {
+                    semaphore.withPermit {
+                        try {
+                            val needsArtRepair = pod.artworkUrl.isNullOrBlank() ||
+                                pod.id in missingEpArtPodcastIds
+                            val res = FlussoHttpClient.fetchText(
+                                url = pod.feedUrl,
+                                isRss = true,
+                                etag = if (needsArtRepair) null else pod.etag,
+                                lastModified = if (needsArtRepair) null else pod.lastModified
+                            )
+                            if (res.notModified) {
+                                db.podcastDao().update(
+                                    pod.copy(
+                                        lastFetched = System.currentTimeMillis(),
+                                        lastRefreshStatus = "success",
+                                        error = null
+                                    )
+                                )
+                                return@withPermit null
+                            }
+                            val parsed = PodcastParser.parseRss(res.body, pod.feedUrl, pod)
+                            val activeEpisodes = parsed.episodes.filterNot { it.id in dismissedIds }
+                            db.withTransaction {
+                                db.podcastDao().update(
+                                    parsed.podcast.copy(
+                                        etag = res.etag,
+                                        lastModified = res.lastModified
+                                    )
+                                )
+                                if (activeEpisodes.isNotEmpty()) {
+                                    db.episodeDao().insertMissing(activeEpisodes)
+                                    for (ep in activeEpisodes) {
+                                        db.episodeDao().refreshMetadata(
+                                            id = ep.id,
+                                            title = ep.title,
+                                            description = ep.description,
+                                            showNotesHtml = ep.showNotesHtml,
+                                            audioUrl = ep.audioUrl,
+                                            durationSec = ep.durationSec,
+                                            artworkUrl = ep.artworkUrl,
+                                            episodeUrl = ep.episodeUrl,
+                                            podcastTitle = parsed.podcast.title,
+                                            chaptersUrl = ep.chaptersUrl,
+                                            chaptersJson = ep.chaptersJson
+                                        )
+                                    }
+                                }
+                            }
+                            null
+                        } catch (e: Exception) {
+                            val err = e.message ?: "Errore su ${pod.title}"
+                            db.podcastDao().update(
+                                pod.copy(
+                                    lastRefreshStatus = "error",
+                                    error = err
+                                )
+                            )
+                            err
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+        PodcastPlaybackManager.notifyLibraryChanged()
+        errors.lastOrNull { !it.isNullOrBlank() }
+    }
+
+    suspend fun toggleFavorite(episodeId: String) = withContext(Dispatchers.IO) {
+        val current = db.episodeDao().getById(episodeId) ?: return@withContext
+        val nextFav = !current.isFavorite
+        if (!nextFav && current.isRead) {
+            dismissAndDelete(listOf(episodeId))
+        } else {
+            db.episodeDao().setFavorite(
+                id = episodeId,
+                isFavorite = nextFav,
+                readAt = System.currentTimeMillis()
+            )
+        }
+        PodcastPlaybackManager.notifyLibraryChanged()
+    }
+
+    suspend fun markReadBulk(ids: List<String>, isRead: Boolean) = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext
+        if (isRead) {
+            val allById = db.episodeDao().getAllOnce().associateBy { it.id }
+            val favIds = mutableListOf<String>()
+            val nonFavIds = mutableListOf<String>()
+            for (id in ids) {
+                val ep = allById[id] ?: continue
+                if (ep.isFavorite) favIds.add(id) else nonFavIds.add(id)
+            }
+            val now = System.currentTimeMillis()
+            db.withTransaction {
+                favIds.chunked(400).forEach { chunk ->
+                    db.episodeDao().setReadStatusBulk(chunk, isRead = true, readAt = now)
+                }
+                if (nonFavIds.isNotEmpty()) {
+                    dismissAndDeleteInTx(nonFavIds, now)
+                }
+            }
+        } else {
+            ids.chunked(400).forEach { chunk ->
+                db.episodeDao().setReadStatusBulk(chunk, isRead = false, readAt = null)
+            }
+        }
+        PodcastPlaybackManager.notifyLibraryChanged()
+    }
+
+    suspend fun completeAndRemoveEpisode(episodeId: String) = withContext(Dispatchers.IO) {
+        dismissAndDelete(listOf(episodeId))
+        PodcastPlaybackManager.notifyLibraryChanged()
+    }
+
+    suspend fun savePlaybackPosition(episodeId: String, positionSec: Int) = withContext(Dispatchers.IO) {
+        val clamped = positionSec.coerceAtLeast(0)
+        val ep = db.episodeDao().getById(episodeId)
+        if (ep != null && isEpisodeNearlyCompleted(clamped, ep.durationSec)) {
+            dismissAndDelete(listOf(episodeId))
+            PodcastPlaybackManager.notifyLibraryChanged()
+        } else {
+            db.episodeDao().updatePlaybackPosition(episodeId, clamped)
+        }
+    }
+
+    suspend fun fetchAndSaveChapters(episode: PodcastEpisodeEntity): List<PodcastChapter> = withContext(Dispatchers.IO) {
+        val url = episode.chaptersUrl ?: return@withContext emptyList()
+        val chapters = PodcastChaptersService.fetchChaptersJson(url)
+        if (chapters.isNotEmpty()) {
+            db.episodeDao().updateChaptersJson(episode.id, PodcastChaptersService.serialize(chapters))
+        }
+        chapters
+    }
+
+    suspend fun previewPodcast(
+        feedUrl: String,
+        titleHint: String? = null,
+        authorHint: String? = null,
+        artworkHint: String? = null,
+        descriptionHint: String? = null,
+        source: String = "apple"
+    ): Result<Pair<PodcastEntity, List<PodcastEpisodeEntity>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanUrl = feedUrl.trim()
+            val fetched = FlussoHttpClient.fetchText(cleanUrl, isRss = true)
+            val parsed = PodcastParser.parseRss(fetched.body, cleanUrl)
+            val entity = parsed.podcast.copy(
+                title = parsed.podcast.title.ifBlank { titleHint ?: "Podcast" },
+                author = parsed.podcast.author.ifBlank { authorHint.orEmpty() },
+                artworkUrl = parsed.podcast.artworkUrl ?: artworkHint,
+                description = parsed.podcast.description ?: descriptionHint,
+                source = source
+            )
+            entity to parsed.episodes.sortedByDescending { it.pubDate }.take(10)
+        }
+    }
+
+    data class OpmlImportSummary(val added: Int, val skipped: Int, val failed: Int)
+
+    suspend fun importOpmlEntries(entries: List<PodcastSearchService.OpmlPodcastEntry>): OpmlImportSummary = withContext(Dispatchers.IO) {
+        val existingKeys = db.podcastDao().getAll()
+            .map { PodcastSearchService.normalizeUrlKey(it.feedUrl) }
+            .toHashSet()
+        var skipped = 0
+        val pending = mutableListOf<PodcastSearchService.OpmlPodcastEntry>()
+        for (entry in entries) {
+            val key = PodcastSearchService.normalizeUrlKey(entry.feedUrl)
+            if (key.isEmpty() || !existingKeys.add(key)) {
+                skipped += 1
+            } else {
+                pending.add(entry)
+            }
+        }
+        val semaphore = Semaphore(4)
+        val outcomes = coroutineScope {
+            pending.map { entry ->
+                async {
+                    semaphore.withPermit {
+                        addPodcast(
+                            feedUrl = entry.feedUrl,
+                            titleHint = entry.title,
+                            source = "rss"
+                        ).isSuccess
+                    }
+                }
+            }.awaitAll()
+        }
+        val added = outcomes.count { it }
+        val failed = outcomes.size - added
+        OpmlImportSummary(added = added, skipped = skipped, failed = failed)
+    }
+
+    private suspend fun dismissAndDelete(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            dismissAndDeleteInTx(ids, now)
+        }
+    }
+
+    private suspend fun dismissAndDeleteInTx(ids: List<String>, timestamp: Long) {
+        val records = ids.map { DismissedPodcastEpisodeEntity(id = it, dismissedAt = timestamp) }
+        records.chunked(400).forEach { chunk ->
+            db.dismissedDao().insertAll(chunk)
+        }
+        ids.chunked(400).forEach { chunk ->
+            db.episodeDao().deleteByIds(chunk)
+        }
+        db.dismissedDao().trimToMax(2000)
+    }
+}

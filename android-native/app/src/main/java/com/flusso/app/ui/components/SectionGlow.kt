@@ -1,6 +1,5 @@
 package com.flusso.app.ui.components
 
-import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Spacer
@@ -8,19 +7,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
 import com.flusso.app.ui.model.FlussoSection
 import com.flusso.app.ui.theme.FlussoColors
+// [PODCASTS-MODULE:BEGIN]
+import com.flusso.app.features.podcasts.ui.PodcastColors
+// [PODCASTS-MODULE:END]
 
 /**
  * Mirrors Flusso2's ambient SectionGlow + background atmospheric blobs
- * using GPU-accelerated cached radial gradients and RenderEffect blur on Android 12+.
+ * using GPU-accelerated cached radial gradients without costly full-screen RenderEffect blurs.
  */
 @Composable
 fun FlussoAmbientBackground(
@@ -32,6 +31,9 @@ fun FlussoAmbientBackground(
         targetValue = when (activeSection) {
             FlussoSection.SAVED -> FlussoColors.SavedAmberWarm.copy(alpha = 0.34f)
             FlussoSection.INBOX -> themeAccentColor.copy(alpha = 0.36f)
+            // [PODCASTS-MODULE:BEGIN]
+            FlussoSection.PODCASTS -> PodcastColors.Primary.copy(alpha = 0.36f)
+            // [PODCASTS-MODULE:END]
             FlussoSection.REDDIT -> FlussoColors.RedditPurple.copy(alpha = 0.36f)
         },
         animationSpec = tween(durationMillis = 700),
@@ -42,6 +44,9 @@ fun FlussoAmbientBackground(
         targetValue = when (activeSection) {
             FlussoSection.SAVED -> FlussoColors.SavedAmber.copy(alpha = 0.24f)
             FlussoSection.INBOX -> FlussoColors.InboxBlue.copy(alpha = 0.26f)
+            // [PODCASTS-MODULE:BEGIN]
+            FlussoSection.PODCASTS -> PodcastColors.Green.copy(alpha = 0.24f)
+            // [PODCASTS-MODULE:END]
             FlussoSection.REDDIT -> FlussoColors.RedditFlame.copy(alpha = 0.26f)
         },
         animationSpec = tween(durationMillis = 700),
@@ -52,22 +57,18 @@ fun FlussoAmbientBackground(
         targetValue = when (activeSection) {
             FlussoSection.SAVED -> FlussoColors.SavedAmberDeep.copy(alpha = 0.20f)
             FlussoSection.INBOX -> Color(0xFF6366F1).copy(alpha = 0.22f)
+            // [PODCASTS-MODULE:BEGIN]
+            FlussoSection.PODCASTS -> PodcastColors.Teal.copy(alpha = 0.22f)
+            // [PODCASTS-MODULE:END]
             FlussoSection.REDDIT -> FlussoColors.RedditFuchsia.copy(alpha = 0.22f)
         },
         animationSpec = tween(durationMillis = 700),
         label = "ambientTertiary"
     )
 
-    val gpuBlurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        Modifier.blur(radius = 56.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-    } else {
-        Modifier
-    }
-
     Spacer(
         modifier = modifier
             .fillMaxSize()
-            .then(gpuBlurModifier)
             .drawWithCache {
                 val w = size.width
                 val h = size.height
@@ -115,24 +116,23 @@ fun SectionGlowOverlay(
     val topGlow = when (variant) {
         FlussoSection.SAVED -> FlussoColors.SavedAmberWarm.copy(alpha = 0.28f)
         FlussoSection.INBOX -> themeAccentColor.copy(alpha = 0.30f)
+        // [PODCASTS-MODULE:BEGIN]
+        FlussoSection.PODCASTS -> PodcastColors.Primary.copy(alpha = 0.30f)
+        // [PODCASTS-MODULE:END]
         FlussoSection.REDDIT -> FlussoColors.RedditPurple.copy(alpha = 0.30f)
     }
     val sideGlow = when (variant) {
         FlussoSection.SAVED -> FlussoColors.SavedAmber.copy(alpha = 0.18f)
         FlussoSection.INBOX -> FlussoColors.InboxIndigo.copy(alpha = 0.18f)
+        // [PODCASTS-MODULE:BEGIN]
+        FlussoSection.PODCASTS -> PodcastColors.Teal.copy(alpha = 0.20f)
+        // [PODCASTS-MODULE:END]
         FlussoSection.REDDIT -> FlussoColors.RedditFlame.copy(alpha = 0.20f)
-    }
-
-    val gpuBlurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        Modifier.blur(radius = 48.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-    } else {
-        Modifier
     }
 
     Spacer(
         modifier = modifier
             .fillMaxSize()
-            .then(gpuBlurModifier)
             .drawWithCache {
                 val w = size.width
                 val h = size.height

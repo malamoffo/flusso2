@@ -175,6 +175,13 @@ dependencies {
     implementation(libs.androidx.browser)
     implementation(libs.kotlinx.coroutines.android)
 
+    // [PODCASTS-MODULE:BEGIN]
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.session)
+    implementation(libs.androidx.media3.common)
+    implementation(libs.androidx.media3.datasource.okhttp)
+    // [PODCASTS-MODULE:END]
+
     // Unit Testing & Benchmarking
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

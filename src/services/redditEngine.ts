@@ -1,8 +1,17 @@
 import { RedditComment, RedditPost, RedditSort, Subreddit } from '../types';
 import { decodeHtmlEntities, getSafeUrl, proxyFetch } from './rssEngine';
-import { sanitizeArticleHtml } from '../utils/articleExtractor';
+import { normalizeImageSignature, sanitizeArticleHtml, stripCoverImageFromHtml } from '../utils/articleExtractor';
 
+const MAX_COMMENTS_CACHE = 50;
 const commentsCache = new Map<string, { comments: RedditComment[]; score?: number; numComments?: number }>();
+
+function setCommentsCache(permalink: string, result: { comments: RedditComment[]; score?: number; numComments?: number }) {
+  if (commentsCache.size >= MAX_COMMENTS_CACHE) {
+    const oldestKey = commentsCache.keys().next().value;
+    if (oldestKey) commentsCache.delete(oldestKey);
+  }
+  commentsCache.set(permalink, result);
+}
 
 function parseHttpUrl(rawUrl: string): URL | null {
   try {
@@ -153,14 +162,112 @@ function extractPostImage(post: any): string | undefined {
   return raw ? getSafeUrl(decodeHtmlEntities(raw)) || undefined : undefined;
 }
 
+export function cleanRedditSelftextHtml(
+  rawHtml: string | undefined,
+  baseUrl: string,
+  heroImageUrl?: string,
+  postUrl?: string
+): string {
+  if (!rawHtml || !rawHtml.trim()) return '';
+
+  let working = rawHtml.replace(/<!--\s*SC_(?:OFF|ON)\s*-->/gi, '');
+  try {
+    const doc = new DOMParser().parseFromString(working, 'text/html');
+
+    // Remove Reddit Atom feed wrapper tables ("submitted by /u/... [link] [comments]")
+    Array.from(doc.body.querySelectorAll('table')).forEach((table) => {
+      const txt = (table.textContent || '').replace(/\s+/g, ' ').trim();
+      const hasRedditMeta =
+        /\bsubmitted by\b/i.test(txt) ||
+        /\[\s*comments\s*\]/i.test(txt) ||
+        Boolean(table.querySelector('a[href*="/user/"]'));
+      if (hasRedditMeta) {
+        const mdBlocks = Array.from(table.querySelectorAll('.md'));
+        if (mdBlocks.length > 0 && table.parentNode) {
+          mdBlocks.forEach((md) => table.parentNode!.insertBefore(md, table));
+        }
+        table.remove();
+      }
+    });
+
+    // Remove trailing RSS feed boilerplate links like "Comments", "[comments]", "[link]"
+    Array.from(doc.body.querySelectorAll('a')).forEach((a) => {
+      const href = a.getAttribute('href') || '';
+      const txt = (a.textContent || '').replace(/\s+/g, ' ').trim();
+      const isRssMetaLink =
+        /^(?:\[?\s*comments?\s*\]?|\[?\s*link\s*\]?)$/i.test(txt) &&
+        (/reddit\.com\/r\/[^/]+\/comments\//i.test(href) || !postUrl || href === postUrl);
+      if (isRssMetaLink) {
+        a.remove();
+      }
+    });
+
+    // Remove duplicate anchors/links that point directly to the already displayed hero image
+    const coverCandidates = [heroImageUrl, postUrl].filter((u): u is string => Boolean(u && u.trim()));
+    const coverSigs = coverCandidates.map((u) => normalizeImageSignature(u));
+    const isHeroMatch = (candidate?: string | null): boolean => {
+      if (!candidate || !candidate.trim()) return false;
+      const sig = normalizeImageSignature(candidate);
+      return coverSigs.some(
+        (cov) =>
+          cov.exact === sig.exact ||
+          (cov.pathKey && cov.pathKey === sig.pathKey) ||
+          (cov.fileStem && cov.fileStem === sig.fileStem)
+      );
+    };
+
+    if (coverSigs.length > 0) {
+      Array.from(doc.body.querySelectorAll('img')).forEach((img) => {
+        const src = img.getAttribute('src') || img.getAttribute('data-src') || '';
+        if (!src || isHeroMatch(src)) {
+          const anchor = img.closest('a');
+          img.remove();
+          if (anchor && !anchor.querySelector('img') && !(anchor.textContent || '').trim()) {
+            anchor.remove();
+          }
+        }
+      });
+
+      Array.from(doc.body.querySelectorAll('a')).forEach((a) => {
+        const href = a.getAttribute('href') || '';
+        if (!isHeroMatch(href)) return;
+        const txt = (a.textContent || '').replace(/\s+/g, ' ').trim();
+        const isUrlOrImageLabel =
+          !txt ||
+          /^https?:\/\//i.test(txt) ||
+          isHeroMatch(txt) ||
+          /\.(jpg|jpeg|png|gif|webp)$/i.test(txt);
+        if (isUrlOrImageLabel && !a.querySelector('img')) {
+          a.remove();
+        }
+      });
+    }
+
+    working = doc.body.innerHTML;
+  } catch {
+    // keep working
+  }
+
+  const sanitized = sanitizeArticleHtml(working, baseUrl);
+  const deduped = stripCoverImageFromHtml(sanitized, [heroImageUrl, postUrl]);
+  return deduped
+    .replace(/^(?:\s*<br\s*\/?>)+|(?:\s*<br\s*\/?>)+$/gi, '')
+    .trim();
+}
+
 function mapRawRedditPost(p: any, subreddit: Subreddit): RedditPost {
   const originalId = String(p.id || p.name || crypto.randomUUID().slice(0, 10));
   const permalink = p.permalink || `/r/${subreddit.name}/comments/${originalId}/`;
-  const selftextHtml = p.selftext_html
+  const imageUrl = extractPostImage(p);
+  const safePostUrl = getSafeUrl(p.url) || `https://www.reddit.com${permalink}`;
+  const rawSelftextHtml = p.selftext_html
     ? decodeHtmlEntities(p.selftext_html)
     : typeof p.selftext === 'string' && p.selftext.trim()
       ? markdownToSimpleHtml(p.selftext)
       : undefined;
+  const selftextHtml = rawSelftextHtml
+    ? cleanRedditSelftextHtml(rawSelftextHtml, `https://www.reddit.com${permalink}`, imageUrl, safePostUrl) || undefined
+    : undefined;
 
   return {
     id: `${p.subreddit || subreddit.name}/${originalId}`,
@@ -169,13 +276,13 @@ function mapRawRedditPost(p: any, subreddit: Subreddit): RedditPost {
     subredditName: p.subreddit || subreddit.name,
     title: decodeHtmlEntities(p.title || ''),
     author: p.author || 'reddit_user',
-    url: getSafeUrl(p.url) || `https://www.reddit.com${permalink}`,
+    url: safePostUrl,
     permalink,
     score: typeof p.score === 'number' ? p.score : typeof p.ups === 'number' ? p.ups : 1,
     numComments: typeof p.num_comments === 'number' ? p.num_comments : 0,
     createdUtc: (p.created_utc || Date.now() / 1000) * 1000,
     selftextHtml,
-    imageUrl: extractPostImage(p),
+    imageUrl,
     isRead: 0,
     isFavorite: 0,
   };
@@ -262,6 +369,30 @@ function parseRedditAtom(xml: string, subreddit: Subreddit): RedditPost[] {
     const createdUtc = dateStr ? new Date(dateStr).getTime() || Date.now() : Date.now();
     const contentHtml = entry.querySelector('content')?.textContent || '';
     const thumb = entry.getElementsByTagNameNS('*', 'thumbnail')[0]?.getAttribute('url');
+    let imageUrl = thumb ? getSafeUrl(decodeHtmlEntities(thumb)) || undefined : undefined;
+    let outboundUrl = getSafeUrl(link) || `https://www.reddit.com${permalink}`;
+
+    if (contentHtml) {
+      try {
+        const htmlDoc = new DOMParser().parseFromString(contentHtml, 'text/html');
+        const bodyImg = htmlDoc.querySelector('img')?.getAttribute('src');
+        const safeBodyImg = bodyImg ? getSafeUrl(decodeHtmlEntities(bodyImg)) : '';
+        if (safeBodyImg && (!imageUrl || /width=(?:108|140)\b/i.test(imageUrl))) {
+          imageUrl = safeBodyImg;
+        }
+        const linkAnchor = Array.from(htmlDoc.querySelectorAll('a')).find(
+          (a) => /^\[\s*link\s*\]$/i.test((a.textContent || '').trim())
+        );
+        const safeOutbound = linkAnchor?.getAttribute('href') ? getSafeUrl(linkAnchor.getAttribute('href')!) : '';
+        if (safeOutbound) outboundUrl = safeOutbound;
+      } catch {
+        // ignore HTML inspection errors
+      }
+    }
+
+    const cleanedBody = contentHtml
+      ? cleanRedditSelftextHtml(contentHtml, `https://www.reddit.com${permalink}`, imageUrl, outboundUrl) || undefined
+      : undefined;
 
     return {
       id: `${subreddit.name}/${originalId}`,
@@ -270,13 +401,13 @@ function parseRedditAtom(xml: string, subreddit: Subreddit): RedditPost[] {
       subredditName: subreddit.name,
       title,
       author,
-      url: getSafeUrl(link) || `https://www.reddit.com${permalink}`,
+      url: outboundUrl,
       permalink,
       score: 1,
       numComments: 0,
       createdUtc,
-      selftextHtml: contentHtml || undefined,
-      imageUrl: thumb ? getSafeUrl(thumb) || undefined : undefined,
+      selftextHtml: cleanedBody,
+      imageUrl,
       isRead: 0,
       isFavorite: 0,
     };
@@ -312,6 +443,11 @@ async function fetchViaRss2Json(
     const imageUrl = rawThumb.startsWith('http') ? getSafeUrl(rawThumb) || undefined : undefined;
     const score = typeof item.stats?.likes === 'number' ? item.stats.likes : 1;
     const numComments = typeof item.stats?.comments === 'number' ? item.stats.comments : 0;
+    const safePostUrl = getSafeUrl(link) || `https://www.reddit.com${permalink}`;
+    const rawBody = item.content || item.description || undefined;
+    const selftextHtml = rawBody
+      ? cleanRedditSelftextHtml(rawBody, `https://www.reddit.com${permalink}`, imageUrl, safePostUrl) || undefined
+      : undefined;
 
     return {
       id: `${subreddit.name}/${originalId}`,
@@ -320,12 +456,12 @@ async function fetchViaRss2Json(
       subredditName: subreddit.name,
       title: decodeHtmlEntities(item.title || 'Reddit Post'),
       author: rawAuthor || 'reddit_user',
-      url: getSafeUrl(link) || `https://www.reddit.com${permalink}`,
+      url: safePostUrl,
       permalink,
       score,
       numComments,
       createdUtc: pubMs,
-      selftextHtml: item.content || item.description || undefined,
+      selftextHtml,
       imageUrl,
       isRead: 0,
       isFavorite: 0,
@@ -469,14 +605,17 @@ function parseJsonComments(children: any[], depth: number, permalink: string): R
   if (!Array.isArray(children)) return [];
   const out: RedditComment[] = [];
   for (const child of children) {
-    if (child?.kind !== 't1' || !child.data) continue;
-    const d = child.data;
+    if (child?.kind && child.kind !== 't1') continue;
+    const d = child?.kind === 't1' ? child.data : child?.data && !child?.body ? child.data : child;
+    if (!d || (d.body === undefined && d.body_html === undefined)) continue;
+
     const repliesRaw = d.replies?.data?.children || (Array.isArray(d.replies) ? d.replies : []);
     const replies = parseJsonComments(repliesRaw, depth + 1, permalink);
 
     const isRemovedShell =
-      (d.author === '[deleted]' && (d.body === '[removed]' || d.body === '[deleted]')) &&
-      replies.length === 0;
+      (d.author === '[deleted]' || d.body === '[removed]' || d.body === '[deleted]') &&
+      replies.length === 0 &&
+      (d.body === '[removed]' || d.body === '[deleted]');
     if (isRemovedShell) continue;
 
     const rawHtml = d.body_html
@@ -487,16 +626,201 @@ function parseJsonComments(children: any[], depth: number, permalink: string): R
 
     out.push({
       id: d.id || crypto.randomUUID(),
-      author: d.author || 'unknown',
+      author: String(d.author || 'unknown').replace(/^\/?u\//, ''),
       bodyHtml: sanitizeArticleHtml(rawHtml, `https://www.reddit.com${permalink}`),
-      score: typeof d.score === 'number' ? d.score : 1,
+      score: typeof d.score === 'number' ? d.score : typeof d.ups === 'number' ? d.ups : 1,
       createdUtc: (d.created_utc || Math.floor(Date.now() / 1000)) * 1000,
       depth,
       replies,
       mediaUrls: extractCommentMedia(d),
+      parentId: d.parent_id,
+    });
+  }
+  return buildCommentTree(out);
+}
+
+function buildCommentTree(comments: RedditComment[]): RedditComment[] {
+  if (!Array.isArray(comments) || comments.length === 0) return [];
+  const map = new Map<string, RedditComment & { children: RedditComment[] }>();
+  const roots: (RedditComment & { children: RedditComment[] })[] = [];
+
+  for (const c of comments) {
+    const cleanId = c.id.replace(/^t1_/, '');
+    map.set(cleanId, { ...c, replies: [], children: [] });
+  }
+
+  for (const c of comments) {
+    const cleanId = c.id.replace(/^t1_/, '');
+    const node = map.get(cleanId);
+    if (!node) continue;
+    const parentId = c.parentId?.replace(/^t1_/, '').replace(/^t3_/, '');
+    const parentNode = parentId ? map.get(parentId) : undefined;
+    if (parentNode && parentNode.id !== node.id) {
+      parentNode.children.push(node);
+    } else {
+      roots.push(node);
+    }
+  }
+
+  const toImmutable = (node: RedditComment & { children?: RedditComment[] }, depth: number): RedditComment => {
+    const replies = (node.children || []).map((child) => toImmutable(child, depth + 1));
+    return {
+      ...node,
+      depth,
+      replies,
+    };
+  };
+
+  return roots.map((root) => toImmutable(root, 0));
+}
+
+function parseRedditAtomComments(xml: string, postId: string, permalink: string): RedditComment[] {
+  const doc = new DOMParser().parseFromString(xml.replace(/^\uFEFF/, '').trim(), 'application/xml');
+  if (doc.querySelector('parsererror')) return [];
+  const entries = Array.from(doc.querySelectorAll('entry'));
+  const out: RedditComment[] = [];
+
+  for (let idx = 0; idx < entries.length; idx++) {
+    const entry = entries[idx];
+    const rawId = (entry.querySelector('id')?.textContent || '').trim();
+    if (/^t3_/i.test(rawId)) continue;
+    if (postId && rawId === postId) continue;
+
+    const titleText = decodeHtmlEntities(entry.querySelector('title')?.textContent || '');
+    const authorEl = entry.querySelector('author > name')?.textContent || '';
+    const titleAuthorMatch = titleText.match(/^\/?u\/([^\s]+)\s+on\s+/i);
+    // In Atom comment feeds without t1_ id, only keep entries structured as comment items
+    if (!/^t1_/i.test(rawId) && !titleAuthorMatch) continue;
+
+    const author = (authorEl || titleAuthorMatch?.[1] || 'unknown').replace(/^\/?u\//, '').trim() || 'unknown';
+    const rawContent = entry.querySelector('content')?.textContent || '';
+    const sanitized = sanitizeArticleHtml(
+      rawContent.replace(/<!--\s*SC_(?:OFF|ON)\s*-->/gi, ''),
+      `https://www.reddit.com${permalink}`
+    );
+    const plain = sanitized.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!plain || ((plain === '[deleted]' || plain === '[removed]') && author === '[deleted]')) {
+      continue;
+    }
+
+    const dateStr = entry.querySelector('updated')?.textContent || entry.querySelector('published')?.textContent;
+    const createdUtc = dateStr ? new Date(dateStr).getTime() || Date.now() : Date.now();
+    const commentId = rawId.replace(/^t1_/, '') || `atom_${idx}`;
+
+    out.push({
+      id: commentId,
+      author,
+      bodyHtml: sanitized,
+      score: 1,
+      createdUtc,
+      depth: 0,
+      replies: [],
+      mediaUrls: extractCommentMedia({ body: rawContent }),
     });
   }
   return out;
+}
+
+function parseRss2JsonComments(rawBody: string, permalink: string): RedditComment[] {
+  const parsed = parseJsonSafe(rawBody);
+  const items = parsed?.items;
+  if (!Array.isArray(items) || items.length === 0) return [];
+
+  const out: RedditComment[] = [];
+  for (let idx = 0; idx < items.length; idx++) {
+    const item = items[idx];
+    const guid = String(item.guid || '');
+    if (/^t3_/i.test(guid)) continue;
+    const title = String(item.title || '');
+    const titleAuthorMatch = title.match(/^\/?u\/([^\s]+)\s+on\s+/i);
+    if (!/^t1_/i.test(guid) && !titleAuthorMatch) continue;
+
+    const author = String(item.author || titleAuthorMatch?.[1] || 'unknown').replace(/^\/?u\//, '').trim() || 'unknown';
+    const rawContent = String(item.content || item.description || '');
+    const sanitized = sanitizeArticleHtml(
+      rawContent.replace(/<!--\s*SC_(?:OFF|ON)\s*-->/gi, ''),
+      `https://www.reddit.com${permalink}`
+    );
+    const plain = sanitized.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!plain || plain === '[deleted]' || plain === '[removed]') continue;
+
+    const pubMs = item.pubDate
+      ? new Date(`${String(item.pubDate).replace(' ', 'T')}Z`).getTime() || Date.now()
+      : Date.now();
+    out.push({
+      id: guid.replace(/^t1_/, '') || `r2j_${idx}_${author}`,
+      author,
+      bodyHtml: sanitized,
+      score: 1,
+      createdUtc: pubMs,
+      depth: 0,
+      replies: [],
+      mediaUrls: extractCommentMedia({ body: rawContent }),
+    });
+  }
+  return out;
+}
+
+function parseShredditHtmlComments(doc: Document, permalink: string): RedditComment[] {
+  const els = Array.from(doc.querySelectorAll('shreddit-comment'));
+  if (els.length === 0) return [];
+
+  interface MutableNode {
+    id: string;
+    parentId: string | null;
+    author: string;
+    bodyHtml: string;
+    score: number;
+    children: MutableNode[];
+  }
+
+  const nodes: MutableNode[] = [];
+  const byId = new Map<string, MutableNode>();
+
+  els.forEach((el, idx) => {
+    const id = (el.getAttribute('thingid') || `shreddit_${idx}`).replace(/^t1_/, '');
+    const rawParent = el.getAttribute('parentid') || '';
+    const parentId = !rawParent || rawParent.startsWith('t3_') ? null : rawParent.replace(/^t1_/, '');
+    const author = (el.getAttribute('author') || 'unknown').replace(/^\/?u\//, '').trim() || 'unknown';
+    const score = Number.parseInt(el.getAttribute('score') || '1', 10) || 1;
+    const bodyEl = el.querySelector('[slot="comment"]') || el.querySelector('.md');
+    const bodyText = bodyEl?.textContent?.trim() || '';
+    const rawHtml = bodyEl?.innerHTML || (bodyText ? `<p>${escapeHtml(bodyText)}</p>` : '');
+    if (!bodyText) return;
+
+    const node: MutableNode = {
+      id,
+      parentId,
+      author,
+      bodyHtml: sanitizeArticleHtml(rawHtml, `https://www.reddit.com${permalink}`),
+      score,
+      children: [],
+    };
+    nodes.push(node);
+    byId.set(id, node);
+  });
+
+  const roots: MutableNode[] = [];
+  for (const node of nodes) {
+    const parent = node.parentId ? byId.get(node.parentId) : undefined;
+    if (parent && parent !== node) {
+      parent.children.push(node);
+    } else {
+      roots.push(node);
+    }
+  }
+
+  const toImmutable = (node: MutableNode, depth: number): RedditComment => ({
+    id: node.id,
+    author: node.author,
+    bodyHtml: node.bodyHtml,
+    score: node.score,
+    createdUtc: Date.now(),
+    depth,
+    replies: node.children.map((c) => toImmutable(c, depth + 1)),
+  });
+
+  return roots.map((r) => toImmutable(r, 0));
 }
 
 function parseOldRedditComments(doc: Document, permalink: string): RedditComment[] {
@@ -565,12 +889,16 @@ export async function fetchRedditComments(
     .replace(/\/+$/, '');
   if (!cleanPath.startsWith('/')) cleanPath = `/${cleanPath}`;
   const postId = cleanPath.match(/\/comments\/([a-zA-Z0-9_]+)/i)?.[1] || post.originalId || '';
+  const subPath =
+    postId && post.subredditName
+      ? `/r/${post.subredditName}/comments/${postId}`
+      : cleanPath;
 
   const jsonUrls = [
     ...(postId
       ? [
-          `https://www.reddit.com/comments/${postId}.json?raw_json=1`,
           `https://old.reddit.com/comments/${postId}.json?raw_json=1`,
+          `https://api.reddit.com/comments/${postId}.json?raw_json=1`,
         ]
       : []),
     `https://www.reddit.com${cleanPath}.json?raw_json=1`,
@@ -588,8 +916,27 @@ export async function fetchRedditComments(
           score: typeof postData?.score === 'number' ? postData.score : undefined,
           numComments: typeof postData?.num_comments === 'number' ? postData.num_comments : undefined,
         };
-        commentsCache.set(post.permalink, result);
+        setCommentsCache(post.permalink, result);
         return result;
+      }
+    } catch {
+      if (signal?.aborted) throw new Error('Aborted');
+    }
+  }
+
+  // Reddit Atom comment feed (reliable even when .json is blocked with 403)
+  const rssPaths = Array.from(new Set([subPath, cleanPath].filter((p) => p.includes('/r/') && p.includes('/comments/'))));
+  for (const pathItem of rssPaths) {
+    try {
+      const rssUrl = `https://www.reddit.com${pathItem}/.rss`;
+      const res = await proxyFetch(rssUrl, undefined, undefined, signal);
+      if (res.body.includes('<entry')) {
+        const atomComments = parseRedditAtomComments(res.body, postId, cleanPath);
+        if (atomComments.length > 0 || post.numComments === 0) {
+          const result = { comments: atomComments };
+          setCommentsCache(post.permalink, result);
+          return result;
+        }
       }
     } catch {
       if (signal?.aborted) throw new Error('Aborted');
@@ -606,7 +953,7 @@ export async function fetchRedditComments(
         const comments = parseJsonComments(parsed.data, 0, cleanPath);
         if (comments.length > 0) {
           const result = { comments };
-          commentsCache.set(post.permalink, result);
+          setCommentsCache(post.permalink, result);
           return result;
         }
       }
@@ -615,9 +962,26 @@ export async function fetchRedditComments(
     }
   }
 
-  // HTML scraping fallback
+  // RSS2JSON comment feed bridge fallback
+  for (const pathItem of rssPaths) {
+    try {
+      const targetRss = `https://www.reddit.com${pathItem}/.rss`;
+      const r2jUrl = `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(targetRss)}`;
+      const res = await redditFetch(r2jUrl, signal);
+      const r2jComments = parseRss2JsonComments(res.body, cleanPath);
+      if (r2jComments.length > 0) {
+        const result = { comments: r2jComments };
+        setCommentsCache(post.permalink, result);
+        return result;
+      }
+    } catch {
+      if (signal?.aborted) throw new Error('Aborted');
+    }
+  }
+
+  // HTML scraping fallback (old.reddit + shreddit-comment)
   for (const htmlUrl of [
-    ...(postId ? [`https://old.reddit.com/comments/${postId}`] : []),
+    ...(postId ? [`https://old.reddit.com/comments/${postId}`, `https://www.reddit.com/comments/${postId}`] : []),
     `https://old.reddit.com${cleanPath}`,
   ]) {
     try {
@@ -626,7 +990,13 @@ export async function fetchRedditComments(
       const oldComments = parseOldRedditComments(doc, cleanPath);
       if (oldComments.length > 0) {
         const result = { comments: oldComments };
-        commentsCache.set(post.permalink, result);
+        setCommentsCache(post.permalink, result);
+        return result;
+      }
+      const shredditComments = parseShredditHtmlComments(doc, cleanPath);
+      if (shredditComments.length > 0) {
+        const result = { comments: shredditComments };
+        setCommentsCache(post.permalink, result);
         return result;
       }
     } catch {
