@@ -692,7 +692,7 @@ class PodcastPlaybackService : MediaLibraryService() {
         ): MediaSession.ConnectionResult {
             val skipBackBtn = buildSkipBackButton()
             val skipForwardBtn = buildSkipForwardButton()
-            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
                 .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS)
                 .setMediaButtonPreferences(ImmutableList.of(skipBackBtn, skipForwardBtn))
                 .build()

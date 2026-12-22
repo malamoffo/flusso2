@@ -19,12 +19,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.FormatListBulleted
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
@@ -85,7 +85,7 @@ fun PodcastPlayerPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(
-                imageVector = Icons.Rounded.VolumeUp,
+                imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
                 contentDescription = null,
                 tint = PodcastColors.Light.copy(alpha = 0.7f),
                 modifier = Modifier.size(16.dp)
@@ -147,7 +147,7 @@ fun PodcastPlayerPanel(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.FormatListBulleted,
+                    imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
                     contentDescription = null,
                     tint = PodcastColors.Light,
                     modifier = Modifier.size(14.dp)
@@ -347,7 +347,7 @@ fun PodcastPlayerPanel(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.FormatListBulleted,
+                    imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
                     contentDescription = null,
                     tint = PodcastColors.Light,
                     modifier = Modifier.size(14.dp)
