@@ -19,6 +19,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
@@ -56,6 +57,7 @@ import kotlinx.coroutines.withContext
 import java.util.Collections
 import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
@@ -242,13 +244,22 @@ object PodcastPlaybackManager {
 
         override fun onPlayerError(error: PlaybackException) {
             stopTicker()
+            val msg = when (error.errorCode) {
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+                    "Connessione internet assente. La riproduzione riprenderà quando torna la rete."
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+                    "Flusso audio temporaneamente non disponibile sul server."
+                else -> "Impossibile riprodurre questo episodio."
+            }
             _state.update {
                 it.copy(
                     isPlaying = false,
                     isBuffering = false,
-                    error = "Impossibile riprodurre questo episodio."
+                    error = msg
                 )
             }
+            persistCurrentPosition(force = true)
         }
     }
 
@@ -263,9 +274,24 @@ object PodcastPlaybackManager {
         exoPlayer?.let { return it }
 
         val ctx = context.applicationContext
-        val okHttpFactory = OkHttpDataSource.Factory(FlussoHttpClient.okHttp)
+        val audioOkHttp = FlussoHttpClient.okHttp.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+        val okHttpFactory = OkHttpDataSource.Factory(audioOkHttp)
         val dataSourceFactory = DefaultDataSource.Factory(ctx, okHttpFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(ctx).setDataSourceFactory(dataSourceFactory)
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 30_000,
+                /* maxBufferMs = */ 120_000,
+                /* bufferForPlaybackMs = */ 2_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 5_000
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
 
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -274,6 +300,7 @@ object PodcastPlaybackManager {
 
         return ExoPlayer.Builder(ctx)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -480,12 +507,21 @@ object PodcastPlaybackManager {
         episode: PodcastEpisodeEntity,
         mediaId: String,
         albumTitle: String,
-        sourceList: String?
+        sourceList: String?,
+        fallbackArtworkUrl: String? = null
     ): MediaItem {
         episodeCache[episode.id] = episode
-        val safeArt = episode.artworkUrl?.takeIf { it.startsWith("http", true) }
+        val rawArt = episode.artworkUrl?.takeIf { it.startsWith("http", true) }
+            ?: fallbackArtworkUrl?.takeIf { it.startsWith("http", true) }
+
+        val contentArtUri = appContext?.let { ctx ->
+            PodcastArtworkProvider.getArtworkContentUri(ctx, rawArt)
+        } ?: rawArt?.let { Uri.parse(it) }
+
         val extras = bundleOf(EXTRA_EPISODE_ID to episode.id).apply {
             if (sourceList != null) putString(EXTRA_SOURCE_LIST, sourceList)
+            putBoolean("android.media.browse.CONTENT_STYLE_SUPPORTED", true)
+            putInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", 1)
         }
         val metadata = MediaMetadata.Builder()
             .setTitle(episode.title)
@@ -493,7 +529,7 @@ object PodcastPlaybackManager {
             .setAlbumTitle(albumTitle)
             .setSubtitle(episode.podcastTitle)
             .setDescription(episode.description.take(240))
-            .setArtworkUri(safeArt?.let { Uri.parse(it) })
+            .setArtworkUri(contentArtUri)
             .setIsBrowsable(false)
             .setIsPlayable(true)
             .setMediaType(MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE)
@@ -734,7 +770,12 @@ class PodcastPlaybackService : MediaLibraryService() {
             val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
             serviceScope.launch {
                 runCatching {
-                    val dao = PodcastDatabase.getInstance(applicationContext).episodeDao()
+                    val db = PodcastDatabase.getInstance(applicationContext)
+                    val dao = db.episodeDao()
+                    val podcastArtMap = runCatching {
+                        db.podcastDao().getAll().associate { it.id to it.artworkUrl }
+                    }.getOrDefault(emptyMap())
+
                     val allItems: List<MediaItem> = when (parentId) {
                         PodcastPlaybackManager.ROOT_ID -> {
                             val favCount = dao.getFavoriteEpisodes().size
@@ -753,23 +794,53 @@ class PodcastPlaybackService : MediaLibraryService() {
                             )
                         }
                         PodcastPlaybackManager.NODE_QUEUE -> {
-                            dao.getFavoriteEpisodes().map { ep ->
-                                PodcastPlaybackManager.buildPlayableMediaItem(
-                                    episode = ep,
-                                    mediaId = PodcastPlaybackManager.mediaIdForQueue(ep.id),
-                                    albumTitle = "Coda",
-                                    sourceList = PodcastPlaybackManager.NODE_QUEUE
+                            val favorites = dao.getFavoriteEpisodes()
+                            if (favorites.isEmpty()) {
+                                listOf(
+                                    buildEmptyNoticeItem(
+                                        id = "empty_queue",
+                                        title = "Nessun episodio in coda",
+                                        subtitle = "Aggiungi episodi ai preferiti nell'app"
+                                    )
                                 )
+                            } else {
+                                val artUrls = favorites.mapNotNull { it.artworkUrl ?: podcastArtMap[it.podcastId] }
+                                PodcastArtworkProvider.prefetchArtworks(applicationContext, artUrls)
+
+                                favorites.map { ep ->
+                                    PodcastPlaybackManager.buildPlayableMediaItem(
+                                        episode = ep,
+                                        mediaId = PodcastPlaybackManager.mediaIdForQueue(ep.id),
+                                        albumTitle = "Coda",
+                                        sourceList = PodcastPlaybackManager.NODE_QUEUE,
+                                        fallbackArtworkUrl = podcastArtMap[ep.podcastId]
+                                    )
+                                }
                             }
                         }
                         PodcastPlaybackManager.NODE_RECENT -> {
-                            dao.getRecentEpisodes(10).map { ep ->
-                                PodcastPlaybackManager.buildPlayableMediaItem(
-                                    episode = ep,
-                                    mediaId = PodcastPlaybackManager.mediaIdForRecent(ep.id),
-                                    albumTitle = "Recenti",
-                                    sourceList = PodcastPlaybackManager.NODE_RECENT
+                            val recents = dao.getRecentEpisodes(10)
+                            if (recents.isEmpty()) {
+                                listOf(
+                                    buildEmptyNoticeItem(
+                                        id = "empty_recents",
+                                        title = "Nessun episodio recente",
+                                        subtitle = "Iscriviti ai podcast nell'app"
+                                    )
                                 )
+                            } else {
+                                val artUrls = recents.mapNotNull { it.artworkUrl ?: podcastArtMap[it.podcastId] }
+                                PodcastArtworkProvider.prefetchArtworks(applicationContext, artUrls)
+
+                                recents.map { ep ->
+                                    PodcastPlaybackManager.buildPlayableMediaItem(
+                                        episode = ep,
+                                        mediaId = PodcastPlaybackManager.mediaIdForRecent(ep.id),
+                                        albumTitle = "Recenti",
+                                        sourceList = PodcastPlaybackManager.NODE_RECENT,
+                                        fallbackArtworkUrl = podcastArtMap[ep.podcastId]
+                                    )
+                                }
                             }
                         }
                         else -> emptyList()
@@ -830,6 +901,9 @@ class PodcastPlaybackService : MediaLibraryService() {
                             if (ep == null) {
                                 LibraryResult.ofError(SessionError(SessionError.ERROR_BAD_VALUE, "Episodio non trovato"))
                             } else {
+                                val fallbackArt = runCatching {
+                                    PodcastDatabase.getInstance(applicationContext).podcastDao().getById(ep.podcastId)?.artworkUrl
+                                }.getOrNull()
                                 val album = when (sourceList) {
                                     PodcastPlaybackManager.NODE_QUEUE -> "Coda"
                                     PodcastPlaybackManager.NODE_RECENT -> "Recenti"
@@ -840,7 +914,8 @@ class PodcastPlaybackService : MediaLibraryService() {
                                         episode = ep,
                                         mediaId = mediaId,
                                         albumTitle = album,
-                                        sourceList = sourceList
+                                        sourceList = sourceList,
+                                        fallbackArtworkUrl = fallbackArt
                                     ),
                                     null
                                 )
@@ -917,7 +992,12 @@ class PodcastPlaybackService : MediaLibraryService() {
         ): ListenableFuture<MediaItemsWithStartPosition> {
             val future = SettableFuture.create<MediaItemsWithStartPosition>()
             serviceScope.launch {
-                val dao = PodcastDatabase.getInstance(applicationContext).episodeDao()
+                val db = PodcastDatabase.getInstance(applicationContext)
+                val dao = db.episodeDao()
+                val podcastArtMap = runCatching {
+                    db.podcastDao().getAll().associate { it.id to it.artworkUrl }
+                }.getOrDefault(emptyMap())
+
                 val first = mediaItems.getOrNull(startIndex.coerceIn(0, (mediaItems.size - 1).coerceAtLeast(0)))
                     ?: mediaItems.firstOrNull()
 
@@ -950,7 +1030,8 @@ class PodcastPlaybackService : MediaLibraryService() {
                                     episode = ep,
                                     mediaId = itemMediaId,
                                     albumTitle = album,
-                                    sourceList = sourceList
+                                    sourceList = sourceList,
+                                    fallbackArtworkUrl = podcastArtMap[ep.podcastId]
                                 )
                             }
                             withContext(Dispatchers.Main) {
@@ -978,7 +1059,8 @@ class PodcastPlaybackService : MediaLibraryService() {
                                 episode = ep,
                                 mediaId = item.mediaId,
                                 albumTitle = ep.podcastTitle,
-                                sourceList = sourceList
+                                sourceList = sourceList,
+                                fallbackArtworkUrl = podcastArtMap[ep.podcastId]
                             )
                         )
                     } else if (item.localConfiguration?.uri != null) {
@@ -1140,12 +1222,31 @@ class PodcastPlaybackService : MediaLibraryService() {
     }
 
     private fun buildFolderItem(id: String, title: String, subtitle: String?): MediaItem {
+        val extras = Bundle().apply {
+            putBoolean("android.media.browse.CONTENT_STYLE_SUPPORTED", true)
+            putInt("android.media.browse.CONTENT_STYLE_BROWSABLE_HINT", 1)
+            putInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", 1)
+        }
         val meta = MediaMetadata.Builder()
             .setTitle(title)
             .setSubtitle(subtitle)
             .setIsBrowsable(true)
             .setIsPlayable(false)
             .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_PODCASTS)
+            .setExtras(extras)
+            .build()
+        return MediaItem.Builder()
+            .setMediaId(id)
+            .setMediaMetadata(meta)
+            .build()
+    }
+
+    private fun buildEmptyNoticeItem(id: String, title: String, subtitle: String): MediaItem {
+        val meta = MediaMetadata.Builder()
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setIsBrowsable(false)
+            .setIsPlayable(false)
             .build()
         return MediaItem.Builder()
             .setMediaId(id)

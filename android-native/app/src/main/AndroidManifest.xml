@@ -82,6 +82,12 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </service>
+
+        <provider
+            android:name=".features.podcasts.playback.PodcastArtworkProvider"
+            android:authorities="com.flusso.app.podcast.artwork"
+            android:exported="true"
+            android:grantUriPermissions="true" />
         <!-- [PODCASTS-MODULE:END] -->
 
     </application>

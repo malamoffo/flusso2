@@ -19,7 +19,7 @@ Per rimuovere completamente la funzionalità senza introdurre regressioni e **se
    - `ui/components/FlussoFloatingActions.kt`
    - `ui/components/FlussoHeader.kt`
    - `ui/screens/SettingsSheet.kt` (slot opzionale generico `extraSubscriptionsSlot`)
-   - `AndroidManifest.xml` (permessi `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, meta-data Android Auto e `<service PodcastPlaybackService>`)
+   - `AndroidManifest.xml` (permessi `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, meta-data Android Auto, `<service PodcastPlaybackService>` e `<provider PodcastArtworkProvider>`)
    - `ui/viewmodel/FlussoViewModel.kt` (ramo `FlussoSection.PODCASTS -> Unit` e routing `"podcasts"` da notifica)
    - `ui/screens/MainShellScreen.kt` (sezione, salvati, mini-player, dialog ricerca, accordion impostazioni)
 
