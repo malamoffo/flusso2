@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#090F24" />
+      <stop offset="55%" stop-color="#050812" />
+      <stop offset="100%" stop-color="#0D1736" />
+    </linearGradient>
+    <radialGradient id="glow" cx="54" cy="50" r="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.28" />
+      <stop offset="65%" stop-color="#4F46E5" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#050812" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="dotGrad" x1="40" y1="41" x2="67" y2="68" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#93C5FD" />
+      <stop offset="100%" stop-color="#3B82F6" />
+    </linearGradient>
+    <linearGradient id="arcInnerGrad" x1="40" y1="51" x2="57" y2="68" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#BFDBFE" />
+      <stop offset="100%" stop-color="#60A5FA" />
+    </linearGradient>
+    <linearGradient id="arcOuterGrad" x1="40" y1="41" x2="67" y2="68" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#60A5FA" />
+    </linearGradient>
+  </defs>
+
+  <rect x="3" y="3" width="102" height="102" rx="24" fill="url(#bg)" stroke="#60A5FA" stroke-opacity="0.82" stroke-width="5" />
+  <circle cx="54" cy="52" r="42" fill="url(#glow)" />
+
+  <g transform="translate(54 54) scale(1.38) translate(-53.1 -54.9)">
+    <circle cx="44" cy="64" r="3.8" fill="url(#dotGrad)" />
+    <path d="M41.5,53A13.5,13.5 0,0 1,55 66.5" fill="none" stroke="url(#arcInnerGrad)" stroke-width="4.6" stroke-linecap="round" />
+    <path d="M41.5,43A23.5,23.5 0,0 1,65 66.5" fill="none" stroke="url(#arcOuterGrad)" stroke-width="4.6" stroke-linecap="round" />
+  </g>
+</svg>

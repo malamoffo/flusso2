@@ -50,7 +50,7 @@ export function normalizeAllowedEmbedUrl(rawUrl: string): AllowedEmbed | null {
       host === 'youtu.be')
   ) {
     return {
-      src: `https://www.youtube-nocookie.com/embed/${ytMatch[1]}`,
+      src: `https://www.youtube-nocookie.com/embed/${ytMatch[1]}?rel=0&playsinline=1&modestbranding=1&autoplay=0`,
       kind: 'video',
       provider: 'YouTube',
     };
@@ -945,6 +945,13 @@ export function stripCoverImageFromHtml(html: string, coverUrls: Array<string | 
     } else {
       iframe.setAttribute('src', embed.src);
       iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation allow-popups');
+      iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+      iframe.setAttribute(
+        'allow',
+        'accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen'
+      );
+      iframe.setAttribute('allowfullscreen', '');
+      iframe.setAttribute('loading', 'lazy');
       iframe.setAttribute('data-embed-kind', embed.kind);
     }
   });

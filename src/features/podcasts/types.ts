@@ -27,6 +27,7 @@ export interface Podcast {
   error?: string;
   etag?: string;
   lastModified?: string;
+  lastEpisodePubDate?: number;
 }
 
 export interface PodcastChapter {

@@ -244,34 +244,17 @@ export function usePodcastsFeature(searchQuery: string) {
   }, [visibleEpisodes, addDismissed]);
 
   const saveEpisodePosition = useCallback((episodeId: string, positionSec: number) => {
-    let completedByPosition = false;
     setEpisodes((prev) => {
       let changed = false;
-      const next: PodcastEpisode[] = [];
-      for (const ep of prev) {
-        if (ep.id !== episodeId) {
-          next.push(ep);
-          continue;
-        }
-        if (isEpisodeNearlyCompleted(positionSec, ep.durationSec)) {
-          completedByPosition = true;
-          changed = true;
-          continue;
-        }
-        if ((ep.playbackPositionSec || 0) === positionSec) {
-          next.push(ep);
-          continue;
-        }
+      const next = prev.map((ep) => {
+        if (ep.id !== episodeId) return ep;
+        if ((ep.playbackPositionSec || 0) === positionSec) return ep;
         changed = true;
-        next.push({ ...ep, playbackPositionSec: positionSec });
-      }
+        return { ...ep, playbackPositionSec: positionSec };
+      });
       return changed ? next : prev;
     });
-    if (completedByPosition) {
-      addDismissed([episodeId]);
-      setSelectedEpisodeId((prev) => (prev === episodeId ? null : prev));
-    }
-  }, [addDismissed]);
+  }, []);
 
   const saveEpisodeChapters = useCallback((episodeId: string, chapters: PodcastChapter[]) => {
     if (chapters.length === 0) return;
@@ -311,7 +294,10 @@ export function usePodcastsFeature(searchQuery: string) {
         description: candidate.description,
         source: candidate.source || 'rss',
       });
-      setPodcasts((prev) => ensureUniquePodcasts([...prev, parsed.podcast]));
+      const maxPub = parsed.episodes.reduce((max, ep) => (ep.pubDate > max ? ep.pubDate : max), 0);
+      const podcastWithPubDate: Podcast =
+        maxPub > 0 ? { ...parsed.podcast, lastEpisodePubDate: maxPub } : parsed.podcast;
+      setPodcasts((prev) => ensureUniquePodcasts([...prev, podcastWithPubDate]));
       if (parsed.episodes.length > 0) {
         setEpisodes((prev) => {
           const map = new Map(prev.map((ep) => [ep.id, ep]));
@@ -376,7 +362,12 @@ export function usePodcastsFeature(searchQuery: string) {
               : pod;
             try {
               const res = await fetchPodcastFeed(pod.feedUrl, fetchMeta, controller.signal);
-              updatedPodcasts[idx] = res.podcast;
+              const maxPub = res.episodes.reduce((max, ep) => (ep.pubDate > max ? ep.pubDate : max), 0);
+              const resolvedLastPub = Math.max(pod.lastEpisodePubDate || 0, maxPub);
+              updatedPodcasts[idx] =
+                resolvedLastPub > 0
+                  ? { ...res.podcast, lastEpisodePubDate: resolvedLastPub }
+                  : res.podcast;
               if (!res.notModified && res.episodes.length > 0) {
                 fetchedEpisodes.push(...res.episodes);
               }
@@ -464,7 +455,10 @@ export function usePodcastsFeature(searchQuery: string) {
                 title: item.title,
                 source: 'rss',
               });
-              newPodcasts.push(parsed.podcast);
+              const maxPub = parsed.episodes.reduce((max, ep) => (ep.pubDate > max ? ep.pubDate : max), 0);
+              newPodcasts.push(
+                maxPub > 0 ? { ...parsed.podcast, lastEpisodePubDate: maxPub } : parsed.podcast
+              );
               if (parsed.episodes.length > 0) {
                 newEpisodes.push(...parsed.episodes);
               }

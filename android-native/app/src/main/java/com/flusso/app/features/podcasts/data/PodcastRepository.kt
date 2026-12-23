@@ -1,7 +1,9 @@
 package com.flusso.app.features.podcasts.data
 
+import android.content.Context
 import androidx.room.withTransaction
 import com.flusso.app.data.network.FlussoHttpClient
+import com.flusso.app.features.podcasts.playback.PodcastAudioCache
 import com.flusso.app.features.podcasts.playback.PodcastPlaybackManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -12,7 +14,10 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
-class PodcastRepository(private val db: PodcastDatabase) {
+class PodcastRepository(
+    private val db: PodcastDatabase,
+    private val appContext: Context? = null
+) {
     val podcastsFlow: Flow<List<PodcastEntity>> = db.podcastDao().observeAll()
     val episodesFlow: Flow<List<PodcastEpisodeEntity>> = db.episodeDao().observeAll()
 
@@ -48,6 +53,7 @@ class PodcastRepository(private val db: PodcastDatabase) {
             val fetched = FlussoHttpClient.fetchText(cleanUrl, isRss = true)
             val parsed = PodcastParser.parseRss(fetched.body, cleanUrl)
             val resolvedArt = parsed.podcast.artworkUrl ?: artworkHint
+            val maxPubDate = parsed.episodes.maxOfOrNull { it.pubDate }?.takeIf { it > 0L }
             val entity = parsed.podcast.copy(
                 title = parsed.podcast.title.ifBlank { titleHint ?: "Podcast" },
                 author = parsed.podcast.author.ifBlank { authorHint.orEmpty() },
@@ -55,7 +61,8 @@ class PodcastRepository(private val db: PodcastDatabase) {
                 description = parsed.podcast.description ?: descriptionHint,
                 source = source,
                 etag = fetched.etag,
-                lastModified = fetched.lastModified
+                lastModified = fetched.lastModified,
+                lastEpisodePubDate = maxPubDate
             )
             val dismissedIds = db.dismissedDao().getAllIds().toHashSet()
             val filteredEpisodes = parsed.episodes
@@ -78,6 +85,11 @@ class PodcastRepository(private val db: PodcastDatabase) {
     }
 
     suspend fun removePodcast(podcastId: String) = withContext(Dispatchers.IO) {
+        val ctx = appContext
+        if (ctx != null) {
+            val eps = db.episodeDao().getAllOnce().filter { it.podcastId == podcastId }
+            eps.forEach { PodcastAudioCache.delete(ctx, it.audioUrl) }
+        }
         db.withTransaction {
             db.episodeDao().deleteByPodcastId(podcastId)
             db.podcastDao().deleteById(podcastId)
@@ -117,12 +129,15 @@ class PodcastRepository(private val db: PodcastDatabase) {
                                 return@withPermit null
                             }
                             val parsed = PodcastParser.parseRss(res.body, pod.feedUrl, pod)
+                            val maxPubDate = parsed.episodes.maxOfOrNull { it.pubDate } ?: 0L
+                            val resolvedLastPub = maxOf(pod.lastEpisodePubDate ?: 0L, maxPubDate).takeIf { it > 0L }
                             val activeEpisodes = parsed.episodes.filterNot { it.id in dismissedIds }
                             db.withTransaction {
                                 db.podcastDao().update(
                                     parsed.podcast.copy(
                                         etag = res.etag,
-                                        lastModified = res.lastModified
+                                        lastModified = res.lastModified,
+                                        lastEpisodePubDate = resolvedLastPub
                                     )
                                 )
                                 if (activeEpisodes.isNotEmpty()) {
@@ -212,13 +227,7 @@ class PodcastRepository(private val db: PodcastDatabase) {
 
     suspend fun savePlaybackPosition(episodeId: String, positionSec: Int) = withContext(Dispatchers.IO) {
         val clamped = positionSec.coerceAtLeast(0)
-        val ep = db.episodeDao().getById(episodeId)
-        if (ep != null && isEpisodeNearlyCompleted(clamped, ep.durationSec)) {
-            dismissAndDelete(listOf(episodeId))
-            PodcastPlaybackManager.notifyLibraryChanged()
-        } else {
-            db.episodeDao().updatePlaybackPosition(episodeId, clamped)
-        }
+        db.episodeDao().updatePlaybackPosition(episodeId, clamped)
     }
 
     suspend fun fetchAndSaveChapters(episode: PodcastEpisodeEntity): List<PodcastChapter> = withContext(Dispatchers.IO) {
@@ -290,6 +299,13 @@ class PodcastRepository(private val db: PodcastDatabase) {
 
     private suspend fun dismissAndDelete(ids: List<String>) {
         if (ids.isEmpty()) return
+        val ctx = appContext
+        if (ctx != null) {
+            val idSet = ids.toHashSet()
+            db.episodeDao().getAllOnce()
+                .filter { it.id in idSet }
+                .forEach { PodcastAudioCache.delete(ctx, it.audioUrl) }
+        }
         val now = System.currentTimeMillis()
         db.withTransaction {
             dismissAndDeleteInTx(ids, now)

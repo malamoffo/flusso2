@@ -336,12 +336,53 @@ fun InlineEmbedPlayer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var activated by remember(embedUrl) { mutableStateOf(false) }
+    val activity = context as? Activity
+    val youtubeVideoId = remember(embedUrl) { extractYouTubeVideoId(embedUrl) }
+    val normalizedEmbedUrl = remember(embedUrl, youtubeVideoId) {
+        if (youtubeVideoId != null) {
+            "https://www.youtube-nocookie.com/embed/$youtubeVideoId?rel=0&playsinline=1&modestbranding=1&autoplay=0"
+        } else {
+            embedUrl
+        }
+    }
+    val iframeHtml = remember(normalizedEmbedUrl, title, youtubeVideoId) {
+        if (youtubeVideoId != null) {
+            val safeTitle = title
+                .replace("&", "&amp;")
+                .replace("\"", "&quot;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+            """
+            <!DOCTYPE html>
+            <html>
+            <head>
+              <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+              <meta name="referrer" content="strict-origin-when-cross-origin">
+              <style>
+                html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+                iframe { width: 100%; height: 100%; border: 0; display: block; }
+              </style>
+            </head>
+            <body>
+              <iframe
+                src="$normalizedEmbedUrl"
+                title="$safeTitle"
+                referrerpolicy="strict-origin-when-cross-origin"
+                allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+                allowfullscreen>
+              </iframe>
+            </body>
+            </html>
+            """.trimIndent()
+        } else {
+            null
+        }
+    }
 
     val frameModifier = if (isAudio) {
         modifier
             .fillMaxWidth()
-            .height(if (activated) 168.dp else 88.dp)
+            .height(168.dp)
     } else {
         modifier
             .fillMaxWidth()
@@ -351,140 +392,114 @@ fun InlineEmbedPlayer(
     Box(
         modifier = frameModifier
             .clip(RoundedCornerShape(20.dp))
-            .background(if (activated) Color.Black else palette.primaryContainer)
+            .background(Color.Black)
             .border(1.dp, palette.outlineStrong, RoundedCornerShape(20.dp)),
         contentAlignment = Alignment.Center
     ) {
-        if (!activated) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable { activated = true }
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(50.dp)
-                        .clip(CircleShape)
-                        .background(palette.primary),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isAudio) Icons.Rounded.GraphicEq else Icons.Rounded.SmartDisplay,
-                        contentDescription = null,
-                        tint = Color(0xFF0A0F1F),
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = provider.ifBlank { if (isAudio) "Audio" else "Video" },
-                        color = palette.primary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = 1.sp
-                    )
-                    Text(
-                        text = title.ifBlank { if (isAudio) "Riproduci audio embedded" else "Riproduci video embedded" },
-                        color = palette.onPrimaryContainer,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        } else {
-            var webViewRef by remember { mutableStateOf<WebView?>(null) }
-            val activity = context as? Activity
-            var customView by remember { mutableStateOf<View?>(null) }
-            var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+        var webViewRef by remember { mutableStateOf<WebView?>(null) }
+        var customView by remember { mutableStateOf<View?>(null) }
+        var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
-            DisposableEffect(embedUrl) {
-                onDispose {
-                    runCatching {
-                        customView?.let { view ->
-                            (activity?.window?.decorView as? FrameLayout)?.removeView(view)
-                        }
-                        customViewCallback?.onCustomViewHidden()
-                        webViewRef?.apply {
-                            stopLoading()
-                            onPause()
-                            destroy()
-                        }
+        DisposableEffect(normalizedEmbedUrl) {
+            onDispose {
+                runCatching {
+                    customView?.let { view ->
+                        (activity?.window?.decorView as? FrameLayout)?.removeView(view)
                     }
-                    webViewRef = null
-                }
-            }
-
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        setBackgroundColor(android.graphics.Color.BLACK)
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.mediaPlaybackRequiresUserGesture = false
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                        settings.loadWithOverviewMode = true
-                        settings.useWideViewPort = true
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean {
-                                if (request?.isForMainFrame != true) return false
-                                val targetUrl = request.url?.toString().orEmpty()
-                                val targetHost = request.url?.host?.lowercase(Locale.ROOT).orEmpty()
-                                val embedHost = runCatching { Uri.parse(embedUrl).host?.lowercase(Locale.ROOT).orEmpty() }.getOrDefault("")
-                                if (targetHost.isNotEmpty() && targetHost == embedHost) {
-                                    return false
-                                }
-                                if (targetUrl.startsWith("https://") || targetUrl.startsWith("http://")) {
-                                    BrowserHelper.openInAppBrowser(ctx, targetUrl)
-                                }
-                                return true
-                            }
-                        }
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                                val decor = activity?.window?.decorView as? FrameLayout ?: return
-                                if (customView != null) {
-                                    callback?.onCustomViewHidden()
-                                    return
-                                }
-                                customView = view
-                                customViewCallback = callback
-                                decor.addView(
-                                    view,
-                                    FrameLayout.LayoutParams(
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                        ViewGroup.LayoutParams.MATCH_PARENT
-                                    )
-                                )
-                            }
-
-                            override fun onHideCustomView() {
-                                val decor = activity?.window?.decorView as? FrameLayout ?: return
-                                customView?.let { decor.removeView(it) }
-                                customView = null
-                                customViewCallback?.onCustomViewHidden()
-                                customViewCallback = null
-                            }
-                        }
-                        loadUrl(embedUrl)
-                        webViewRef = this
+                    customViewCallback?.onCustomViewHidden()
+                    webViewRef?.apply {
+                        stopLoading()
+                        onPause()
+                        destroy()
                     }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+                }
+                webViewRef = null
+            }
         }
+
+        AndroidView(
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.mediaPlaybackRequiresUserGesture = true
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    settings.loadWithOverviewMode = true
+                    settings.useWideViewPort = true
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            if (request?.isForMainFrame != true) return false
+                            val targetUrl = request.url?.toString().orEmpty()
+                            val targetHost = request.url?.host?.lowercase(Locale.ROOT).orEmpty()
+                            val embedHost = runCatching { Uri.parse(normalizedEmbedUrl).host?.lowercase(Locale.ROOT).orEmpty() }.getOrDefault("")
+                            val isSameEmbedHost = targetHost.isNotEmpty() && (
+                                targetHost == embedHost ||
+                                    targetHost == "flusso.app" ||
+                                    targetHost.endsWith("youtube-nocookie.com") ||
+                                    targetHost.endsWith("youtube.com")
+                            )
+                            if (isSameEmbedHost) {
+                                return false
+                            }
+                            if (targetUrl.startsWith("https://") || targetUrl.startsWith("http://")) {
+                                BrowserHelper.openInAppBrowser(ctx, targetUrl)
+                            }
+                            return true
+                        }
+                    }
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                            val decor = activity?.window?.decorView as? FrameLayout ?: return
+                            if (customView != null) {
+                                callback?.onCustomViewHidden()
+                                return
+                            }
+                            customView = view
+                            customViewCallback = callback
+                            decor.addView(
+                                view,
+                                FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                            )
+                        }
+
+                        override fun onHideCustomView() {
+                            val decor = activity?.window?.decorView as? FrameLayout ?: return
+                            customView?.let { decor.removeView(it) }
+                            customView = null
+                            customViewCallback?.onCustomViewHidden()
+                            customViewCallback = null
+                        }
+                    }
+                    if (iframeHtml != null) {
+                        loadDataWithBaseURL("https://flusso.app/", iframeHtml, "text/html", "UTF-8", null)
+                    } else {
+                        loadUrl(normalizedEmbedUrl, mapOf("Referer" to "https://flusso.app/"))
+                    }
+                    webViewRef = this
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
     }
+}
+
+private fun extractYouTubeVideoId(rawUrl: String): String? {
+    val regex = Regex(
+        """(?:youtube(?:-nocookie)?\.com/(?:embed/|v/|watch\?v=|shorts/)|youtu\.be/)([a-zA-Z0-9_-]{11})""",
+        RegexOption.IGNORE_CASE
+    )
+    return regex.find(rawUrl)?.groupValues?.getOrNull(1)
 }

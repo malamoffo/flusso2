@@ -134,7 +134,7 @@ interface DismissedPodcastEpisodeDao {
         PodcastEpisodeEntity::class,
         DismissedPodcastEpisodeEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class PodcastDatabase : RoomDatabase() {
@@ -176,6 +176,12 @@ abstract class PodcastDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE podcasts ADD COLUMN lastEpisodePubDate INTEGER")
+            }
+        }
+
         fun getInstance(context: Context): PodcastDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -183,7 +189,7 @@ abstract class PodcastDatabase : RoomDatabase() {
                     PodcastDatabase::class.java,
                     "flusso_podcasts.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

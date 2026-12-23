@@ -55,6 +55,12 @@ object FlussoHttpClient {
         "Googlebot/2.1 (+http://www.google.com/bot.html)"
     )
 
+    private val redditHtmlUserAgents = listOf(
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        DEFAULT_USER_AGENT
+    )
+
     suspend fun fetchText(
         url: String,
         isRss: Boolean = true,
@@ -69,7 +75,8 @@ object FlussoHttpClient {
 
         val userAgents = when {
             isReddit && isRssUrl -> redditRssUserAgents
-            isReddit -> redditJsonUserAgents
+            isReddit && isJson -> redditJsonUserAgents
+            isReddit -> redditHtmlUserAgents
             else -> listOf(DEFAULT_USER_AGENT)
         }
 

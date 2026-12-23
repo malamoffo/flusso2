@@ -24,7 +24,7 @@ interface RssArticleCardProps {
 }
 
 const LONG_PRESS_DELAY_MS = 70;
-const LONG_PRESS_DURATION_MS = 580;
+const LONG_PRESS_DURATION_MS = 1580;
 
 const ScrollingFeedName = React.memo(function ScrollingFeedName({
   feedName,
@@ -258,7 +258,8 @@ export const RssArticleCard = React.memo(function RssArticleCard({
       data-unread={!isSavedSection && isUnread ? '1' : undefined}
       className="relative w-full"
     >
-      <div className="relative w-full rounded-3xl shadow-md transform-gpu">
+      <div className="relative w-full pt-2">
+        <div className="relative w-full rounded-3xl shadow-md transform-gpu">
         <article
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -332,16 +333,10 @@ export const RssArticleCard = React.memo(function RssArticleCard({
           )}
 
           {!isExpanded && isUnread && !isSavedSection && (
-            <>
-              <span className="absolute top-1.5 right-4 z-30 px-2.5 py-0.5 bg-blue-600/90 backdrop-blur-md text-[9px] font-black text-white rounded-full shadow-[0_0_12px_rgba(59,130,246,0.8)] border border-blue-400 uppercase tracking-widest animate-pulse flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-cyan-300 animate-ping" />
-                NEW
-              </span>
-              <div
-                className={`absolute inset-0 z-20 pointer-events-none rounded-3xl border-2 shadow-[0_0_24px_rgba(59,130,246,0.75),inset_0_0_16px_rgba(59,130,246,0.45)] animate-pulse ${evidenzaBorder}`}
-                style={{ animationDuration: '3s' }}
-              />
-            </>
+            <div
+              className={`absolute inset-0 z-20 pointer-events-none rounded-3xl border-2 shadow-[0_0_24px_rgba(59,130,246,0.75),inset_0_0_16px_rgba(59,130,246,0.45)] animate-pulse ${evidenzaBorder}`}
+              style={{ animationDuration: '3s' }}
+            />
           )}
 
           {safeImageUrl && (
@@ -481,6 +476,13 @@ export const RssArticleCard = React.memo(function RssArticleCard({
             </div>
           )}
         </article>
+        </div>
+        {!isExpanded && isUnread && !isSavedSection && (
+          <span className="pointer-events-none absolute top-0 right-5 z-30 px-2.5 py-0.5 bg-blue-600/95 backdrop-blur-md text-[9px] font-black text-white rounded-full shadow-[0_0_12px_rgba(59,130,246,0.8)] border border-blue-400 uppercase tracking-widest animate-pulse flex items-center gap-1">
+            <span className="w-1.5 h-1.5 rounded-full bg-cyan-300 animate-ping" />
+            NEW
+          </span>
+        )}
       </div>
     </ScrollFadeCard>
   );

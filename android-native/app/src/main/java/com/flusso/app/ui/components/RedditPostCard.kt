@@ -132,8 +132,12 @@ fun RedditPostCard(
     }
 
     Box(
-        modifier = modifier
+        modifier = modifier.fillMaxWidth()
+    ) {
+    Box(
+        modifier = Modifier
             .fillMaxWidth()
+            .padding(top = 8.dp)
             .clip(RedditCardShape)
             .drawBehind {
                 drawRect(color = surfaceColor)
@@ -368,12 +372,13 @@ fun RedditPostCard(
                 )
             }
         }
+    }
 
         if (!isExpanded && isUnread) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 6.dp, end = 16.dp)
+                    .padding(end = 16.dp)
                     .clip(CircleShape)
                     .background(FlussoColors.RedditPurpleDeep.copy(alpha = 0.92f))
                     .border(1.dp, FlussoColors.RedditPurpleLight, CircleShape)

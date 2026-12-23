@@ -5,17 +5,14 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Subtle ring centered cleanly inside the 66dp adaptive icon safe zone -->
-    <path
-        android:fillColor="#1A3B82F6"
-        android:pathData="M54,28A26,26 0,1 1,28 54A26,26 0,0 1,54 28Z"
-        android:strokeWidth="1.2"
-        android:strokeColor="#4D60A5FA" />
-
-    <!-- Optically centered RSS mark around (54, 54) -->
+    <!-- Optically centered RSS mark around (54, 54) without inner circle -->
     <group
-        android:translateX="0.75"
-        android:translateY="-0.75">
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="1.28"
+        android:scaleY="1.28"
+        android:translateX="0.9"
+        android:translateY="-0.9">
 
         <!-- RSS Dot -->
         <path android:pathData="M44,64m-3.8,0a3.8,3.8 0,1 1,7.6 0a3.8,3.8 0,1 1,-7.6 0">

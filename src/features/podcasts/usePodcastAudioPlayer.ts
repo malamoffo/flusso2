@@ -164,11 +164,6 @@ export function usePodcastAudioPlayer({
       const id = loadedEpisodeIdRef.current;
       if (id) {
         persistPosition(id, audio.currentTime, false);
-        const dur =
-          Number.isFinite(audio.duration) && audio.duration > 0
-            ? audio.duration
-            : clockSnapshotRef.current.duration;
-        maybeTriggerNearCompletion(id, audio.currentTime, dur);
       }
     };
 
@@ -180,7 +175,14 @@ export function usePodcastAudioPlayer({
     const handlePause = () => {
       setIsPlaying(false);
       const id = loadedEpisodeIdRef.current;
-      if (id) persistPosition(id, audio.currentTime, true);
+      if (id) {
+        persistPosition(id, audio.currentTime, true);
+        const dur =
+          Number.isFinite(audio.duration) && audio.duration > 0
+            ? audio.duration
+            : clockSnapshotRef.current.duration;
+        maybeTriggerNearCompletion(id, audio.currentTime, dur);
+      }
     };
 
     const handleWaiting = () => setIsBuffering(true);
@@ -300,6 +302,15 @@ export function usePodcastAudioPlayer({
         audio.src = safeAudio;
         audio.playbackRate = playbackRate;
         audio.load();
+        // Best-effort offline background caching via Cache API (CORS-safe)
+        if (typeof caches !== 'undefined') {
+          caches
+            .open('flusso2-podcast-audio-v1')
+            .then((cache) => cache.match(safeAudio).then((hit) => (hit ? undefined : cache.add(safeAudio))))
+            .catch(() => {
+              // ignore opaque/CORS/quota failures
+            });
+        }
       } else if (startAtSec !== undefined) {
         try {
           audio.currentTime = Number.isFinite(audio.duration)
@@ -364,7 +375,9 @@ export function usePodcastAudioPlayer({
         updateClock(clamped, undefined);
         const id = loadedEpisodeIdRef.current;
         persistPosition(id, clamped, true);
-        maybeTriggerNearCompletion(id, clamped, maxDur);
+        if (audio.paused) {
+          maybeTriggerNearCompletion(id, clamped, maxDur);
+        }
       } catch {
         pendingSeekRef.current = clamped;
       }
@@ -403,9 +416,15 @@ export function usePodcastAudioPlayer({
 
   const stopAndClose = useCallback(() => {
     const audio = audioRef.current;
-    if (audio && loadedEpisodeIdRef.current) {
-      if (!completedIdsRef.current.has(loadedEpisodeIdRef.current)) {
-        persistPosition(loadedEpisodeIdRef.current, audio.currentTime, true);
+    const prevId = loadedEpisodeIdRef.current;
+    if (audio && prevId) {
+      const dur =
+        Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.duration
+          : clockSnapshotRef.current.duration;
+      if (!completedIdsRef.current.has(prevId)) {
+        persistPosition(prevId, audio.currentTime, true);
+        maybeTriggerNearCompletion(prevId, audio.currentTime, dur);
       }
       audio.pause();
       audio.src = '';
@@ -418,7 +437,7 @@ export function usePodcastAudioPlayer({
     setIsBuffering(false);
     updateClock(0, 0);
     setError(null);
-  }, [persistPosition, updateClock]);
+  }, [maybeTriggerNearCompletion, persistPosition, updateClock]);
 
   // Media Session integration for lockscreen & media keys
   useEffect(() => {

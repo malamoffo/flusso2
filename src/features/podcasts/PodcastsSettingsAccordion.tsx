@@ -205,8 +205,8 @@ export const PodcastsSettingsAccordion: React.FC<PodcastsSettingsAccordionProps>
       if (ep.pubDate > prev) latestMap.set(ep.podcastId, ep.pubDate);
     }
     return [...podcasts].sort((a, b) => {
-      const dateA = latestMap.get(a.id) || a.lastFetched || 0;
-      const dateB = latestMap.get(b.id) || b.lastFetched || 0;
+      const dateA = Math.max(latestMap.get(a.id) || 0, a.lastEpisodePubDate || 0);
+      const dateB = Math.max(latestMap.get(b.id) || 0, b.lastEpisodePubDate || 0);
       return dateB - dateA;
     });
   }, [podcasts, episodes]);

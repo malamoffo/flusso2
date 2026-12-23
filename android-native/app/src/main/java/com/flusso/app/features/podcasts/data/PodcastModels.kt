@@ -37,7 +37,8 @@ data class PodcastEntity(
     val lastRefreshStatus: String? = null,
     val error: String? = null,
     val etag: String? = null,
-    val lastModified: String? = null
+    val lastModified: String? = null,
+    val lastEpisodePubDate: Long? = null
 )
 
 data class PodcastChapter(

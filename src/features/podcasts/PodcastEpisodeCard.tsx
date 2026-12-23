@@ -32,7 +32,57 @@ interface PodcastEpisodeCardProps {
 }
 
 const LONG_PRESS_DELAY_MS = 70;
-const LONG_PRESS_DURATION_MS = 580;
+const LONG_PRESS_DURATION_MS = 1580;
+
+const PodcastTitleMarquee: React.FC<{ title: string }> = memo(({ title }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const measureRef = useRef<HTMLSpanElement>(null);
+  const [overflowing, setOverflowing] = useState(false);
+  const [durationSec, setDurationSec] = useState(10);
+
+  useEffect(() => {
+    const check = () => {
+      const containerW = containerRef.current?.clientWidth || 0;
+      const textW = measureRef.current?.scrollWidth || 0;
+      const isOver = containerW > 0 && textW > containerW + 3;
+      setOverflowing(isOver);
+      if (isOver) {
+        setDurationSec(Math.max(8, Math.min(28, (textW + 40) / 34)));
+      }
+    };
+    check();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(check) : null;
+    if (ro && containerRef.current) ro.observe(containerRef.current);
+    return () => ro?.disconnect();
+  }, [title]);
+
+  return (
+    <div ref={containerRef} className="relative overflow-hidden min-w-0 flex-1">
+      <span
+        ref={measureRef}
+        aria-hidden="true"
+        className="text-[10px] font-bold uppercase tracking-wider whitespace-nowrap invisible absolute pointer-events-none"
+      >
+        {title}
+      </span>
+      {overflowing ? (
+        <div
+          className="flusso-podcast-marquee-track text-[10px] font-bold uppercase tracking-wider text-emerald-300"
+          style={{ ['--marquee-duration' as string]: `${durationSec.toFixed(1)}s` }}
+        >
+          <span className="pr-8 whitespace-nowrap">{title}</span>
+          <span className="pr-8 whitespace-nowrap" aria-hidden="true">{title}</span>
+        </div>
+      ) : (
+        <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-300 whitespace-nowrap truncate">
+          {title}
+        </span>
+      )}
+    </div>
+  );
+});
+
+PodcastTitleMarquee.displayName = 'PodcastTitleMarquee';
 
 export const PodcastEpisodeCard: React.FC<PodcastEpisodeCardProps> = memo(({
   episode,
@@ -193,7 +243,8 @@ export const PodcastEpisodeCard: React.FC<PodcastEpisodeCardProps> = memo(({
       data-podcast-episode-id={episode.id}
       className="relative w-full"
     >
-      <div className="relative w-full rounded-3xl shadow-md transform-gpu">
+      <div className="relative w-full pt-2">
+        <div className="relative w-full rounded-3xl shadow-md transform-gpu">
         <article
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -275,19 +326,6 @@ export const PodcastEpisodeCard: React.FC<PodcastEpisodeCardProps> = memo(({
             </svg>
           )}
 
-          {!isExpanded && player?.activeEpisode?.id === episode.id && (
-            <span className="pointer-events-none absolute top-1.5 left-4 z-30 px-2 py-0.5 bg-emerald-500/90 backdrop-blur-md text-[9px] font-black text-[#04170f] rounded-full shadow-[0_0_12px_rgba(16,185,129,0.75)] flex items-center gap-1 uppercase tracking-wider">
-              <Volume2 className={`w-2.5 h-2.5 ${player.isPlaying ? 'animate-pulse' : ''}`} />
-              {player.isPlaying ? 'IN PLAY' : 'IN PAUSA'}
-            </span>
-          )}
-
-          {!isExpanded && isUnread && (
-            <span className="pointer-events-none absolute top-1.5 right-4 z-30 px-2.5 py-0.5 bg-emerald-600/90 backdrop-blur-md text-[9px] font-black text-white rounded-full shadow-[0_0_12px_rgba(16,185,129,0.8)] border border-emerald-400 uppercase tracking-widest animate-pulse flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-200 animate-ping" />
-              NEW
-            </span>
-          )}
 
           <div className="relative z-10 flex items-start gap-3">
             {safeImageUrl && (
@@ -332,24 +370,26 @@ export const PodcastEpisodeCard: React.FC<PodcastEpisodeCardProps> = memo(({
                   }`}
                 >
                   <Headphones className="w-3 h-3 text-emerald-400 flex-shrink-0" />
-                  <span className="text-[10px] font-bold uppercase tracking-wider truncate text-emerald-300">
-                    {episode.podcastTitle}
-                  </span>
+                  <PodcastTitleMarquee title={episode.podcastTitle} />
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {Boolean(episode.isFavorite) && (
-                    <Star className="w-3 h-3 text-yellow-500 fill-yellow-500 shrink-0" />
-                  )}
+                <div className="flex items-center justify-end gap-1.5 shrink-0 tabular-nums">
+                  <span className="w-3 h-3 flex items-center justify-center shrink-0">
+                    {Boolean(episode.isFavorite) && (
+                      <Star className="w-3 h-3 text-yellow-500 fill-yellow-500 shrink-0" />
+                    )}
+                  </span>
 
-                  {durationLabel && (
-                    <span className="text-[10px] font-semibold text-emerald-200/90 bg-emerald-500/15 border border-emerald-400/25 px-1.5 py-0.5 rounded-full inline-flex items-center gap-0.5 whitespace-nowrap shrink-0">
-                      <Clock className="w-2.5 h-2.5" />
-                      {durationLabel}
-                    </span>
-                  )}
+                  <span className="min-w-[44px] flex items-center justify-end shrink-0">
+                    {durationLabel ? (
+                      <span className="text-[10px] font-semibold text-emerald-200/90 bg-emerald-500/15 border border-emerald-400/25 px-1.5 py-0.5 rounded-full inline-flex items-center gap-0.5 whitespace-nowrap shrink-0">
+                        <Clock className="w-2.5 h-2.5" />
+                        {durationLabel}
+                      </span>
+                    ) : null}
+                  </span>
 
-                  <span className="text-[10px] text-gray-400 whitespace-nowrap shrink-0">
+                  <span className="min-w-[68px] text-right text-[10px] text-gray-400 whitespace-nowrap shrink-0">
                     {pubDateLabel}
                   </span>
                 </div>
@@ -459,6 +499,19 @@ export const PodcastEpisodeCard: React.FC<PodcastEpisodeCardProps> = memo(({
             </div>
           )}
         </article>
+        </div>
+        {!isExpanded && player?.activeEpisode?.id === episode.id && (
+          <span className="pointer-events-none absolute top-0 left-5 z-30 px-2 py-0.5 bg-emerald-500/95 backdrop-blur-md text-[9px] font-black text-[#04170f] rounded-full shadow-[0_0_12px_rgba(16,185,129,0.75)] flex items-center gap-1 uppercase tracking-wider">
+            <Volume2 className={`w-2.5 h-2.5 ${player.isPlaying ? 'animate-pulse' : ''}`} />
+            {player.isPlaying ? 'IN PLAY' : 'IN PAUSA'}
+          </span>
+        )}
+        {!isExpanded && isUnread && (
+          <span className="pointer-events-none absolute top-0 right-5 z-30 px-2.5 py-0.5 bg-emerald-600/95 backdrop-blur-md text-[9px] font-black text-white rounded-full shadow-[0_0_12px_rgba(16,185,129,0.8)] border border-emerald-400 uppercase tracking-widest animate-pulse flex items-center gap-1">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-200 animate-ping" />
+            NEW
+          </span>
+        )}
       </div>
     </ScrollFadeCard>
   );

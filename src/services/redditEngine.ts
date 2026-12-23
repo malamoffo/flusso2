@@ -636,24 +636,37 @@ function parseJsonComments(children: any[], depth: number, permalink: string): R
       parentId: d.parent_id,
     });
   }
-  return buildCommentTree(out);
+  return depth === 0 ? buildCommentTree(out) : out;
 }
 
 function buildCommentTree(comments: RedditComment[]): RedditComment[] {
   if (!Array.isArray(comments) || comments.length === 0) return [];
+
+  const normalizeDepth = (comment: RedditComment, depth: number): RedditComment => ({
+    ...comment,
+    depth,
+    replies: (comment.replies || []).map((reply) => normalizeDepth(reply, depth + 1)),
+  });
+
+  // Preserve already nested comment trees (e.g. Reddit .json or nested Arctic Shift response)
+  if (comments.some((c) => Array.isArray(c.replies) && c.replies.length > 0)) {
+    return comments.map((c) => normalizeDepth(c, 0));
+  }
+
   const map = new Map<string, RedditComment & { children: RedditComment[] }>();
   const roots: (RedditComment & { children: RedditComment[] })[] = [];
 
   for (const c of comments) {
-    const cleanId = c.id.replace(/^t1_/, '');
+    const cleanId = c.id.replace(/^t1_/i, '');
     map.set(cleanId, { ...c, replies: [], children: [] });
   }
 
   for (const c of comments) {
-    const cleanId = c.id.replace(/^t1_/, '');
+    const cleanId = c.id.replace(/^t1_/i, '');
     const node = map.get(cleanId);
     if (!node) continue;
-    const parentId = c.parentId?.replace(/^t1_/, '').replace(/^t3_/, '');
+    const rawParent = c.parentId || '';
+    const parentId = /^t3_/i.test(rawParent) ? '' : rawParent.replace(/^t1_/i, '');
     const parentNode = parentId ? map.get(parentId) : undefined;
     if (parentNode && parentNode.id !== node.id) {
       parentNode.children.push(node);
@@ -768,6 +781,7 @@ function parseShredditHtmlComments(doc: Document, permalink: string): RedditComm
   interface MutableNode {
     id: string;
     parentId: string | null;
+    depth: number;
     author: string;
     bodyHtml: string;
     score: number;
@@ -778,19 +792,31 @@ function parseShredditHtmlComments(doc: Document, permalink: string): RedditComm
   const byId = new Map<string, MutableNode>();
 
   els.forEach((el, idx) => {
-    const id = (el.getAttribute('thingid') || `shreddit_${idx}`).replace(/^t1_/, '');
-    const rawParent = el.getAttribute('parentid') || '';
-    const parentId = !rawParent || rawParent.startsWith('t3_') ? null : rawParent.replace(/^t1_/, '');
+    const id = (el.getAttribute('thingid') || `shreddit_${idx}`).replace(/^t1_/i, '');
+    const rawParent = (el.getAttribute('parentid') || '').trim();
+    const attrParentId =
+      !rawParent || /^t3_/i.test(rawParent) ? null : rawParent.replace(/^t1_/i, '') || null;
+    const domParentEl = el.parentElement?.closest('shreddit-comment');
+    const domParentId = domParentEl?.getAttribute('thingid')?.replace(/^t1_/i, '') || null;
+    const parentId = attrParentId || domParentId;
+
+    const depth = Number.parseInt(el.getAttribute('depth') || '0', 10) || 0;
     const author = (el.getAttribute('author') || 'unknown').replace(/^\/?u\//, '').trim() || 'unknown';
     const score = Number.parseInt(el.getAttribute('score') || '1', 10) || 1;
-    const bodyEl = el.querySelector('[slot="comment"]') || el.querySelector('.md');
+
+    const directSlot = Array.from(el.children).find((c) => c.getAttribute('slot') === 'comment');
+    const bodyEl =
+      directSlot ||
+      Array.from(el.querySelectorAll('[slot="comment"]')).find((c) => c.closest('shreddit-comment') === el) ||
+      Array.from(el.querySelectorAll('.md')).find((c) => c.closest('shreddit-comment') === el);
     const bodyText = bodyEl?.textContent?.trim() || '';
     const rawHtml = bodyEl?.innerHTML || (bodyText ? `<p>${escapeHtml(bodyText)}</p>` : '');
-    if (!bodyText) return;
+    if (!bodyText || byId.has(id)) return;
 
     const node: MutableNode = {
       id,
       parentId,
+      depth,
       author,
       bodyHtml: sanitizeArticleHtml(rawHtml, `https://www.reddit.com${permalink}`),
       score,
@@ -800,13 +826,35 @@ function parseShredditHtmlComments(doc: Document, permalink: string): RedditComm
     byId.set(id, node);
   });
 
+  const hasExplicitNesting = nodes.some(
+    (n) => n.parentId && byId.has(n.parentId) && n.parentId !== n.id
+  );
   const roots: MutableNode[] = [];
-  for (const node of nodes) {
-    const parent = node.parentId ? byId.get(node.parentId) : undefined;
-    if (parent && parent !== node) {
-      parent.children.push(node);
-    } else {
-      roots.push(node);
+
+  if (hasExplicitNesting) {
+    for (const node of nodes) {
+      const parent = node.parentId ? byId.get(node.parentId) : undefined;
+      if (parent && parent !== node) {
+        parent.children.push(node);
+      } else {
+        roots.push(node);
+      }
+    }
+  } else {
+    // Reconstruct hierarchy from depth attribute order when parentid and DOM nesting are absent
+    const stack: MutableNode[] = [];
+    for (const node of nodes) {
+      const targetDepth = Math.max(0, node.depth);
+      while (stack.length > targetDepth) {
+        stack.pop();
+      }
+      const parent = stack[stack.length - 1];
+      if (parent && parent !== node) {
+        parent.children.push(node);
+      } else {
+        roots.push(node);
+      }
+      stack.push(node);
     }
   }
 
@@ -924,63 +972,37 @@ export async function fetchRedditComments(
     }
   }
 
-  // Reddit Atom comment feed (reliable even when .json is blocked with 403)
   const rssPaths = Array.from(new Set([subPath, cleanPath].filter((p) => p.includes('/r/') && p.includes('/comments/'))));
-  for (const pathItem of rssPaths) {
-    try {
-      const rssUrl = `https://www.reddit.com${pathItem}/.rss`;
-      const res = await proxyFetch(rssUrl, undefined, undefined, signal);
-      if (res.body.includes('<entry')) {
-        const atomComments = parseRedditAtomComments(res.body, postId, cleanPath);
-        if (atomComments.length > 0 || post.numComments === 0) {
-          const result = { comments: atomComments };
-          setCommentsCache(post.permalink, result);
-          return result;
-        }
-      }
-    } catch {
-      if (signal?.aborted) throw new Error('Aborted');
-    }
-  }
 
-  // Arctic Shift comment tree fallback
+  // Fallback 1: Arctic Shift comment tree (preserves full nested reply hierarchy)
   if (postId) {
-    try {
-      const treeUrl = `https://arctic-shift.photon-reddit.com/api/comments/tree?link_id=${encodeURIComponent(postId)}&limit=50`;
-      const res = await redditFetch(treeUrl, signal);
-      const parsed = parseJsonSafe(res.body);
-      if (Array.isArray(parsed?.data)) {
-        const comments = parseJsonComments(parsed.data, 0, cleanPath);
-        if (comments.length > 0) {
-          const result = { comments };
-          setCommentsCache(post.permalink, result);
-          return result;
+    const arcticCandidates = [
+      `https://arctic-shift.photon-reddit.com/api/comments/tree?link_id=${encodeURIComponent(`t3_${postId}`)}&limit=100`,
+      `https://arctic-shift.photon-reddit.com/api/comments/tree?link_id=${encodeURIComponent(postId)}&limit=100`,
+    ];
+    for (const treeUrl of arcticCandidates) {
+      try {
+        const res = await redditFetch(treeUrl, signal);
+        const parsed = parseJsonSafe(res.body);
+        if (Array.isArray(parsed?.data)) {
+          const comments = parseJsonComments(parsed.data, 0, cleanPath);
+          if (comments.length > 0) {
+            const result = { comments };
+            setCommentsCache(post.permalink, result);
+            return result;
+          }
         }
+      } catch {
+        if (signal?.aborted) throw new Error('Aborted');
       }
-    } catch {
-      if (signal?.aborted) throw new Error('Aborted');
     }
   }
 
-  // RSS2JSON comment feed bridge fallback
-  for (const pathItem of rssPaths) {
-    try {
-      const targetRss = `https://www.reddit.com${pathItem}/.rss`;
-      const r2jUrl = `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(targetRss)}`;
-      const res = await redditFetch(r2jUrl, signal);
-      const r2jComments = parseRss2JsonComments(res.body, cleanPath);
-      if (r2jComments.length > 0) {
-        const result = { comments: r2jComments };
-        setCommentsCache(post.permalink, result);
-        return result;
-      }
-    } catch {
-      if (signal?.aborted) throw new Error('Aborted');
-    }
-  }
-
-  // HTML scraping fallback (old.reddit + shreddit-comment)
+  // Fallback 2: HTML scraping (Shreddit fragment, old.reddit + shreddit-comment preserve nesting)
   for (const htmlUrl of [
+    ...(postId && post.subredditName
+      ? [`https://www.reddit.com/svc/shreddit/comments/r/${encodeURIComponent(post.subredditName)}/t3_${postId}`]
+      : []),
     ...(postId ? [`https://old.reddit.com/comments/${postId}`, `https://www.reddit.com/comments/${postId}`] : []),
     `https://old.reddit.com${cleanPath}`,
   ]) {
@@ -1001,6 +1023,41 @@ export async function fetchRedditComments(
       }
     } catch {
       // continue
+    }
+  }
+
+  // Fallback 3: Reddit Atom comment feed (flat fallback when threaded sources are blocked)
+  for (const pathItem of rssPaths) {
+    try {
+      const rssUrl = `https://www.reddit.com${pathItem}/.rss`;
+      const res = await proxyFetch(rssUrl, undefined, undefined, signal);
+      if (res.body.includes('<entry')) {
+        const atomComments = parseRedditAtomComments(res.body, postId, cleanPath);
+        if (atomComments.length > 0 || post.numComments === 0) {
+          const result = { comments: atomComments };
+          setCommentsCache(post.permalink, result);
+          return result;
+        }
+      }
+    } catch {
+      if (signal?.aborted) throw new Error('Aborted');
+    }
+  }
+
+  // Fallback 4: RSS2JSON comment feed bridge
+  for (const pathItem of rssPaths) {
+    try {
+      const targetRss = `https://www.reddit.com${pathItem}/.rss`;
+      const r2jUrl = `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(targetRss)}`;
+      const res = await redditFetch(r2jUrl, signal);
+      const r2jComments = parseRss2JsonComments(res.body, cleanPath);
+      if (r2jComments.length > 0) {
+        const result = { comments: r2jComments };
+        setCommentsCache(post.permalink, result);
+        return result;
+      }
+    } catch {
+      if (signal?.aborted) throw new Error('Aborted');
     }
   }
 

@@ -60,7 +60,8 @@ fun FlussoFloatingActions(
     onToggleSearch: () -> Unit,
     onRefreshFeeds: () -> Unit,
     onOpenMarkAllDialog: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showMarkAllRead: Boolean = activeSection != FlussoSection.SAVED
 ) {
     val spinTransition = rememberInfiniteTransition(label = "refreshSpin")
     val rotation by spinTransition.animateFloat(
@@ -142,9 +143,9 @@ fun FlussoFloatingActions(
             }
         }
 
-        // 3. Mark All Read FAB (INBOX, PODCASTS and REDDIT, 56.dp)
+        // 3. Mark All Read FAB (shown only in Unread/New views + Reddit)
         AnimatedVisibility(
-            visible = activeSection != FlussoSection.SAVED,
+            visible = showMarkAllRead,
             enter = fadeIn() + scaleIn(),
             exit = fadeOut() + scaleOut()
         ) {

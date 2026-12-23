@@ -682,7 +682,6 @@ class RedditRepository(private val db: FlussoDatabase) {
                 }
             }
 
-            // Reddit Atom comment feed (reliable even when .json is blocked with 403)
             val subPath = if (postId.isNotBlank() && post.subredditName.isNotBlank()) {
                 "/r/${post.subredditName}/comments/$postId"
             } else cleanPath
@@ -690,6 +689,72 @@ class RedditRepository(private val db: FlussoDatabase) {
                 .filter { it.contains("/r/") && it.contains("/comments/") }
                 .distinct()
 
+            // Fallback 1: Arctic Shift comment tree (preserves full nested reply hierarchy)
+            if (postId.isNotBlank()) {
+                val arcticCandidates = listOf(
+                    "https://arctic-shift.photon-reddit.com/api/comments/tree?link_id=t3_$postId&limit=100",
+                    "https://arctic-shift.photon-reddit.com/api/comments/tree?link_id=$postId&limit=100"
+                )
+                for (treeUrl in arcticCandidates) {
+                    val arcticTree = runCatching {
+                        val textRes = FlussoHttpClient.fetchText(treeUrl, isRss = false)
+                        val startIdx = textRes.body.indexOf('{')
+                        if (startIdx < 0) return@runCatching null
+                        val arr = JSONObject(textRes.body.substring(startIdx))
+                            .optJSONArray("data") ?: return@runCatching null
+                        val parsedComments = parseCommentChildrenJson(arr, depth = 0)
+                        if (parsedComments.isNotEmpty()) RedditCommentsResult(parsedComments, null, countAllComments(parsedComments)) else null
+                    }.getOrNull()
+                    if (arcticTree != null) {
+                        val total = countAllComments(arcticTree.comments)
+                        if (total > post.numComments) {
+                            postDao.updateStats(post.id, post.score, total)
+                        }
+                        commentsCache[post.permalink] = arcticTree
+                        return@withContext arcticTree
+                    }
+                }
+            }
+
+            // Fallback 2: HTML scraping (Shreddit fragment, old.reddit.com & modern shreddit-comment preserve nesting)
+            val htmlUrls = buildList {
+                if (postId.isNotBlank() && post.subredditName.isNotBlank()) {
+                    add("https://www.reddit.com/svc/shreddit/comments/r/${post.subredditName}/t3_$postId")
+                }
+                if (postId.isNotBlank()) {
+                    add("https://old.reddit.com/comments/$postId")
+                    add("https://www.reddit.com/comments/$postId")
+                }
+                add("https://old.reddit.com$cleanPath")
+            }
+
+            for (url in htmlUrls) {
+                val scraped = runCatching {
+                    val textRes = FlussoHttpClient.fetchText(url, isRss = false)
+                    if (textRes.body.isBlank()) return@runCatching null
+                    val doc = Jsoup.parse(textRes.body, "https://old.reddit.com")
+                    val oldComments = parseOldRedditHtmlComments(doc)
+                    if (oldComments.isNotEmpty()) {
+                        return@runCatching RedditCommentsResult(oldComments, null, countAllComments(oldComments))
+                    }
+                    val shredditComments = parseShredditHtmlComments(doc)
+                    if (shredditComments.isNotEmpty()) {
+                        return@runCatching RedditCommentsResult(shredditComments, null, countAllComments(shredditComments))
+                    }
+                    null
+                }.getOrNull()
+
+                if (scraped != null) {
+                    val total = countAllComments(scraped.comments)
+                    if (total > post.numComments) {
+                        postDao.updateStats(post.id, post.score, total)
+                    }
+                    commentsCache[post.permalink] = scraped
+                    return@withContext scraped
+                }
+            }
+
+            // Fallback 3: Reddit Atom comment feed (flat fallback when threaded sources are blocked)
             for (pathItem in rssPaths) {
                 val atomRes = runCatching {
                     val rssUrl = "https://www.reddit.com$pathItem/.rss"
@@ -710,27 +775,7 @@ class RedditRepository(private val db: FlussoDatabase) {
                 }
             }
 
-            // Fallback: Arctic Shift comment tree
-            if (postId.isNotBlank()) {
-                val arcticTree = runCatching {
-                    val treeUrl = "https://arctic-shift.photon-reddit.com/api/comments/tree?link_id=$postId&limit=50"
-                    val textRes = FlussoHttpClient.fetchText(treeUrl, isRss = false)
-                    val arr = JSONObject(textRes.body.substring(textRes.body.indexOf('{').coerceAtLeast(0)))
-                        .optJSONArray("data") ?: return@runCatching null
-                    val parsedComments = parseCommentChildrenJson(arr, depth = 0)
-                    if (parsedComments.isNotEmpty()) RedditCommentsResult(parsedComments, null, countAllComments(parsedComments)) else null
-                }.getOrNull()
-                if (arcticTree != null) {
-                    val total = countAllComments(arcticTree.comments)
-                    if (total > post.numComments) {
-                        postDao.updateStats(post.id, post.score, total)
-                    }
-                    commentsCache[post.permalink] = arcticTree
-                    return@withContext arcticTree
-                }
-            }
-
-            // Fallback: RSS2JSON comment feed bridge
+            // Fallback 4: RSS2JSON comment feed bridge
             for (pathItem in rssPaths) {
                 val r2jRes = runCatching {
                     val targetRss = "https://www.reddit.com$pathItem/.rss"
@@ -749,41 +794,6 @@ class RedditRepository(private val db: FlussoDatabase) {
                     }
                     commentsCache[post.permalink] = r2jRes
                     return@withContext r2jRes
-                }
-            }
-
-            // Fallback HTML scraping (old.reddit.com & modern shreddit-comment)
-            val htmlUrls = buildList {
-                if (postId.isNotBlank()) {
-                    add("https://old.reddit.com/comments/$postId")
-                    add("https://www.reddit.com/comments/$postId")
-                }
-                add("https://old.reddit.com$cleanPath")
-            }
-
-            for (url in htmlUrls) {
-                val scraped = runCatching {
-                    val textRes = FlussoHttpClient.fetchText(url, isRss = false)
-                    if (textRes.body.isBlank()) return@runCatching null
-                    val doc = Jsoup.parse(textRes.body, "https://old.reddit.com")
-                    val oldComments = parseOldRedditHtmlComments(doc)
-                    if (oldComments.isNotEmpty()) {
-                        return@runCatching RedditCommentsResult(oldComments, null, oldComments.size)
-                    }
-                    val shredditComments = parseShredditHtmlComments(doc)
-                    if (shredditComments.isNotEmpty()) {
-                        return@runCatching RedditCommentsResult(shredditComments, null, shredditComments.size)
-                    }
-                    null
-                }.getOrNull()
-
-                if (scraped != null) {
-                    val total = countAllComments(scraped.comments)
-                    if (total > post.numComments) {
-                        postDao.updateStats(post.id, post.score, total)
-                    }
-                    commentsCache[post.permalink] = scraped
-                    return@withContext scraped
                 }
             }
 
@@ -841,25 +851,34 @@ class RedditRepository(private val db: FlussoDatabase) {
                 parentId = parentId
             )
         }
-        return buildCommentTree(out)
+        return if (depth == 0) buildCommentTree(out) else out
     }
 
-    private fun buildCommentTree(flatComments: List<RedditComment>): List<RedditComment> {
-        if (flatComments.isEmpty()) return emptyList()
+    private fun buildCommentTree(comments: List<RedditComment>): List<RedditComment> {
+        if (comments.isEmpty()) return emptyList()
+        fun normalizeDepth(c: RedditComment, d: Int): RedditComment =
+            c.copy(depth = d, replies = c.replies.map { normalizeDepth(it, d + 1) })
+
+        // Already nested recursively (e.g. Reddit .json or nested Arctic Shift tree)
+        if (comments.any { it.replies.isNotEmpty() }) {
+            return comments.map { normalizeDepth(it, 0) }
+        }
+
         class MutableNode(
             val comment: RedditComment,
             val children: MutableList<MutableNode> = mutableListOf()
         )
         val byId = mutableMapOf<String, MutableNode>()
-        for (c in flatComments) {
+        for (c in comments) {
             val clean = c.id.removePrefix("t1_").removePrefix("T1_")
             byId[clean] = MutableNode(c.copy(replies = emptyList()))
         }
         val roots = mutableListOf<MutableNode>()
-        for (c in flatComments) {
+        for (c in comments) {
             val clean = c.id.removePrefix("t1_").removePrefix("T1_")
             val node = byId[clean] ?: continue
-            val parentClean = c.parentId?.removePrefix("t1_")?.removePrefix("T1_")?.takeIf { it.isNotBlank() && !it.startsWith("t3_") }
+            val parentClean = c.parentId?.removePrefix("t1_")?.removePrefix("T1_")
+                ?.takeIf { it.isNotBlank() && !it.startsWith("t3_", ignoreCase = true) }
             val parentNode = parentClean?.let { byId[it] }
             if (parentNode != null && parentNode !== node) {
                 parentNode.children.add(node)
@@ -1030,29 +1049,64 @@ class RedditRepository(private val db: FlussoDatabase) {
 
         els.forEachIndexed { idx, el ->
             val id = el.attr("thingid").removePrefix("t1_").ifBlank { "shreddit_$idx" }
-            val rawParent = el.attr("parentid")
-            val parentId = if (rawParent.isBlank() || rawParent.startsWith("t3_")) null else rawParent.removePrefix("t1_")
+            val rawParent = el.attr("parentid").trim()
+            val attrParentId = if (rawParent.isBlank() || rawParent.startsWith("t3_", ignoreCase = true)) {
+                null
+            } else {
+                rawParent.removePrefix("t1_").removePrefix("T1_").takeIf { it.isNotBlank() }
+            }
+            val domParentEl = el.parent()?.closest("shreddit-comment")
+            val domParentId = domParentEl?.attr("thingid")
+                ?.removePrefix("t1_")
+                ?.removePrefix("T1_")
+                ?.takeIf { it.isNotBlank() }
+            val parentId = attrParentId ?: domParentId
+
             val depth = el.attr("depth").toIntOrNull() ?: 0
-            val author = el.attr("author").removePrefix("u/").ifBlank { "unknown" }
+            val author = el.attr("author").removePrefix("/u/").removePrefix("u/").ifBlank { "unknown" }
             val score = el.attr("score").toIntOrNull() ?: 1
-            val bodyEl = el.selectFirst("[slot=comment]") ?: el.selectFirst(".md")
+
+            val directSlot = el.children().firstOrNull { it.attr("slot") == "comment" }
+            val bodyEl = directSlot
+                ?: el.select("[slot=comment]").firstOrNull { it.closest("shreddit-comment") === el }
+                ?: el.select(".md").firstOrNull { it.closest("shreddit-comment") === el }
             val bodyText = bodyEl?.text()?.trim().orEmpty()
             val bodyHtml = bodyEl?.html().orEmpty().ifBlank { "<p>$bodyText</p>" }
 
-            if (bodyText.isNotBlank()) {
+            if (bodyText.isNotBlank() && !byId.containsKey(id)) {
                 val node = MutableComment(id, parentId, depth, author, bodyHtml, bodyText, score)
                 nodes += node
                 byId[id] = node
             }
         }
 
+        val hasExplicitNesting = nodes.any { it.parentId != null && byId.containsKey(it.parentId) && it.parentId != it.id }
         val roots = mutableListOf<MutableComment>()
-        for (node in nodes) {
-            val parent = node.parentId?.let { byId[it] }
-            if (parent != null && parent !== node) {
-                parent.children += node
-            } else {
-                roots += node
+
+        if (hasExplicitNesting) {
+            for (node in nodes) {
+                val parent = node.parentId?.let { byId[it] }
+                if (parent != null && parent !== node) {
+                    parent.children += node
+                } else {
+                    roots += node
+                }
+            }
+        } else {
+            // Reconstruct tree from depth attribute order when parentid and DOM nesting are absent
+            val stack = mutableListOf<MutableComment>()
+            for (node in nodes) {
+                val targetDepth = node.depth.coerceAtLeast(0)
+                while (stack.size > targetDepth) {
+                    stack.removeAt(stack.lastIndex)
+                }
+                val parent = stack.lastOrNull()
+                if (parent != null && parent !== node) {
+                    parent.children += node
+                } else {
+                    roots += node
+                }
+                stack.add(node)
             }
         }
 

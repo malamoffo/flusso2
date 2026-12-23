@@ -237,7 +237,7 @@ fun RssArticleCard(
                             holdProgress.snapTo(0f)
                             holdProgress.animateTo(
                                 targetValue = 1f,
-                                animationSpec = tween(durationMillis = 580, easing = LinearEasing)
+                                animationSpec = tween(durationMillis = 1580, easing = LinearEasing)
                             )
                             longPressHandled = true
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -265,8 +265,12 @@ fun RssArticleCard(
     }
 
     Box(
-        modifier = modifier
+        modifier = modifier.fillMaxWidth()
+    ) {
+    Box(
+        modifier = Modifier
             .fillMaxWidth()
+            .padding(top = 8.dp)
             .clip(CardShape)
             .drawBehind {
                 drawRect(color = surfaceColor)
@@ -560,13 +564,14 @@ fun RssArticleCard(
                 )
             }
         }
+    }
 
-        // Floating NEW pill for unread Inbox articles
+        // Floating NEW pill for unread Inbox articles (outside clipped card Box so it never clips)
         if (isUnreadInInbox) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 6.dp, end = 16.dp)
+                    .padding(end = 16.dp)
                     .clip(CircleShape)
                     .background(FlussoColors.InboxBlueDeep.copy(alpha = 0.92f))
                     .border(1.dp, FlussoColors.InboxBlueLight, CircleShape)

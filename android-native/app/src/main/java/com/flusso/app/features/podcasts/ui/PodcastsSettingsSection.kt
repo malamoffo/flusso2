@@ -206,7 +206,7 @@ fun PodcastsSettingsAccordion(
         }
         podcasts.sortedWith(
             compareByDescending<PodcastEntity> {
-                maxOf(latestByPod[it.id] ?: 0L, it.lastFetched ?: 0L)
+                maxOf(latestByPod[it.id] ?: 0L, it.lastEpisodePubDate ?: 0L)
             }.thenBy { it.title.lowercase(Locale.ROOT) }
         )
     }

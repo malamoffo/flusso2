@@ -87,7 +87,10 @@ private data class PodcastLocalInputs(
  * - Read/Unread changes ONLY via mark-all button or favoriting.
  */
 class PodcastViewModel(application: Application) : AndroidViewModel(application) {
-    private val repository = PodcastRepository(PodcastDatabase.getInstance(application))
+    private val repository = PodcastRepository(
+        db = PodcastDatabase.getInstance(application),
+        appContext = application.applicationContext
+    )
     private val inputs = MutableStateFlow(PodcastLocalInputs())
     private val attemptedChaptersIds = HashSet<String>()
     private var searchJob: Job? = null
@@ -217,14 +220,16 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openAndExpandEpisode(episode: PodcastEpisodeEntity) {
-        if (inputs.value.unreadOnly == episode.isRead) {
-            inputs.value = inputs.value.copy(
-                unreadOnly = !episode.isRead,
-                selectedEpisodeId = episode.id
-            )
+        val nextPodcastFilter = if (inputs.value.selectedPodcastId != "all" && inputs.value.selectedPodcastId != episode.podcastId) {
+            "all"
         } else {
-            inputs.value = inputs.value.copy(selectedEpisodeId = episode.id)
+            inputs.value.selectedPodcastId
         }
+        inputs.value = inputs.value.copy(
+            unreadOnly = if (inputs.value.unreadOnly == episode.isRead) !episode.isRead else inputs.value.unreadOnly,
+            selectedPodcastId = nextPodcastFilter,
+            selectedEpisodeId = episode.id
+        )
         ensureChaptersLoaded(episode)
     }
 

@@ -173,15 +173,19 @@ fun MainShellScreen(
     var bottomBarVisible by remember { mutableStateOf(true) }
     var lastFirstVisibleItemIndex by remember { mutableStateOf(0) }
     var lastFirstVisibleItemScrollOffset by remember { mutableStateOf(0) }
+    // [PODCASTS-MODULE:BEGIN]
+    var skipNextPodcastReset by remember { mutableStateOf(false) }
+    var pendingPodcastExpandScrollId by remember { mutableStateOf<String?>(null) }
+    // [PODCASTS-MODULE:END]
 
     LaunchedEffect(activeListState, activeListState.firstVisibleItemIndex, activeListState.firstVisibleItemScrollOffset) {
         val currIdx = activeListState.firstVisibleItemIndex
         val currOffset = activeListState.firstVisibleItemScrollOffset
         val delta = (currIdx - lastFirstVisibleItemIndex) * 1000 + (currOffset - lastFirstVisibleItemScrollOffset)
         if (abs(delta) > 12) {
-            if (delta > 0 && currIdx > 0) {
+            if (delta > 0 && (currIdx > 0 || currOffset > 48)) {
                 bottomBarVisible = false
-            } else if (delta < 0 || currIdx == 0) {
+            } else if (delta < 0 || (currIdx == 0 && currOffset <= 20)) {
                 bottomBarVisible = true
             }
             lastFirstVisibleItemIndex = currIdx
@@ -205,6 +209,10 @@ fun MainShellScreen(
                 return@LaunchedEffect
             }
             // [PODCASTS-MODULE:BEGIN]
+            if (skipNextPodcastReset && uiState.activeSection == FlussoSection.PODCASTS) {
+                skipNextPodcastReset = false
+                return@LaunchedEffect
+            }
             podcastViewModel.closeEpisode()
             // [PODCASTS-MODULE:END]
             when (uiState.activeSection) {
@@ -221,6 +229,7 @@ fun MainShellScreen(
     var lastExpandedArticleId by remember { mutableStateOf<String?>(null) }
     var skipArticleRestoreScroll by remember { mutableStateOf(false) }
     var autoCollapsedArticleId by remember { mutableStateOf<String?>(null) }
+    var pendingNextArticleIdAfterClose by remember { mutableStateOf<String?>(null) }
     var articleExpandedAtMs by remember { mutableStateOf(0L) }
     LaunchedEffect(uiState.selectedArticle?.id) {
         val currentId = uiState.selectedArticle?.id
@@ -252,15 +261,30 @@ fun MainShellScreen(
             }
         } else if (lastExpandedArticleId != null) {
             val prevId = lastExpandedArticleId
+            val nextId = pendingNextArticleIdAfterClose
             lastExpandedArticleId = null
+            pendingNextArticleIdAfterClose = null
             if (skipArticleRestoreScroll) {
                 skipArticleRestoreScroll = false
             } else {
                 bottomBarVisible = true
-                val idx = articles.indexOfFirst { it.id == prevId }
-                if (idx >= 0) {
-                    state.scrollToItem(idx, 0)
+                autoCollapsedArticleId = prevId
+                delay(32L)
+                val targetIdx = nextId
+                    ?.let { id -> articles.indexOfFirst { it.id == id } }
+                    ?.takeIf { it >= 0 }
+                    ?: articles.indexOfFirst { it.id == prevId }
+                        .takeIf { it >= 0 }
+                        ?.let { (it + 1).coerceAtMost(articles.lastIndex) }
+                    ?: -1
+                if (targetIdx >= 0) {
+                    state.animateScrollToItem(targetIdx, 0)
+                    delay(160L)
+                    if (state.firstVisibleItemIndex != targetIdx || state.firstVisibleItemScrollOffset != 0) {
+                        state.scrollToItem(targetIdx, 0)
+                    }
                 }
+                autoCollapsedArticleId = null
             }
         }
     }
@@ -312,7 +336,20 @@ fun MainShellScreen(
     var autoCollapsedPodcastEpId by remember { mutableStateOf<String?>(null) }
     var openedPodcastInfoId by remember { mutableStateOf<String?>(null) }
     var podcastExpandedAtMs by remember { mutableStateOf(0L) }
-    LaunchedEffect(podcastUiState.selectedEpisodeId) {
+    LaunchedEffect(podcastUiState.selectedEpisodeId, uiState.activeSection, podcastUiState.visibleEpisodes.size) {
+        val pendingId = pendingPodcastExpandScrollId
+        if (pendingId != null && uiState.activeSection == FlussoSection.PODCASTS) {
+            val idx = podcastUiState.visibleEpisodes.indexOfFirst { it.id == pendingId }
+            if (idx >= 0) {
+                pendingPodcastExpandScrollId = null
+                lastExpandedPodcastEpId = pendingId
+                podcastExpandedAtMs = System.currentTimeMillis()
+                bottomBarVisible = true
+                delay(80L)
+                podcastsListState.animateScrollToItem(idx, 0)
+                return@LaunchedEffect
+            }
+        }
         val currentId = podcastUiState.selectedEpisodeId
         if (currentId != null) {
             val wasSwitching = lastExpandedPodcastEpId != null && lastExpandedPodcastEpId != currentId
@@ -714,8 +751,23 @@ fun MainShellScreen(
                                     autoCollapsedArticleId = autoCollapsedArticleId,
                                     readerContent = uiState.readerContent,
                                     isReaderLoading = uiState.isReaderLoading,
-                                    onArticleClick = viewModel::toggleArticle,
-                                    onCollapseArticle = viewModel::closeArticle,
+                                    onArticleClick = { art ->
+                                        if (uiState.selectedArticle?.id == art.id) {
+                                            val idx = uiState.savedArticles.indexOfFirst { it.id == art.id }
+                                            pendingNextArticleIdAfterClose = if (idx >= 0) uiState.savedArticles.getOrNull(idx + 1)?.id else null
+                                            autoCollapsedArticleId = art.id
+                                        }
+                                        viewModel.toggleArticle(art)
+                                    },
+                                    onCollapseArticle = {
+                                        val openId = uiState.selectedArticle?.id
+                                        if (openId != null) {
+                                            val idx = uiState.savedArticles.indexOfFirst { it.id == openId }
+                                            pendingNextArticleIdAfterClose = if (idx >= 0) uiState.savedArticles.getOrNull(idx + 1)?.id else null
+                                            autoCollapsedArticleId = openId
+                                        }
+                                        viewModel.closeArticle()
+                                    },
                                     onToggleFavorite = viewModel::toggleFavorite,
                                     onImageClick = viewModel::openImageViewer,
                                     // [PODCASTS-MODULE:BEGIN]
@@ -786,8 +838,23 @@ fun MainShellScreen(
                                     autoCollapsedArticleId = autoCollapsedArticleId,
                                     readerContent = uiState.readerContent,
                                     isReaderLoading = uiState.isReaderLoading,
-                                    onArticleClick = viewModel::toggleArticle,
-                                    onCollapseArticle = viewModel::closeArticle,
+                                    onArticleClick = { art ->
+                                        if (uiState.selectedArticle?.id == art.id) {
+                                            val idx = uiState.inboxArticles.indexOfFirst { it.id == art.id }
+                                            pendingNextArticleIdAfterClose = if (idx >= 0) uiState.inboxArticles.getOrNull(idx + 1)?.id else null
+                                            autoCollapsedArticleId = art.id
+                                        }
+                                        viewModel.toggleArticle(art)
+                                    },
+                                    onCollapseArticle = {
+                                        val openId = uiState.selectedArticle?.id
+                                        if (openId != null) {
+                                            val idx = uiState.inboxArticles.indexOfFirst { it.id == openId }
+                                            pendingNextArticleIdAfterClose = if (idx >= 0) uiState.inboxArticles.getOrNull(idx + 1)?.id else null
+                                            autoCollapsedArticleId = openId
+                                        }
+                                        viewModel.closeArticle()
+                                    },
                                     onToggleFavorite = viewModel::toggleFavorite,
                                     onImageClick = viewModel::openImageViewer,
                                     emptyContent = {
@@ -989,8 +1056,11 @@ fun MainShellScreen(
                     episode = ep,
                     playback = podcastUiState.playback,
                     onOpenEpisode = { target ->
-                        scope.launch { pagerState.animateScrollToPage(FlussoSection.PODCASTS.index) }
+                        skipNextPodcastReset = uiState.activeSection != FlussoSection.PODCASTS ||
+                            podcastUiState.unreadOnly == target.isRead
+                        pendingPodcastExpandScrollId = target.id
                         podcastViewModel.openAndExpandEpisode(target)
+                        scope.launch { pagerState.animateScrollToPage(FlussoSection.PODCASTS.index) }
                     },
                     onTogglePlayPause = podcastViewModel::togglePlayPause,
                     onSkipForward15 = { podcastViewModel.skipBy(15, ep) },
@@ -1011,6 +1081,14 @@ fun MainShellScreen(
                 FlussoSection.PODCASTS -> podcastUiState.isRefreshing
                 // [PODCASTS-MODULE:END]
                 else -> uiState.isRefreshing
+            },
+            showMarkAllRead = when (uiState.activeSection) {
+                FlussoSection.INBOX -> uiState.inboxUnreadOnly
+                // [PODCASTS-MODULE:BEGIN]
+                FlussoSection.PODCASTS -> podcastUiState.unreadOnly
+                // [PODCASTS-MODULE:END]
+                FlussoSection.REDDIT -> true
+                FlussoSection.SAVED -> false
             },
             onToggleSearch = viewModel::toggleSearch,
             onRefreshFeeds = {

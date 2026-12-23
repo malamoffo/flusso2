@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -163,8 +164,12 @@ fun PodcastEpisodeCard(
     val shape = RoundedCornerShape(24.dp)
 
     Box(
-        modifier = modifier
+        modifier = modifier.fillMaxWidth()
+    ) {
+    Box(
+        modifier = Modifier
             .fillMaxWidth()
+            .padding(top = 8.dp)
             .clip(shape)
             .background(cardBg)
             .border(1.dp, borderColor, shape)
@@ -198,7 +203,7 @@ fun PodcastEpisodeCard(
                             holdProgress.snapTo(0f)
                             holdProgress.animateTo(
                                 targetValue = 1f,
-                                animationSpec = tween(580, easing = LinearEasing)
+                                animationSpec = tween(1580, easing = LinearEasing)
                             )
                             completed = true
                             onToggleFavorite()
@@ -291,7 +296,8 @@ fun PodcastEpisodeCard(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.5.sp,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = false,
+                                modifier = Modifier.basicMarquee()
                             )
                         }
 
@@ -299,49 +305,64 @@ fun PodcastEpisodeCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            if (episode.isFavorite) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Star,
-                                    contentDescription = "Preferito",
-                                    tint = PodcastColors.FavoriteGold,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                            }
-
-                            if (durationLabel.isNotEmpty()) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(PodcastColors.Primary.copy(alpha = 0.16f))
-                                        .border(0.5.dp, PodcastColors.Light.copy(alpha = 0.25f), CircleShape)
-                                        .padding(horizontal = 5.dp, vertical = 1.5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
+                            Box(
+                                modifier = Modifier.size(12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (episode.isFavorite) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Schedule,
-                                        contentDescription = null,
-                                        tint = PodcastColors.Soft,
-                                        modifier = Modifier.size(9.dp)
-                                    )
-                                    Text(
-                                        text = durationLabel,
-                                        color = PodcastColors.Soft,
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        softWrap = false
+                                        imageVector = Icons.Rounded.Star,
+                                        contentDescription = "Preferito",
+                                        tint = PodcastColors.FavoriteGold,
+                                        modifier = Modifier.size(12.dp)
                                     )
                                 }
                             }
 
-                            Text(
-                                text = dateLabel,
-                                color = FlussoColors.TextSecondary,
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            Box(
+                                modifier = Modifier.widthIn(min = 44.dp),
+                                contentAlignment = Alignment.CenterEnd
+                            ) {
+                                if (durationLabel.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(PodcastColors.Primary.copy(alpha = 0.16f))
+                                            .border(0.5.dp, PodcastColors.Light.copy(alpha = 0.25f), CircleShape)
+                                            .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Schedule,
+                                            contentDescription = null,
+                                            tint = PodcastColors.Soft,
+                                            modifier = Modifier.size(9.dp)
+                                        )
+                                        Text(
+                                            text = durationLabel,
+                                            color = PodcastColors.Soft,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier.widthIn(min = 66.dp),
+                                contentAlignment = Alignment.CenterEnd
+                            ) {
+                                Text(
+                                    text = dateLabel,
+                                    color = FlussoColors.TextSecondary,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
 
@@ -524,61 +545,6 @@ fun PodcastEpisodeCard(
             }
         }
 
-        if (!isExpanded && playback?.activeEpisodeId == episode.id) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(top = 6.dp, start = 14.dp)
-                    .clip(CircleShape)
-                    .background(PodcastColors.Light.copy(alpha = 0.94f))
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                    contentDescription = null,
-                    tint = Color(0xFF04170F),
-                    modifier = Modifier.size(10.dp)
-                )
-                Text(
-                    text = if (playback.isPlaying) "IN PLAY" else "IN PAUSA",
-                    color = Color(0xFF04170F),
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 0.6.sp
-                )
-            }
-        }
-
-        if (!isExpanded && !episode.isRead) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 6.dp, end = 16.dp)
-                    .clip(CircleShape)
-                    .background(PodcastColors.Deep.copy(alpha = 0.92f))
-                    .border(1.dp, PodcastColors.Light, CircleShape)
-                    .padding(horizontal = 10.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(PodcastColors.Soft)
-                )
-                Text(
-                    text = "NEW",
-                    color = Color.White,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 1.4.sp
-                )
-            }
-        }
-
         if (!isExpanded && isHolding && holdProgress.value > 0f) {
             Box(
                 modifier = Modifier
@@ -610,6 +576,62 @@ fun PodcastEpisodeCard(
                         .fillMaxHeight()
                         .fillMaxWidth(progressPct)
                         .background(PodcastColors.Light)
+                )
+            }
+        }
+    }
+
+        if (!isExpanded && playback?.activeEpisodeId == episode.id) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 14.dp)
+                    .clip(CircleShape)
+                    .background(PodcastColors.Light.copy(alpha = 0.94f))
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = null,
+                    tint = Color(0xFF04170F),
+                    modifier = Modifier.size(10.dp)
+                )
+                Text(
+                    text = if (playback.isPlaying) "IN PLAY" else "IN PAUSA",
+                    color = Color(0xFF04170F),
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.6.sp
+                )
+            }
+        }
+
+        if (!isExpanded && !episode.isRead) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 16.dp)
+                    .clip(CircleShape)
+                    .background(PodcastColors.Deep.copy(alpha = 0.92f))
+                    .border(1.dp, PodcastColors.Light, CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(PodcastColors.Soft)
+                )
+                Text(
+                    text = "NEW",
+                    color = Color.White,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 1.4.sp
                 )
             }
         }

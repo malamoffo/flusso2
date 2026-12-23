@@ -137,7 +137,6 @@ object PodcastPlaybackManager {
                             error = null
                         )
                     }
-                    epId?.let { id -> maybeCompleteNearlyFinished(id, posSec, durSec) }
                 }
                 Player.STATE_ENDED -> {
                     stopTicker()
@@ -156,12 +155,19 @@ object PodcastPlaybackManager {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             val player = exoPlayer
             val posSec = ((player?.currentPosition ?: 0L).coerceAtLeast(0L) / 1000L).toInt()
+            val durSec = player?.duration?.takeIf { it != C.TIME_UNSET && it > 0L }
+                ?.let { (it / 1000L).toInt() } ?: _state.value.durationSec
             lastTrackPosSec = posSec
+            if (durSec > 0) lastTrackDurSec = durSec
             _state.update { it.copy(isPlaying = isPlaying, currentPositionSec = posSec) }
             if (isPlaying) {
                 startTicker()
             } else {
                 stopTicker()
+                val epId = currentTrackId ?: _state.value.activeEpisodeId
+                if (epId != null && player != null && player.playbackState != Player.STATE_BUFFERING) {
+                    maybeCompleteNearlyFinished(epId, posSec, durSec)
+                }
                 persistCurrentPosition(force = true)
             }
         }
@@ -232,10 +238,6 @@ object PodcastPlaybackManager {
             lastTrackPosSec = posSec
             if (durSec > 0) lastTrackDurSec = durSec
             _state.update { it.copy(currentPositionSec = posSec) }
-            val epId = currentTrackId ?: _state.value.activeEpisodeId
-            if (epId != null) {
-                maybeCompleteNearlyFinished(epId, posSec, durSec)
-            }
         }
 
         override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
@@ -308,6 +310,7 @@ object PodcastPlaybackManager {
             .setSeekForwardIncrementMs(SKIP_INCREMENT_MS)
             .build()
             .apply {
+                pauseAtEndOfMediaItems = true
                 addListener(playerListener)
                 setPlaybackSpeed(_state.value.playbackRate)
                 exoPlayer = this
@@ -421,6 +424,7 @@ object PodcastPlaybackManager {
 
         saveLastPlayedPrefs(episode.id, initialSec)
         ensureServiceStarted(ctx)
+        PodcastAudioCache.prefetch(ctx, audioUrl)
 
         val mediaItem = buildPlayableMediaItem(
             episode = episode,
@@ -455,7 +459,9 @@ object PodcastPlaybackManager {
         if (epId != null) {
             lastPersistedEpisodeId = epId
             lastPersistedSec = clamped
-            maybeCompleteNearlyFinished(epId, clamped, maxSec)
+            if (exoPlayer?.isPlaying != true) {
+                maybeCompleteNearlyFinished(epId, clamped, maxSec)
+            }
             if (epId !in completedIds) {
                 persistPositionAsync(epId, clamped, maxSec)
             }
@@ -484,8 +490,14 @@ object PodcastPlaybackManager {
     }
 
     fun stopAndClose(persistPrevious: Boolean = true) {
-        if (persistPrevious) {
-            persistCurrentPosition(force = true)
+        val prevId = currentTrackId ?: _state.value.activeEpisodeId
+        val prevPos = lastTrackPosSec.coerceAtLeast(_state.value.currentPositionSec)
+        val prevDur = if (lastTrackDurSec > 0) lastTrackDurSec else _state.value.durationSec
+        if (persistPrevious && prevId != null) {
+            maybeCompleteNearlyFinished(prevId, prevPos, prevDur)
+            if (prevId !in completedIds) {
+                persistCurrentPosition(force = true)
+            }
         }
         stopTicker()
         exoPlayer?.let { player ->
@@ -537,9 +549,16 @@ object PodcastPlaybackManager {
             .setExtras(extras)
             .build()
 
+        val rawAudioUrl = episode.audioUrl?.takeIf { it.startsWith("http", true) }
+        val playableUri = if (rawAudioUrl != null) {
+            appContext?.let { PodcastAudioCache.getPlayableUri(it, rawAudioUrl) } ?: Uri.parse(rawAudioUrl)
+        } else {
+            null
+        }
+
         return MediaItem.Builder()
             .setMediaId(mediaId)
-            .setUri(episode.audioUrl?.takeIf { it.startsWith("http", true) })
+            .apply { if (playableUri != null) setUri(playableUri) }
             .setMediaMetadata(metadata)
             .build()
     }
@@ -586,6 +605,7 @@ object PodcastPlaybackManager {
             )
         }
         saveLastPlayedPrefs(episode.id, startPosSec)
+        appContext?.let { PodcastAudioCache.prefetch(it, episode.audioUrl) }
     }
 
     private fun saveLastPlayedPrefs(episodeId: String, posSec: Int) {
@@ -622,10 +642,6 @@ object PodcastPlaybackManager {
                             durationSec = if (durSec > 0) durSec else it.durationSec
                         )
                     }
-                    val epId = currentTrackId ?: _state.value.activeEpisodeId
-                    if (epId != null) {
-                        maybeCompleteNearlyFinished(epId, posSec, durSec)
-                    }
                     persistCurrentPosition(force = false)
                 }
             }
@@ -655,25 +671,14 @@ object PodcastPlaybackManager {
         saveLastPlayedPrefs(epId, sec)
     }
 
-    private fun persistPositionAsync(episodeId: String, positionSec: Int, durationSec: Int) {
+    private fun persistPositionAsync(episodeId: String, positionSec: Int, @Suppress("UNUSED_PARAMETER") durationSec: Int) {
         if (episodeId in completedIds) return
-        if (isEpisodeNearlyCompleted(positionSec, durationSec)) {
-            if (completedIds.add(episodeId)) {
-                markCompletedAndRemoveAsync(episodeId)
-            }
-            return
-        }
         val ctx = appContext ?: return
         scope.launch {
             withContext(Dispatchers.IO) {
                 runCatching {
                     val dao = PodcastDatabase.getInstance(ctx).episodeDao()
-                    val ep = dao.getById(episodeId)
-                    if (ep != null && isEpisodeNearlyCompleted(positionSec, ep.durationSec)) {
-                        completeInDb(ctx, episodeId)
-                    } else {
-                        dao.updatePlaybackPosition(episodeId, positionSec.coerceAtLeast(0))
-                    }
+                    dao.updatePlaybackPosition(episodeId, positionSec.coerceAtLeast(0))
                 }
             }
         }
@@ -692,6 +697,8 @@ object PodcastPlaybackManager {
 
     private suspend fun completeInDb(context: Context, episodeId: String) {
         val db = PodcastDatabase.getInstance(context)
+        val existing = db.episodeDao().getById(episodeId) ?: episodeCache[episodeId]
+        PodcastAudioCache.delete(context, existing?.audioUrl)
         db.dismissedDao().insertAll(listOf(DismissedPodcastEpisodeEntity(id = episodeId)))
         db.episodeDao().deleteById(episodeId)
         db.dismissedDao().trimToMax(2000)

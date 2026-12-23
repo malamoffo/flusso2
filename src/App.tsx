@@ -363,6 +363,8 @@ export default function App() {
   const skipArticleRestoreScrollRef = useRef<boolean>(false);
   const [autoCollapsedArticleId, setAutoCollapsedArticleId] = useState<string | null>(null);
   const articleScrollAnchorRef = useRef<{ scrollRoot: HTMLElement; selector: string; oldTop: number } | null>(null);
+  const pendingNextArticleIdRef = useRef<string | null>(null);
+  const currentArticleListRef = useRef<Article[]>([]);
 
   const redditExpandedAtRef = useRef<number>(0);
   const skipRedditRestoreScrollRef = useRef<boolean>(false);
@@ -490,6 +492,7 @@ export default function App() {
     if (prevId && !selectedArticleId) {
       if (skipArticleRestoreScrollRef.current) {
         skipArticleRestoreScrollRef.current = false;
+        pendingNextArticleIdRef.current = null;
         scheduleVisibleRefresh([0, 60, 160, 280, 380]);
         prevSelectedArticleIdRef.current = null;
         return () => {
@@ -497,20 +500,38 @@ export default function App() {
         };
       }
       setNavBarVisible(true);
+      const pendingNextId = pendingNextArticleIdRef.current;
+      pendingNextArticleIdRef.current = null;
       const scrollRoot = getScrollRoot();
-      const el = getArticleEl(prevId);
-      if (el && scrollRoot) {
+      const scrollToNext = (behavior: ScrollBehavior) => {
+        if (!scrollRoot) return;
+        const prevEl = getArticleEl(prevId);
+        const targetEl =
+          (pendingNextId ? getArticleEl(pendingNextId) : null) ||
+          (prevEl?.nextElementSibling as HTMLElement | null) ||
+          prevEl;
+        if (!targetEl) return;
         const rootTop = scrollRoot.getBoundingClientRect().top;
-        const elTop = el.getBoundingClientRect().top;
-        const targetTop = Math.max(0, scrollRoot.scrollTop + (elTop - rootTop) - 66);
-        if (scrollRoot.scrollTop > targetTop + 8 || elTop < rootTop + 10) {
-          lastScrollTopRef.current = targetTop;
-          scrollRoot.scrollTo({ top: targetTop, behavior: 'auto' });
-        }
-      }
+        const elTop = targetEl.getBoundingClientRect().top;
+        const maxScroll = Math.max(0, scrollRoot.scrollHeight - scrollRoot.clientHeight);
+        const targetTop = Math.min(maxScroll, Math.max(0, scrollRoot.scrollTop + (elTop - rootTop) - 66));
+        lastScrollTopRef.current = targetTop;
+        scrollRoot.scrollTo({ top: targetTop, behavior });
+      };
+      raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          scrollToNext('smooth');
+          timers.push(window.setTimeout(() => {
+            scrollToNext('auto');
+            setAutoCollapsedArticleId((curr) => (curr === prevId ? null : curr));
+          }, 260));
+        });
+      });
       scheduleVisibleRefresh([0, 60, 160, 280, 380]);
       prevSelectedArticleIdRef.current = null;
       return () => {
+        if (raf1) window.cancelAnimationFrame(raf1);
+        if (raf2) window.cancelAnimationFrame(raf2);
         timers.forEach((t) => window.clearTimeout(t));
       };
     }
@@ -622,7 +643,7 @@ export default function App() {
     let raf1 = 0;
     let raf2 = 0;
     const scrollRoot = filter === 'saved' ? savedScrollRef.current : podcastsScrollRef.current;
-    const getEpEl = (id: string) => document.querySelector<HTMLElement>(`[data-podcast-episode-id="${id}"]`);
+    const getEpEl = (id: string) => scrollRoot?.querySelector<HTMLElement>(`[data-podcast-episode-id="${id}"]`) || null;
     const prevId = prevSelectedPodcastEpIdRef.current;
     const curId = podcastsFeature.selectedEpisodeId;
     const scheduleVisibleRefresh = (delays: number[]) => {
@@ -1067,6 +1088,10 @@ export default function App() {
   const handleArticleClick = useCallback(
     (article: Article) => {
       if (selectedArticleId === article.id) {
+        const list = currentArticleListRef.current;
+        const idx = list.findIndex((a) => a.id === article.id);
+        pendingNextArticleIdRef.current = idx >= 0 ? (list[idx + 1]?.id ?? null) : null;
+        setAutoCollapsedArticleId(article.id);
         setSelectedArticleId(null);
         return;
       }
@@ -1084,8 +1109,14 @@ export default function App() {
   );
 
   const handleCollapseArticle = useCallback(() => {
+    if (selectedArticleId) {
+      const list = currentArticleListRef.current;
+      const idx = list.findIndex((a) => a.id === selectedArticleId);
+      pendingNextArticleIdRef.current = idx >= 0 ? (list[idx + 1]?.id ?? null) : null;
+      setAutoCollapsedArticleId(selectedArticleId);
+    }
     setSelectedArticleId(null);
-  }, []);
+  }, [selectedArticleId]);
 
   const handleRedditPostClick = useCallback((post: RedditPost) => {
     if (selectedRedditPostId === post.id) {
@@ -1172,6 +1203,8 @@ export default function App() {
       return true;
     });
   }, [articles, searchQuery]);
+
+  currentArticleListRef.current = filter === 'saved' ? savedArticles : inboxArticles;
 
   const visibleRedditPosts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -2219,12 +2252,27 @@ export default function App() {
           }
           onOpenEpisode={(ep) => {
             setFilter('podcasts');
+            if (podcastsFeature.podcastFilter !== 'all' && podcastsFeature.podcastFilter !== ep.podcastId) {
+              podcastsFeature.setPodcastFilter('all');
+            }
             if (podcastsFeature.podcastsUnreadOnly === Boolean(ep.isRead)) {
               podcastsFeature.toggleReadFilter();
             }
             if (podcastsFeature.selectedEpisodeId !== ep.id) {
               podcastsFeature.handleEpisodeClick(ep);
             }
+            window.setTimeout(() => {
+              const root = podcastsScrollRef.current;
+              const node = root?.querySelector<HTMLElement>(`[data-podcast-episode-id="${ep.id}"]`);
+              if (node && root) {
+                const rootTop = root.getBoundingClientRect().top;
+                const elTop = node.getBoundingClientRect().top;
+                const maxScroll = Math.max(0, root.scrollHeight - root.clientHeight);
+                const targetTop = Math.min(maxScroll, Math.max(0, root.scrollTop + (elTop - rootTop) - 66));
+                lastScrollTopRef.current = targetTop;
+                root.scrollTo({ top: targetTop, behavior: 'smooth' });
+              }
+            }, 120);
           }}
         />
         {/* [PODCASTS-MODULE:END] */}
@@ -2297,7 +2345,9 @@ export default function App() {
             </motion.button>
           )}
 
-          {filter !== 'saved' && (
+          {((filter === 'inbox' && inboxUnreadOnly) ||
+            /* [PODCASTS-MODULE:BEGIN] */ (filter === 'podcasts' && podcastsFeature.podcastsUnreadOnly) || /* [PODCASTS-MODULE:END] */
+            filter === 'reddit') && (
             <motion.button
               whileTap={{ scale: 0.9 }}
               onClick={() => setIsMarkAllReadOpen(true)}

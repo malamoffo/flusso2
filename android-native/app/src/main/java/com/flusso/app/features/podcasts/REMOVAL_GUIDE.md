@@ -1,6 +1,6 @@
 # Rimozione atomica del modulo Podcast (Android)
 
-Tutta la funzionalità Podcast (ricerca Apple/Spreaker, sezione verde, player audio Media3 `ExoPlayer` / `MediaLibraryService`, Android Auto con `Coda` e `Recenti`, capitoli e mini-player) è isolata in `features/podcasts/` (con un database Room separato `flusso_podcasts.db`, v4) e collegata tramite blocchi contrassegnati con:
+Tutta la funzionalità Podcast (ricerca Apple/Spreaker, sezione verde, player audio Media3 `ExoPlayer` / `MediaLibraryService`, Android Auto con `Coda` e `Recenti`, capitoli e mini-player) è isolata in `features/podcasts/` (con un database Room separato `flusso_podcasts.db`, v5) e collegata tramite blocchi contrassegnati con:
 - `[PODCASTS-MODULE:BEGIN]`
 - `[PODCASTS-MODULE:END]`
 
@@ -24,7 +24,7 @@ Per rimuovere completamente la funzionalità senza introdurre regressioni e **se
    - `ui/screens/MainShellScreen.kt` (sezione, salvati, mini-player, dialog ricerca, accordion impostazioni)
 
 3. **Database & Dipendenze**
-   - Il database podcast `flusso_podcasts.db` (`PodcastDatabase` v4) è completamente separato da `FlussoDatabase`: nessuna modifica di schema o migrazione è necessaria sul database principale.
+   - Il database podcast `flusso_podcasts.db` (`PodcastDatabase` v5) è completamente separato da `FlussoDatabase`: nessuna modifica di schema o migrazione è necessaria sul database principale.
 
 4. **Verifica**
    - Cerca eventuali residui con: `grep -rn "PODCASTS-MODULE\|PodcastViewModel\|PodcastColors\|PodcastMiniPlayer\|PODCASTS" android-native/app/src/main/java/`

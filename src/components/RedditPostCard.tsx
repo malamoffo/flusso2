@@ -69,7 +69,8 @@ export const RedditPostCard: React.FC<RedditPostCardProps> = memo(({
       data-reddit-post-id={post.id}
       className="relative w-full"
     >
-      <div className="relative w-full rounded-3xl shadow-md transform-gpu">
+      <div className="relative w-full pt-2">
+        <div className="relative w-full rounded-3xl shadow-md transform-gpu">
         <article
           onClick={() => onClick(post)}
           className={`relative w-full p-3.5 flex flex-col gap-2.5 cursor-pointer rounded-3xl border transform-gpu overflow-hidden transition-[background-color,border-color] duration-500 ${
@@ -100,11 +101,6 @@ export const RedditPostCard: React.FC<RedditPostCardProps> = memo(({
             )}
           </AnimatePresence>
 
-          {!isExpanded && isUnread && (
-            <span className="absolute top-1.5 right-4 z-30 px-2 py-0.5 bg-purple-600/90 text-[9px] font-black text-white rounded-full shadow-[0_0_10px_rgba(168,85,247,0.7)] border border-purple-400 uppercase tracking-widest">
-              NEW
-            </span>
-          )}
 
           {safeImage && (
             <div className="relative z-10">
@@ -212,6 +208,12 @@ export const RedditPostCard: React.FC<RedditPostCardProps> = memo(({
             </div>
           )}
         </article>
+        </div>
+        {!isExpanded && isUnread && (
+          <span className="pointer-events-none absolute top-0 right-5 z-30 px-2 py-0.5 bg-purple-600/95 text-[9px] font-black text-white rounded-full shadow-[0_0_10px_rgba(168,85,247,0.7)] border border-purple-400 uppercase tracking-widest">
+            NEW
+          </span>
+        )}
       </div>
     </ScrollFadeCard>
   );
