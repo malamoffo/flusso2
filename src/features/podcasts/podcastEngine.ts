@@ -609,7 +609,7 @@ export async function fetchPodcastFeed(
   feedUrl: string,
   meta?: Partial<Podcast>,
   signal?: AbortSignal
-): Promise<{ podcast: Podcast; episodes: PodcastEpisode[]; notModified?: boolean }> {
+): Promise<{ podcast: Podcast; episodes: PodcastEpisode[]; notModified?: boolean; bytesDownloaded?: number }> {
   const res = await proxyFetch(
     feedUrl,
     meta?.etag,
@@ -627,6 +627,7 @@ export async function fetchPodcastFeed(
       },
       episodes: [],
       notModified: true,
+      bytesDownloaded: 0,
     };
   }
   const parsed = parsePodcastRss(res.body, feedUrl, {
@@ -634,5 +635,5 @@ export async function fetchPodcastFeed(
     etag: res.etag,
     lastModified: res.lastModified,
   });
-  return parsed;
+  return { ...parsed, bytesDownloaded: res.body.length };
 }

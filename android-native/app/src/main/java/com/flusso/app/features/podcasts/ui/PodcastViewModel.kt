@@ -9,6 +9,7 @@ import com.flusso.app.features.podcasts.data.PodcastEpisodeEntity
 import com.flusso.app.features.podcasts.data.PodcastRepository
 import com.flusso.app.features.podcasts.data.PodcastSearchResult
 import com.flusso.app.features.podcasts.data.PodcastSearchService
+import com.flusso.app.ui.model.RefreshProgress
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,10 +28,10 @@ data class PodcastsUiState(
     val savedEpisodes: List<PodcastEpisodeEntity> = emptyList(),
     val unreadCount: Int = 0,
     val savedCount: Int = 0,
-    val unreadOnly: Boolean = true,
     val selectedPodcastId: String = "all",
     val selectedEpisodeId: String? = null,
     val isRefreshing: Boolean = false,
+    val refreshProgress: RefreshProgress? = null,
     val refreshError: String? = null,
     val isSearchDialogOpen: Boolean = false,
     val searchResults: List<PodcastSearchResult> = emptyList(),
@@ -55,10 +56,10 @@ data class PodcastsUiState(
 )
 
 private data class PodcastLocalInputs(
-    val unreadOnly: Boolean = true,
     val selectedPodcastId: String = "all",
     val selectedEpisodeId: String? = null,
     val isRefreshing: Boolean = false,
+    val refreshProgress: RefreshProgress? = null,
     val refreshError: String? = null,
     val isSearchDialogOpen: Boolean = false,
     val searchResults: List<PodcastSearchResult> = emptyList(),
@@ -111,6 +112,9 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
     init {
         viewModelScope.launch {
             repository.pruneCompletedAndReadNonFavorites()
+            if (repository.hasPodcasts()) {
+                startRefresh()
+            }
         }
     }
 
@@ -130,7 +134,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         val hasQ = q.isNotEmpty()
 
         val visible = episodes.filter { ep ->
-            if (inp.unreadOnly == ep.isRead) return@filter false
+            if (ep.isRead) return@filter false
             if (inp.selectedPodcastId != "all" && ep.podcastId != inp.selectedPodcastId) return@filter false
             if (hasQ) {
                 val hit = ep.title.contains(q, true) ||
@@ -163,10 +167,10 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
             savedEpisodes = saved,
             unreadCount = episodes.count { !it.isRead },
             savedCount = episodes.count { it.isFavorite },
-            unreadOnly = inp.unreadOnly,
             selectedPodcastId = inp.selectedPodcastId,
             selectedEpisodeId = inp.selectedEpisodeId,
             isRefreshing = inp.isRefreshing,
+            refreshProgress = inp.refreshProgress,
             refreshError = inp.refreshError,
             isSearchDialogOpen = inp.isSearchDialogOpen,
             searchResults = inp.searchResults,
@@ -203,13 +207,6 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         inputs.value = inputs.value.copy(selectedPodcastId = podcastId, selectedEpisodeId = null)
     }
 
-    fun toggleReadFilter() {
-        inputs.value = inputs.value.copy(
-            unreadOnly = !inputs.value.unreadOnly,
-            selectedEpisodeId = null
-        )
-    }
-
     fun toggleEpisode(episode: PodcastEpisodeEntity) {
         // Deliberately does NOT mark as read when opening/viewing (requirement #5)
         val nextId = if (inputs.value.selectedEpisodeId == episode.id) null else episode.id
@@ -226,7 +223,6 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
             inputs.value.selectedPodcastId
         }
         inputs.value = inputs.value.copy(
-            unreadOnly = if (inputs.value.unreadOnly == episode.isRead) !episode.isRead else inputs.value.unreadOnly,
             selectedPodcastId = nextPodcastFilter,
             selectedEpisodeId = episode.id
         )
@@ -290,11 +286,34 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
 
     fun markAllVisible() {
         val current = uiState.value
-        val targetMarkAsRead = current.unreadOnly
         val ids = current.visibleEpisodes.map { it.id }
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            repository.markReadBulk(ids, isRead = targetMarkAsRead)
+            repository.markReadBulk(ids, isRead = true)
+        }
+    }
+
+    private fun startRefresh() {
+        if (inputs.value.isRefreshing) return
+        refreshJob = viewModelScope.launch {
+            try {
+                inputs.value = inputs.value.copy(
+                    isRefreshing = true,
+                    refreshError = null,
+                    refreshProgress = RefreshProgress(
+                        current = 0,
+                        total = uiState.value.podcasts.size.coerceAtLeast(1),
+                        status = "Aggiornamento podcast...",
+                        bytesDownloaded = 0L
+                    )
+                )
+                val err = repository.refreshAll { p ->
+                    inputs.value = inputs.value.copy(refreshProgress = p)
+                }
+                inputs.value = inputs.value.copy(refreshError = err)
+            } finally {
+                inputs.value = inputs.value.copy(isRefreshing = false, refreshProgress = null)
+            }
         }
     }
 
@@ -302,14 +321,12 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         if (inputs.value.isRefreshing) {
             refreshJob?.cancel()
             refreshJob = null
-            inputs.value = inputs.value.copy(isRefreshing = false)
+            inputs.value = inputs.value.copy(isRefreshing = false, refreshProgress = null)
             return
         }
-        if (uiState.value.podcasts.isEmpty()) return
-        refreshJob = viewModelScope.launch {
-            inputs.value = inputs.value.copy(isRefreshing = true, refreshError = null)
-            val err = repository.refreshAll()
-            inputs.value = inputs.value.copy(isRefreshing = false, refreshError = err)
+        viewModelScope.launch {
+            if (!repository.hasPodcasts()) return@launch
+            startRefresh()
         }
     }
 

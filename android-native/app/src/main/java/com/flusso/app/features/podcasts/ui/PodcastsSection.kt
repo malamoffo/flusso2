@@ -100,11 +100,7 @@ fun PodcastsSection(
                         )
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
-                            text = when {
-                                uiState.podcasts.isEmpty() -> "Nessun podcast"
-                                uiState.unreadOnly -> "Nessun nuovo episodio"
-                                else -> "Nessun episodio letto"
-                            },
+                            text = if (uiState.podcasts.isEmpty()) "Nessun podcast" else "Nessun nuovo episodio",
                             color = Color.White,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Medium,
@@ -115,7 +111,7 @@ fun PodcastsSection(
                             text = when {
                                 uiState.podcasts.isEmpty() -> "Cerca su Apple Podcasts o Spreaker per seguire i tuoi podcast preferiti."
                                 !uiState.refreshError.isNullOrBlank() -> uiState.refreshError
-                                else -> "Tocca Podcast nella barra in basso per passare tra New e Read."
+                                else -> "Trascina verso il basso o premi aggiorna per cercare nuovi episodi."
                             },
                             color = FlussoColors.TextMuted,
                             fontSize = 14.sp,

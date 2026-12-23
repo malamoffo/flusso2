@@ -8,7 +8,6 @@ interface PodcastsSectionProps {
   isDragging: boolean;
   podcasts: Podcast[];
   episodes: PodcastEpisode[];
-  podcastsUnreadOnly: boolean;
   isRefreshing: boolean;
   refreshError: string | null;
   selectedEpisodeId: string | null;
@@ -63,7 +62,6 @@ export const PodcastsSection: React.FC<PodcastsSectionProps> = ({
   isDragging,
   podcasts,
   episodes,
-  podcastsUnreadOnly,
   isRefreshing,
   refreshError,
   selectedEpisodeId,
@@ -89,10 +87,6 @@ export const PodcastsSection: React.FC<PodcastsSectionProps> = ({
     distance: 0,
     active: false,
   });
-
-  useEffect(() => {
-    setVisibleLimit(60);
-  }, [podcastsUnreadOnly]);
 
   const podcastArtworkById = useMemo(() => {
     const map = new Map<string, string>();
@@ -207,18 +201,14 @@ export const PodcastsSection: React.FC<PodcastsSectionProps> = ({
           <div className="min-h-full flex flex-col items-center justify-center px-6 text-center">
             <Headphones className="w-16 h-16 mb-4 text-emerald-500/45 drop-shadow-[0_0_20px_rgba(16,185,129,0.25)]" />
             <p className="text-lg font-medium text-white mb-1.5">
-              {podcasts.length === 0
-                ? 'Nessun podcast'
-                : podcastsUnreadOnly
-                  ? 'Nessun nuovo episodio'
-                  : 'Nessun episodio letto'}
+              {podcasts.length === 0 ? 'Nessun podcast' : 'Nessun nuovo episodio'}
             </p>
             <p className="text-sm text-gray-500 leading-relaxed mb-5">
               {podcasts.length === 0
                 ? 'Cerca su Apple Podcasts o Spreaker per seguire i tuoi podcast preferiti.'
                 : refreshError
                   ? refreshError
-                  : 'Tocca Podcast nella barra in basso per passare tra New e Read.'}
+                  : 'Trascina verso il basso o premi aggiorna per cercare nuovi episodi.'}
             </p>
             {podcasts.length === 0 && (
               <button

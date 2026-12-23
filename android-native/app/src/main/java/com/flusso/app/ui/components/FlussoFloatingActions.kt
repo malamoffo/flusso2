@@ -185,9 +185,6 @@ fun FlussoFloatingActions(
 @Composable
 fun MarkAllReadDialog(
     activeSection: FlussoSection,
-    // [PODCASTS-MODULE:BEGIN]
-    podcastsUnreadOnly: Boolean = true,
-    // [PODCASTS-MODULE:END]
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
@@ -201,17 +198,13 @@ fun MarkAllReadDialog(
     }
     // [PODCASTS-MODULE:BEGIN]
     val dialogTitle = if (activeSection == FlussoSection.PODCASTS) {
-        if (podcastsUnreadOnly) "Segna tutti come Read?" else "Segna tutti come New?"
+        "Segna tutti come Read?"
     } else "Mark all as read?"
     val dialogBody = if (activeSection == FlussoSection.PODCASTS) {
-        if (podcastsUnreadOnly) {
-            "Tutti gli episodi podcast nella vista New saranno spostati in Read."
-        } else {
-            "Tutti gli episodi podcast nella vista Read saranno spostati in New."
-        }
+        "Tutti gli episodi podcast nella vista New saranno segnati come letti (i preferiti restano in Saved)."
     } else "This will mark all articles in the current view as read."
     val confirmLabel = if (activeSection == FlussoSection.PODCASTS) {
-        if (podcastsUnreadOnly) "Segna Read" else "Segna New"
+        "Segna Read"
     } else "Mark All"
     // [PODCASTS-MODULE:END]
 

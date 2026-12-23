@@ -85,7 +85,6 @@ fun FlussoHeader(
     subreddits: List<com.flusso.app.data.model.SubredditEntity> = emptyList(),
     selectedSubreddit: String = "all",
     // [PODCASTS-MODULE:BEGIN]
-    podcastsUnreadOnly: Boolean = true,
     podcastOptions: List<Pair<String, String>> = emptyList(),
     selectedPodcastId: String = "all",
     onPodcastChange: (String) -> Unit = {},
@@ -247,7 +246,7 @@ fun FlussoHeader(
                     // [PODCASTS-MODULE:BEGIN]
                     FlussoSection.PODCASTS -> {
                         StatusDotPill(
-                            label = if (podcastsUnreadOnly) "New" else "Read",
+                            label = "New",
                             accent = PodcastColors.Light,
                             dotColor = PodcastColors.Primary,
                             dotAlpha = pulseAlpha,
@@ -428,7 +427,7 @@ fun FlussoHeader(
                             text = "${p.current} / ${p.total}",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = FlussoColors.InboxBlueLight
+                            color = /* [PODCASTS-MODULE:BEGIN] */ if (activeSection == FlussoSection.PODCASTS) PodcastColors.Light else /* [PODCASTS-MODULE:END] */ FlussoColors.InboxBlueLight
                         )
                     }
                 }

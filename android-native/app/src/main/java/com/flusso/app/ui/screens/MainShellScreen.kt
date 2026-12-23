@@ -199,7 +199,7 @@ fun MainShellScreen(
 
     // Always start at the top and restore the floating bottom bar when opening a section or switching Unread/All
     var hasInitializedSection by remember { mutableStateOf(false) }
-    LaunchedEffect(uiState.activeSection, uiState.isSettingsOpen, uiState.inboxUnreadOnly, /* [PODCASTS-MODULE:BEGIN] */ podcastUiState.unreadOnly /* [PODCASTS-MODULE:END] */) {
+    LaunchedEffect(uiState.activeSection, uiState.isSettingsOpen, uiState.inboxUnreadOnly) {
         if (!uiState.isSettingsOpen) {
             bottomBarVisible = true
             lastFirstVisibleItemIndex = 0
@@ -209,7 +209,7 @@ fun MainShellScreen(
                 return@LaunchedEffect
             }
             // [PODCASTS-MODULE:BEGIN]
-            if (skipNextPodcastReset && uiState.activeSection == FlussoSection.PODCASTS) {
+            if (skipNextPodcastReset && (uiState.activeSection == FlussoSection.PODCASTS || uiState.activeSection == FlussoSection.SAVED)) {
                 skipNextPodcastReset = false
                 return@LaunchedEffect
             }
@@ -336,7 +336,7 @@ fun MainShellScreen(
     var autoCollapsedPodcastEpId by remember { mutableStateOf<String?>(null) }
     var openedPodcastInfoId by remember { mutableStateOf<String?>(null) }
     var podcastExpandedAtMs by remember { mutableStateOf(0L) }
-    LaunchedEffect(podcastUiState.selectedEpisodeId, uiState.activeSection, podcastUiState.visibleEpisodes.size) {
+    LaunchedEffect(podcastUiState.selectedEpisodeId, uiState.activeSection, podcastUiState.visibleEpisodes.size, podcastUiState.savedEpisodes.size) {
         val pendingId = pendingPodcastExpandScrollId
         if (pendingId != null && uiState.activeSection == FlussoSection.PODCASTS) {
             val idx = podcastUiState.visibleEpisodes.indexOfFirst { it.id == pendingId }
@@ -347,6 +347,18 @@ fun MainShellScreen(
                 bottomBarVisible = true
                 delay(80L)
                 podcastsListState.animateScrollToItem(idx, 0)
+                return@LaunchedEffect
+            }
+        }
+        if (pendingId != null && uiState.activeSection == FlussoSection.SAVED) {
+            val savedIdx = podcastUiState.savedEpisodes.indexOfFirst { it.id == pendingId }
+            if (savedIdx >= 0) {
+                pendingPodcastExpandScrollId = null
+                lastExpandedPodcastEpId = pendingId
+                podcastExpandedAtMs = System.currentTimeMillis()
+                bottomBarVisible = true
+                delay(80L)
+                savedListState.animateScrollToItem(uiState.savedArticles.size + savedIdx, 0)
                 return@LaunchedEffect
             }
         }
@@ -950,7 +962,8 @@ fun MainShellScreen(
                 }
             }
 
-            val headerVisible = bottomBarVisible || uiState.isSearchOpen || uiState.refreshProgress != null
+            val activeRefreshProgress = /* [PODCASTS-MODULE:BEGIN] */ if (uiState.activeSection == FlussoSection.PODCASTS) podcastUiState.refreshProgress else /* [PODCASTS-MODULE:END] */ uiState.refreshProgress
+            val headerVisible = bottomBarVisible || uiState.isSearchOpen || activeRefreshProgress != null
             val headerTranslationYState = animateFloatAsState(
                 targetValue = if (headerVisible) 0f else -(headerHeightPx.coerceAtLeast(180)).toFloat(),
                 animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.85f),
@@ -975,12 +988,11 @@ fun MainShellScreen(
                 subreddits = uiState.subreddits,
                 selectedSubreddit = uiState.selectedSubreddit,
                 // [PODCASTS-MODULE:BEGIN]
-                podcastsUnreadOnly = podcastUiState.unreadOnly,
                 podcastOptions = podcastUiState.podcasts.map { it.id to it.title },
                 selectedPodcastId = podcastUiState.selectedPodcastId,
                 onPodcastChange = podcastViewModel::setPodcastFilter,
                 // [PODCASTS-MODULE:END]
-                progress = uiState.refreshProgress,
+                progress = activeRefreshProgress,
                 onScrollToTop = {
                     scope.launch { activeListState.animateScrollToItem(0) }
                 },
@@ -993,7 +1005,7 @@ fun MainShellScreen(
                     .align(Alignment.TopCenter)
                     .onSizeChanged { size ->
                         headerHeightPx = size.height
-                        if (!uiState.isSearchOpen && uiState.refreshProgress == null && size.height > 0) {
+                        if (!uiState.isSearchOpen && activeRefreshProgress == null && size.height > 0) {
                             baseHeaderHeightPx = size.height
                         }
                     }
@@ -1056,11 +1068,15 @@ fun MainShellScreen(
                     episode = ep,
                     playback = podcastUiState.playback,
                     onOpenEpisode = { target ->
-                        skipNextPodcastReset = uiState.activeSection != FlussoSection.PODCASTS ||
-                            podcastUiState.unreadOnly == target.isRead
+                        val destination = if (target.isRead && target.isFavorite) {
+                            FlussoSection.SAVED
+                        } else {
+                            FlussoSection.PODCASTS
+                        }
+                        skipNextPodcastReset = uiState.activeSection != destination
                         pendingPodcastExpandScrollId = target.id
                         podcastViewModel.openAndExpandEpisode(target)
-                        scope.launch { pagerState.animateScrollToPage(FlussoSection.PODCASTS.index) }
+                        scope.launch { pagerState.animateScrollToPage(destination.index) }
                     },
                     onTogglePlayPause = podcastViewModel::togglePlayPause,
                     onSkipForward15 = { podcastViewModel.skipBy(15, ep) },
@@ -1085,7 +1101,7 @@ fun MainShellScreen(
             showMarkAllRead = when (uiState.activeSection) {
                 FlussoSection.INBOX -> uiState.inboxUnreadOnly
                 // [PODCASTS-MODULE:BEGIN]
-                FlussoSection.PODCASTS -> podcastUiState.unreadOnly
+                FlussoSection.PODCASTS -> true
                 // [PODCASTS-MODULE:END]
                 FlussoSection.REDDIT -> true
                 FlussoSection.SAVED -> false
@@ -1148,11 +1164,6 @@ fun MainShellScreen(
                 themeAccentColor = accentColor,
                 onSelectSection = { target ->
                     val isSame = !uiState.isSettingsOpen && uiState.activeSection == target
-                    // [PODCASTS-MODULE:BEGIN]
-                    if (isSame && target == FlussoSection.PODCASTS) {
-                        podcastViewModel.toggleReadFilter()
-                    }
-                    // [PODCASTS-MODULE:END]
                     viewModel.onBottomBarSectionTap(target)
                     scope.launch {
                         if (isSame) {
@@ -1174,9 +1185,6 @@ fun MainShellScreen(
         if (uiState.isMarkAllDialogOpen) {
             MarkAllReadDialog(
                 activeSection = uiState.activeSection,
-                // [PODCASTS-MODULE:BEGIN]
-                podcastsUnreadOnly = podcastUiState.unreadOnly,
-                // [PODCASTS-MODULE:END]
                 onDismiss = { viewModel.setMarkAllDialogOpen(false) },
                 onConfirm = {
                     // [PODCASTS-MODULE:BEGIN]
@@ -1261,8 +1269,15 @@ fun MainShellScreen(
                 )
             },
             onSelectEpisode = { ep ->
-                scope.launch { pagerState.animateScrollToPage(FlussoSection.PODCASTS.index) }
+                val destination = if (ep.isRead && ep.isFavorite) {
+                    FlussoSection.SAVED
+                } else {
+                    FlussoSection.PODCASTS
+                }
+                skipNextPodcastReset = uiState.activeSection != destination
+                pendingPodcastExpandScrollId = ep.id
                 podcastViewModel.openAndExpandEpisode(ep)
+                scope.launch { pagerState.animateScrollToPage(destination.index) }
             }
         )
         // [PODCASTS-MODULE:END]

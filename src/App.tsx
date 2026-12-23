@@ -864,7 +864,6 @@ export default function App() {
         savedScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       // [PODCASTS-MODULE:BEGIN]
       } else if (filter === 'podcasts') {
-        podcastsFeature.toggleReadFilter();
         podcastsScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       // [PODCASTS-MODULE:END]
       } else if (filter === 'reddit') {
@@ -918,7 +917,7 @@ export default function App() {
     }
   };
 
-  const handleRefreshFeeds = useCallback(async () => {
+  const handleRefreshFeeds = useCallback(async (silent = false) => {
     if (isRefreshing) {
       refreshAbortRef.current?.abort();
       refreshAbortRef.current = null;
@@ -977,9 +976,29 @@ export default function App() {
       setIsRefreshing(false);
       setProgress(null);
       refreshAbortRef.current = null;
-      scrollToTop();
+      if (!silent) {
+        scrollToTop();
+      }
     }
   }, [isRefreshing, feeds, articles]);
+
+  const hasAutoRefreshedOnStartupRef = useRef(false);
+  useEffect(() => {
+    if (hasAutoRefreshedOnStartupRef.current) return;
+    hasAutoRefreshedOnStartupRef.current = true;
+    if (feeds.length > 0) {
+      void handleRefreshFeeds(true);
+    }
+    if (subreddits.length > 0) {
+      void handleRefreshReddit();
+    }
+    // [PODCASTS-MODULE:BEGIN]
+    if (podcastsFeature.podcasts.length > 0) {
+      void podcastsFeature.refreshPodcasts();
+    }
+    // [PODCASTS-MODULE:END]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleAddFeed = async (rawUrl: string) => {
     setIsAddingFeed(true);
@@ -1162,7 +1181,7 @@ export default function App() {
       );
     // [PODCASTS-MODULE:BEGIN]
     } else if (filter === 'podcasts') {
-      podcastsFeature.markAllVisible(podcastsFeature.podcastsUnreadOnly);
+      podcastsFeature.markAllVisible();
     // [PODCASTS-MODULE:END]
     }
     setIsMarkAllReadOpen(false);
@@ -1321,7 +1340,7 @@ export default function App() {
     }
     lastScrollTopRef.current = 0;
     setNavBarVisible(true);
-  }, [filter, isSettingsOpen, inboxUnreadOnly, podcastsFeature.podcastsUnreadOnly]);
+  }, [filter, isSettingsOpen, inboxUnreadOnly]);
 
   const scrollInspectRafRef = useRef<Partial<Record<FlussoSection, number>>>({});
   useEffect(() => {
@@ -1466,7 +1485,9 @@ export default function App() {
     }
   }, [filter, inboxArticles, savedArticles, visibleRedditPosts, podcastsFeature.visibleEpisodes]);
 
-  const headerVisible = navBarVisible || isSearchOpen || Boolean(progress);
+  const activeProgress =
+    /* [PODCASTS-MODULE:BEGIN] */ filter === 'podcasts' ? podcastsFeature.refreshProgress : /* [PODCASTS-MODULE:END] */ progress;
+  const headerVisible = navBarVisible || isSearchOpen || Boolean(activeProgress);
 
   const blobColors = useMemo(() => {
     switch (filter) {
@@ -1775,7 +1796,7 @@ export default function App() {
                     className="text-[10px] font-bold uppercase tracking-widest text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/25 flex items-center gap-1.5 shadow-sm cursor-pointer"
                   >
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                    {podcastsFeature.podcastsUnreadOnly ? 'New' : 'Read'}
+                    New
                   </motion.button>
                 )}
                 {/* [PODCASTS-MODULE:END] */}
@@ -1924,7 +1945,7 @@ export default function App() {
 
           {/* Refresh Progress Banner */}
           <AnimatePresence>
-            {progress && (
+            {activeProgress && (
               <motion.div
                 key="refresh-progress"
                 initial={{ height: 0, opacity: 0 }}
@@ -1932,13 +1953,19 @@ export default function App() {
                 exit={{ height: 0, opacity: 0 }}
                 className={`overflow-hidden mt-2 backdrop-blur-xl px-4 py-2 text-xs text-gray-300 flex items-center justify-between border-t transition-colors duration-500 ${sectionChrome.drawer}`}
               >
-                <span className="font-medium tracking-wide">{progress.status}</span>
+                <span className="font-medium tracking-wide">{activeProgress.status}</span>
                 <div className="flex items-center gap-3">
                   <span className="opacity-70">
-                    {(progress.bytesDownloaded / (1024 * 1024)).toFixed(2)} MB
+                    {(activeProgress.bytesDownloaded / (1024 * 1024)).toFixed(2)} MB
                   </span>
-                  <span className="font-semibold text-blue-400">
-                    {progress.current} / {progress.total}
+                  <span
+                    className={`font-semibold ${
+                      /* [PODCASTS-MODULE:BEGIN] */ filter === 'podcasts'
+                        ? 'text-emerald-400'
+                        : /* [PODCASTS-MODULE:END] */ 'text-blue-400'
+                    }`}
+                  >
+                    {activeProgress.current} / {activeProgress.total}
                   </span>
                 </div>
               </motion.div>
@@ -2116,7 +2143,6 @@ export default function App() {
               isDragging={isDragging}
               podcasts={podcastsFeature.podcasts}
               episodes={podcastsFeature.visibleEpisodes}
-              podcastsUnreadOnly={podcastsFeature.podcastsUnreadOnly}
               isRefreshing={podcastsFeature.isRefreshing}
               refreshError={podcastsFeature.refreshError}
               selectedEpisodeId={podcastsFeature.selectedEpisodeId}
@@ -2251,18 +2277,16 @@ export default function App() {
             Boolean(isSettingsOpen)
           }
           onOpenEpisode={(ep) => {
-            setFilter('podcasts');
-            if (podcastsFeature.podcastFilter !== 'all' && podcastsFeature.podcastFilter !== ep.podcastId) {
+            const targetSection: FlussoSection = ep.isRead && ep.isFavorite ? 'saved' : 'podcasts';
+            setFilter(targetSection);
+            if (targetSection === 'podcasts' && podcastsFeature.podcastFilter !== 'all' && podcastsFeature.podcastFilter !== ep.podcastId) {
               podcastsFeature.setPodcastFilter('all');
-            }
-            if (podcastsFeature.podcastsUnreadOnly === Boolean(ep.isRead)) {
-              podcastsFeature.toggleReadFilter();
             }
             if (podcastsFeature.selectedEpisodeId !== ep.id) {
               podcastsFeature.handleEpisodeClick(ep);
             }
             window.setTimeout(() => {
-              const root = podcastsScrollRef.current;
+              const root = targetSection === 'saved' ? savedScrollRef.current : podcastsScrollRef.current;
               const node = root?.querySelector<HTMLElement>(`[data-podcast-episode-id="${ep.id}"]`);
               if (node && root) {
                 const rootTop = root.getBoundingClientRect().top;
@@ -2346,7 +2370,7 @@ export default function App() {
           )}
 
           {((filter === 'inbox' && inboxUnreadOnly) ||
-            /* [PODCASTS-MODULE:BEGIN] */ (filter === 'podcasts' && podcastsFeature.podcastsUnreadOnly) || /* [PODCASTS-MODULE:END] */
+            /* [PODCASTS-MODULE:BEGIN] */ filter === 'podcasts' || /* [PODCASTS-MODULE:END] */
             filter === 'reddit') && (
             <motion.button
               whileTap={{ scale: 0.9 }}
@@ -2537,17 +2561,13 @@ export default function App() {
                 <h3 className="text-lg font-bold mb-2 text-gray-100">
                   {/* [PODCASTS-MODULE:BEGIN] */}
                   {filter === 'podcasts'
-                    ? podcastsFeature.podcastsUnreadOnly
-                      ? 'Segna tutti come Read?'
-                      : 'Segna tutti come New?'
+                    ? 'Segna tutti come Read?'
                     : /* [PODCASTS-MODULE:END] */ 'Mark all as read?'}
                 </h3>
                 <p className="text-sm text-gray-400 mb-6">
                   {/* [PODCASTS-MODULE:BEGIN] */}
                   {filter === 'podcasts'
-                    ? podcastsFeature.podcastsUnreadOnly
-                      ? 'Tutti gli episodi podcast nella vista New saranno spostati in Read.'
-                      : 'Tutti gli episodi podcast nella vista Read saranno spostati in New.'
+                    ? 'Tutti gli episodi podcast nella vista New saranno segnati come letti (i preferiti restano in Saved).'
                     : /* [PODCASTS-MODULE:END] */ 'This will mark all articles in the current view as read.'}
                 </p>
                 <div className="flex gap-3">
@@ -2571,9 +2591,7 @@ export default function App() {
                   >
                     {/* [PODCASTS-MODULE:BEGIN] */}
                     {filter === 'podcasts'
-                      ? podcastsFeature.podcastsUnreadOnly
-                        ? 'Segna Read'
-                        : 'Segna New'
+                      ? 'Segna Read'
                       : /* [PODCASTS-MODULE:END] */ 'Mark All'}
                   </button>
                 </div>
@@ -2623,10 +2641,7 @@ export default function App() {
               onOpenWebUrl={setWebViewUrl}
               onSelectEpisode={(ep) => {
                 setIsSettingsOpen(false);
-                setFilter('podcasts');
-                if (podcastsFeature.podcastsUnreadOnly === Boolean(ep.isRead)) {
-                  podcastsFeature.toggleReadFilter();
-                }
+                setFilter(ep.isRead && ep.isFavorite ? 'saved' : 'podcasts');
                 if (podcastsFeature.selectedEpisodeId !== ep.id) {
                   podcastsFeature.handleEpisodeClick(ep);
                 }
@@ -2680,10 +2695,7 @@ export default function App() {
           onAddPodcast={podcastsFeature.addPodcast}
           onOpenWebUrl={setWebViewUrl}
           onSelectEpisode={(ep) => {
-            setFilter('podcasts');
-            if (podcastsFeature.podcastsUnreadOnly === Boolean(ep.isRead)) {
-              podcastsFeature.toggleReadFilter();
-            }
+            setFilter(ep.isRead && ep.isFavorite ? 'saved' : 'podcasts');
             if (podcastsFeature.selectedEpisodeId !== ep.id) {
               podcastsFeature.handleEpisodeClick(ep);
             }

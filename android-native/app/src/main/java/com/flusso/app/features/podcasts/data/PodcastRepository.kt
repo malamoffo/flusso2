@@ -5,6 +5,7 @@ import androidx.room.withTransaction
 import com.flusso.app.data.network.FlussoHttpClient
 import com.flusso.app.features.podcasts.playback.PodcastAudioCache
 import com.flusso.app.features.podcasts.playback.PodcastPlaybackManager
+import com.flusso.app.ui.model.RefreshProgress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -13,6 +14,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class PodcastRepository(
     private val db: PodcastDatabase,
@@ -97,12 +100,29 @@ class PodcastRepository(
         PodcastPlaybackManager.notifyLibraryChanged()
     }
 
-    suspend fun refreshAll(): String? = withContext(Dispatchers.IO) {
+    suspend fun hasPodcasts(): Boolean = withContext(Dispatchers.IO) {
+        db.podcastDao().getAll().isNotEmpty()
+    }
+
+    suspend fun refreshAll(
+        onProgress: ((RefreshProgress) -> Unit)? = null
+    ): String? = withContext(Dispatchers.IO) {
         val list = db.podcastDao().getAll()
         if (list.isEmpty()) return@withContext null
 
         val dismissedIds = db.dismissedDao().getAllIds().toHashSet()
         val missingEpArtPodcastIds = db.episodeDao().getPodcastIdsWithMissingEpisodeArtwork().toHashSet()
+        val total = list.size
+        val completed = AtomicInteger(0)
+        val totalBytes = AtomicLong(0L)
+        onProgress?.invoke(
+            RefreshProgress(
+                current = 0,
+                total = total,
+                status = "Aggiornamento podcast...",
+                bytesDownloaded = 0L
+            )
+        )
 
         val semaphore = Semaphore(4)
         val errors: List<String?> = coroutineScope {
@@ -118,6 +138,7 @@ class PodcastRepository(
                                 etag = if (needsArtRepair) null else pod.etag,
                                 lastModified = if (needsArtRepair) null else pod.lastModified
                             )
+                            totalBytes.addAndGet(res.bytesRead)
                             if (res.notModified) {
                                 db.podcastDao().update(
                                     pod.copy(
@@ -169,6 +190,15 @@ class PodcastRepository(
                                 )
                             )
                             err
+                        } finally {
+                            onProgress?.invoke(
+                                RefreshProgress(
+                                    current = completed.incrementAndGet(),
+                                    total = total,
+                                    status = "Aggiornamento podcast...",
+                                    bytesDownloaded = totalBytes.get()
+                                )
+                            )
                         }
                     }
                 }

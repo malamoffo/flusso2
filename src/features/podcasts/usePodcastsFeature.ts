@@ -7,6 +7,7 @@ import {
   STORAGE_PODCAST_EPISODES_KEY,
   STORAGE_PODCASTS_KEY,
 } from './podcastEngine';
+import { RefreshProgress } from '../../types';
 import { Podcast, PodcastChapter, PodcastEpisode } from './types';
 import { usePodcastAudioPlayer } from './usePodcastAudioPlayer';
 
@@ -72,7 +73,7 @@ function ensureUniqueEpisodes(items: PodcastEpisode[]): PodcastEpisode[] {
 /**
  * Self-contained React hook owning ALL Podcast Phase 1 state & business logic.
  * - NO scroll or view auto-read.
- * - Read/Unread changes ONLY via mark-all button (unread <-> read) or favoriting.
+ * - Read/Unread changes ONLY via mark-all button or favoriting.
  */
 export function usePodcastsFeature(searchQuery: string) {
   const [podcasts, setPodcasts] = useState<Podcast[]>(() =>
@@ -114,9 +115,9 @@ export function usePodcastsFeature(searchQuery: string) {
   }, [dismissedIds]);
 
   const [episodes, setEpisodes] = useState<PodcastEpisode[]>(initialBootstrap.episodes);
-  const [podcastsUnreadOnly, setPodcastsUnreadOnly] = useState(true);
   const [podcastFilter, setPodcastFilter] = useState<string>('all');
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [refreshProgress, setRefreshProgress] = useState<RefreshProgress | null>(null);
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isAdding, setIsAdding] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
@@ -131,7 +132,7 @@ export function usePodcastsFeature(searchQuery: string) {
   const visibleEpisodes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return episodes.filter((ep) => {
-      if (podcastsUnreadOnly ? Boolean(ep.isRead) : !ep.isRead) return false;
+      if (ep.isRead) return false;
       if (podcastFilter !== 'all' && ep.podcastId !== podcastFilter) return false;
       if (q) {
         const hitTitle = ep.title.toLowerCase().includes(q);
@@ -141,7 +142,7 @@ export function usePodcastsFeature(searchQuery: string) {
       }
       return true;
     });
-  }, [episodes, podcastsUnreadOnly, podcastFilter, searchQuery]);
+  }, [episodes, podcastFilter, searchQuery]);
 
   const savedEpisodes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -166,11 +167,6 @@ export function usePodcastsFeature(searchQuery: string) {
     () => episodes.filter((ep) => Boolean(ep.isFavorite)).length,
     [episodes]
   );
-
-  const toggleReadFilter = useCallback(() => {
-    setSelectedEpisodeId(null);
-    setPodcastsUnreadOnly((prev) => !prev);
-  }, []);
 
   const handleEpisodeClick = useCallback((episode: PodcastEpisode) => {
     // Deliberately does NOT mark as read on view/open (requirement #5)
@@ -219,28 +215,19 @@ export function usePodcastsFeature(searchQuery: string) {
     }
   }, [addDismissed]);
 
-  const markAllVisible = useCallback((markAsRead: boolean) => {
+  const markAllVisible = useCallback(() => {
     const visibleIds = new Set(visibleEpisodes.map((ep) => ep.id));
     if (visibleIds.size === 0) return;
-    if (markAsRead) {
-      const removedNonFavIds = visibleEpisodes
-        .filter((ep) => !ep.isFavorite)
-        .map((ep) => ep.id);
-      addDismissed(removedNonFavIds);
-    }
-    setEpisodes((prev) => {
-      if (markAsRead) {
-        return prev.filter((ep) => {
-          if (!visibleIds.has(ep.id)) return true;
-          return Boolean(ep.isFavorite);
-        });
-      } else {
-        return prev.map((ep) => {
-          if (!visibleIds.has(ep.id)) return ep;
-          return { ...ep, isRead: 0, readAt: undefined };
-        });
-      }
-    });
+    const removedNonFavIds = visibleEpisodes
+      .filter((ep) => !ep.isFavorite)
+      .map((ep) => ep.id);
+    addDismissed(removedNonFavIds);
+    setEpisodes((prev) =>
+      prev.filter((ep) => {
+        if (!visibleIds.has(ep.id)) return true;
+        return Boolean(ep.isFavorite);
+      })
+    );
   }, [visibleEpisodes, addDismissed]);
 
   const saveEpisodePosition = useCallback((episodeId: string, positionSec: number) => {
@@ -331,6 +318,7 @@ export function usePodcastsFeature(searchQuery: string) {
       refreshAbortRef.current?.abort();
       refreshAbortRef.current = null;
       setIsRefreshing(false);
+      setRefreshProgress(null);
       return;
     }
     if (podcasts.length === 0) return;
@@ -339,9 +327,18 @@ export function usePodcastsFeature(searchQuery: string) {
     refreshAbortRef.current = controller;
     setIsRefreshing(true);
     setRefreshError(null);
+    const total = podcasts.length;
+    let completed = 0;
+    let bytesDownloaded = 0;
+    setRefreshProgress({
+      current: 0,
+      total,
+      status: 'Aggiornamento podcast...',
+      bytesDownloaded: 0,
+    });
 
     try {
-      const updatedPodcasts: Podcast[] = new Array(podcasts.length);
+      const updatedPodcasts: Podcast[] = new Array(total);
       const fetchedEpisodes: PodcastEpisode[] = [];
       let lastErr: string | null = null;
       let cursor = 0;
@@ -349,10 +346,10 @@ export function usePodcastsFeature(searchQuery: string) {
       const episodesMissingArtByPodcast = new Set(
         episodes.filter((ep) => !ep.artworkUrl).map((ep) => ep.podcastId)
       );
-      const workerCount = Math.min(4, podcasts.length);
+      const workerCount = Math.min(4, total);
       await Promise.all(
         Array.from({ length: workerCount }, async () => {
-          while (cursor < podcasts.length) {
+          while (cursor < total) {
             if (controller.signal.aborted) break;
             const idx = cursor++;
             const pod = podcasts[idx];
@@ -362,6 +359,7 @@ export function usePodcastsFeature(searchQuery: string) {
               : pod;
             try {
               const res = await fetchPodcastFeed(pod.feedUrl, fetchMeta, controller.signal);
+              bytesDownloaded += res.bytesDownloaded || 0;
               const maxPub = res.episodes.reduce((max, ep) => (ep.pubDate > max ? ep.pubDate : max), 0);
               const resolvedLastPub = Math.max(pod.lastEpisodePubDate || 0, maxPub);
               updatedPodcasts[idx] =
@@ -380,6 +378,16 @@ export function usePodcastsFeature(searchQuery: string) {
                 lastRefreshStatus: 'error',
                 error: errMsg,
               };
+            } finally {
+              if (!controller.signal.aborted) {
+                completed += 1;
+                setRefreshProgress({
+                  current: completed,
+                  total,
+                  status: 'Aggiornamento podcast...',
+                  bytesDownloaded,
+                });
+              }
             }
           }
         })
@@ -417,6 +425,7 @@ export function usePodcastsFeature(searchQuery: string) {
       }
     } finally {
       setIsRefreshing(false);
+      setRefreshProgress(null);
       refreshAbortRef.current = null;
     }
   }, [isRefreshing, podcasts, episodes]);
@@ -494,9 +503,9 @@ export function usePodcastsFeature(searchQuery: string) {
     savedEpisodes,
     unreadCount,
     savedCount,
-    podcastsUnreadOnly,
     podcastFilter,
     isRefreshing,
+    refreshProgress,
     isAddOpen,
     isAdding,
     addError,
@@ -505,7 +514,6 @@ export function usePodcastsFeature(searchQuery: string) {
     setPodcastFilter,
     setIsAddOpen,
     clearAddError: () => setAddError(null),
-    toggleReadFilter,
     handleEpisodeClick,
     handleCollapseEpisode,
     toggleFavorite,
