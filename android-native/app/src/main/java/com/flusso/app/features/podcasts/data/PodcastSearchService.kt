@@ -272,9 +272,33 @@ object PodcastSearchService {
         )
     }
 
-    private suspend fun searchApple(query: String): List<PodcastSearchResult> {
+    private suspend fun searchApple(query: String): List<PodcastSearchResult> = coroutineScope {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val json = fetchJson("https://itunes.apple.com/search?media=podcast&entity=podcast&limit=25&term=$encoded")
+        val itDeferred = async(Dispatchers.IO) {
+            runCatching {
+                fetchAppleUrl("https://itunes.apple.com/search?media=podcast&entity=podcast&country=IT&limit=25&term=$encoded")
+            }
+        }
+        val globalDeferred = async(Dispatchers.IO) {
+            runCatching {
+                fetchAppleUrl("https://itunes.apple.com/search?media=podcast&entity=podcast&limit=25&term=$encoded")
+            }
+        }
+        val itRes = itDeferred.await()
+        val globalRes = globalDeferred.await()
+        if (itRes.isFailure && globalRes.isFailure) {
+            throw itRes.exceptionOrNull() ?: globalRes.exceptionOrNull()!!
+        }
+        mergeAndDedupe(
+            listOf(
+                itRes.getOrDefault(emptyList()),
+                globalRes.getOrDefault(emptyList())
+            )
+        )
+    }
+
+    private suspend fun fetchAppleUrl(url: String): List<PodcastSearchResult> {
+        val json = fetchJson(url)
         val arr = json.optJSONArray("results") ?: return emptyList()
         val out = ArrayList<PodcastSearchResult>(arr.length())
         for (i in 0 until arr.length()) {
@@ -323,6 +347,138 @@ object PodcastSearchService {
             )
         }
         return out
+    }
+
+    private suspend fun fetchSpreakerShowById(showId: String): PodcastSearchResult? {
+        val json = runCatching { fetchJson("https://api.spreaker.com/v2/shows/$showId") }.getOrNull()
+            ?: return null
+        val item = json.optJSONObject("response")?.optJSONObject("show") ?: return null
+        val title = item.optString("title").trim()
+        if (title.isEmpty()) return null
+        val explicitRss = item.optString("rss_url").trim()
+        val feedUrl = if (explicitRss.startsWith("http", true)) {
+            explicitRss
+        } else {
+            "https://www.spreaker.com/show/$showId/episodes/feed"
+        }
+        val artwork = item.optString("image_url").ifBlank { item.optString("image_original_url") }.trim()
+        val author = item.optJSONObject("author")?.optString("fullname").orEmpty()
+            .ifBlank { item.optString("author_name") }.trim()
+        val categoryName = item.optString("category_name").trim()
+        val lastTs = parseTimestamp(
+            item.optString("last_episode_at").ifBlank { item.optString("updated_at") }
+        )
+        return PodcastSearchResult(
+            id = "spreaker:$showId",
+            title = title,
+            author = author,
+            feedUrl = feedUrl,
+            artworkUrl = artwork.takeIf { it.startsWith("http", true) },
+            description = item.optString("description").trim().ifEmpty { null },
+            episodeCount = item.optInt("episodes_count").takeIf { it > 0 },
+            sources = listOf(PodcastSource.SPREAKER),
+            genres = if (categoryName.isNotEmpty()) listOf(categoryName) else emptyList(),
+            lastReleaseDate = lastTs
+        )
+    }
+
+    private fun normalizeCompareText(raw: String): String =
+        stripAccents(raw).replace(Regex("[^a-z0-9]+"), " ").trim()
+
+    private fun extractHost(url: String): String =
+        runCatching {
+            java.net.URI(url.trim()).host?.lowercase(Locale.ROOT)?.removePrefix("www.") ?: ""
+        }.getOrDefault("")
+
+    private fun pickBestDirectoryMatch(
+        podcast: PodcastEntity,
+        candidates: List<PodcastSearchResult>
+    ): PodcastSearchResult? {
+        if (candidates.isEmpty()) return null
+        val podFeedKey = normalizeUrlKey(podcast.feedUrl)
+        val podHost = extractHost(podcast.feedUrl)
+        val podTitleNorm = normalizeCompareText(podcast.title)
+        val podAuthorNorm = normalizeCompareText(podcast.author)
+
+        val titleFreq = HashMap<String, Int>()
+        for (c in candidates) {
+            val t = normalizeCompareText(c.title)
+            if (t.isNotEmpty()) titleFreq[t] = (titleFreq[t] ?: 0) + 1
+        }
+
+        var bestItem: PodcastSearchResult? = null
+        var bestScore = 0
+        for (cand in candidates) {
+            val candFeedKey = normalizeUrlKey(cand.feedUrl)
+            val candHost = extractHost(cand.feedUrl)
+            val candTitleNorm = normalizeCompareText(cand.title)
+            val candAuthorNorm = normalizeCompareText(cand.author)
+
+            val exactFeedMatch = podFeedKey.isNotEmpty() && candFeedKey == podFeedKey
+            val exactTitleMatch = podTitleNorm.isNotEmpty() && candTitleNorm == podTitleNorm
+            val compatibleAuthor = podAuthorNorm.isNotEmpty() && candAuthorNorm.isNotEmpty() &&
+                (candAuthorNorm == podAuthorNorm ||
+                    candAuthorNorm.contains(podAuthorNorm) ||
+                    podAuthorNorm.contains(candAuthorNorm))
+            val sameHostMatch = podHost.isNotEmpty() && candHost == podHost
+
+            var score = when {
+                exactFeedMatch -> 1000
+                exactTitleMatch && compatibleAuthor -> 600
+                exactTitleMatch && sameHostMatch -> 450
+                exactTitleMatch && podAuthorNorm.isEmpty() && podTitleNorm.length >= 6 &&
+                    (titleFreq[candTitleNorm] ?: 0) == 1 -> 350
+                else -> 0
+            }
+            if (score <= 0) continue
+            if (PodcastSource.APPLE in cand.sources) score += 40
+            if (exactTitleMatch) score += 20
+            if (!cand.artworkUrl.isNullOrBlank()) score += 5
+
+            if (score > bestScore) {
+                bestScore = score
+                bestItem = cand
+            }
+        }
+        return bestItem
+    }
+
+    suspend fun findDirectoryMatch(podcast: PodcastEntity): PodcastSearchResult? = coroutineScope {
+        val spreakerIdMatch = Regex("spreaker\\.com/show/(\\d+)", RegexOption.IGNORE_CASE)
+            .find(podcast.feedUrl)?.groupValues?.getOrNull(1)
+
+        val candidates = mutableListOf<PodcastSearchResult>()
+        val spreakerDirectDeferred = spreakerIdMatch?.let { sid ->
+            async(Dispatchers.IO) { fetchSpreakerShowById(sid) }
+        }
+
+        val titleQuery = podcast.title.trim()
+        if (titleQuery.length >= 2 && !titleQuery.startsWith("http", true)) {
+            val appleDeferred = async(Dispatchers.IO) { runCatching { searchApple(titleQuery) }.getOrDefault(emptyList()) }
+            val spreakerDeferred = async(Dispatchers.IO) { runCatching { searchSpreaker(titleQuery) }.getOrDefault(emptyList()) }
+            candidates.addAll(appleDeferred.await())
+            candidates.addAll(spreakerDeferred.await())
+        }
+        spreakerDirectDeferred?.await()?.let { candidates.add(it) }
+
+        var merged = mergeAndDedupe(listOf(candidates))
+        val podFeedKey = normalizeUrlKey(podcast.feedUrl)
+        val hasExactFeed = merged.any { normalizeUrlKey(it.feedUrl) == podFeedKey }
+        if (!hasExactFeed) {
+            val authorQuery = podcast.author.trim()
+            val fallbackQuery = when {
+                authorQuery.length >= 2 && !authorQuery.equals(titleQuery, true) && !authorQuery.startsWith("http", true) ->
+                    authorQuery
+                else -> null
+            }
+            if (fallbackQuery != null) {
+                val apple2 = async(Dispatchers.IO) { runCatching { searchApple(fallbackQuery) }.getOrDefault(emptyList()) }
+                val spreaker2 = async(Dispatchers.IO) { runCatching { searchSpreaker(fallbackQuery) }.getOrDefault(emptyList()) }
+                merged = mergeAndDedupe(listOf(merged, apple2.await(), spreaker2.await()))
+            }
+        }
+
+        pickBestDirectoryMatch(podcast, merged)
     }
 
     private fun mergeAndDedupe(lists: List<List<PodcastSearchResult>>): List<PodcastSearchResult> {

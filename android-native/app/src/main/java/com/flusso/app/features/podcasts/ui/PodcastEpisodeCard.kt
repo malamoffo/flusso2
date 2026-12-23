@@ -37,9 +37,12 @@ import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -121,9 +124,17 @@ fun PodcastEpisodeCard(
     var episodeImageFailed by remember(episode.artworkUrl) { mutableStateOf(false) }
     var podcastImageFailed by remember(podcastArtworkUrl) { mutableStateOf(false) }
 
+    val accentColor = if (isSavedSection) FlussoColors.SavedAmberWarm else PodcastColors.Light
+    val accentSoft = if (isSavedSection) Color(0xFFFDE68A) else PodcastColors.Soft
+    val accentPrimary = if (isSavedSection) FlussoColors.SavedAmber else PodcastColors.Primary
+    val accentDeep = if (isSavedSection) FlussoColors.SavedAmberDeep else PodcastColors.Deep
+    val accentOnSolid = if (isSavedSection) Color(0xFF1B1204) else Color(0xFF04170F)
+
     val cardBg by animateColorAsState(
         targetValue = when {
+            isExpanded && isSavedSection -> Color(0xF5221809)
             isExpanded -> PodcastColors.CardExpanded
+            isSavedSection -> FlussoColors.SavedCardGlass
             else -> PodcastColors.CardGlass
         },
         animationSpec = tween(320),
@@ -131,7 +142,8 @@ fun PodcastEpisodeCard(
     )
     val borderColor by animateColorAsState(
         targetValue = when {
-            isExpanded -> PodcastColors.Light.copy(alpha = 0.65f)
+            isExpanded -> accentColor.copy(alpha = 0.65f)
+            isSavedSection -> FlussoColors.SavedAmberWarm.copy(alpha = 0.28f)
             !episode.isRead -> PodcastColors.Light.copy(alpha = 0.72f)
             else -> PodcastColors.Light.copy(alpha = 0.22f)
         },
@@ -170,17 +182,24 @@ fun PodcastEpisodeCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 8.dp)
+            .then(if (!isExpanded) Modifier.height(102.dp) else Modifier)
             .clip(shape)
             .background(cardBg)
             .border(1.dp, borderColor, shape)
             .drawWithCache {
                 val glow1 = Brush.radialGradient(
-                    colors = listOf(PodcastColors.Primary.copy(alpha = 0.30f), Color.Transparent),
+                    colors = listOf(
+                        (if (isSavedSection) FlussoColors.SavedAmber else PodcastColors.Primary).copy(alpha = 0.30f),
+                        Color.Transparent
+                    ),
                     center = Offset(size.width * 0.15f, 0f),
                     radius = size.width * 0.85f
                 )
                 val glow2 = Brush.radialGradient(
-                    colors = listOf(PodcastColors.Teal.copy(alpha = 0.20f), Color.Transparent),
+                    colors = listOf(
+                        (if (isSavedSection) FlussoColors.SavedAmberWarm else PodcastColors.Teal).copy(alpha = 0.20f),
+                        Color.Transparent
+                    ),
                     center = Offset(size.width * 0.9f, size.height * 0.1f),
                     radius = size.width * 0.65f
                 )
@@ -228,7 +247,9 @@ fun PodcastEpisodeCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (!isExpanded) Modifier.height(72.dp) else Modifier),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.Top
             ) {
@@ -238,7 +259,7 @@ fun PodcastEpisodeCard(
                             .size(if (isExpanded) 80.dp else 72.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .background(Color.Black.copy(alpha = 0.5f))
-                            .border(1.dp, PodcastColors.Light.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+                            .border(1.dp, accentColor.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
                             .then(
                                 if (isExpanded) {
                                     Modifier.clickable { onImageClick(safeArt) }
@@ -260,8 +281,10 @@ fun PodcastEpisodeCard(
                 }
 
                 Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(if (!isExpanded) Modifier.height(72.dp) else Modifier),
+                    verticalArrangement = if (!isExpanded) Arrangement.SpaceBetween else Arrangement.spacedBy(5.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -275,8 +298,8 @@ fun PodcastEpisodeCard(
                                     if (isExpanded) {
                                         Modifier
                                             .clip(CircleShape)
-                                            .background(PodcastColors.Primary.copy(alpha = 0.20f))
-                                            .border(1.dp, PodcastColors.Light.copy(alpha = 0.45f), CircleShape)
+                                            .background(accentPrimary.copy(alpha = 0.20f))
+                                            .border(1.dp, accentColor.copy(alpha = 0.45f), CircleShape)
                                             .padding(horizontal = 8.dp, vertical = 3.dp)
                                     } else Modifier
                                 ),
@@ -286,12 +309,12 @@ fun PodcastEpisodeCard(
                             Icon(
                                 imageVector = Icons.Rounded.Headphones,
                                 contentDescription = null,
-                                tint = PodcastColors.Light,
+                                tint = accentColor,
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
                                 text = episode.podcastTitle.uppercase(Locale.ROOT),
-                                color = PodcastColors.Soft,
+                                color = accentSoft,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.5.sp,
@@ -327,8 +350,8 @@ fun PodcastEpisodeCard(
                                     Row(
                                         modifier = Modifier
                                             .clip(CircleShape)
-                                            .background(PodcastColors.Primary.copy(alpha = 0.16f))
-                                            .border(0.5.dp, PodcastColors.Light.copy(alpha = 0.25f), CircleShape)
+                                            .background(accentPrimary.copy(alpha = 0.16f))
+                                            .border(0.5.dp, accentColor.copy(alpha = 0.25f), CircleShape)
                                             .padding(horizontal = 5.dp, vertical = 1.5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -336,12 +359,12 @@ fun PodcastEpisodeCard(
                                         Icon(
                                             imageVector = Icons.Rounded.Schedule,
                                             contentDescription = null,
-                                            tint = PodcastColors.Soft,
+                                            tint = accentSoft,
                                             modifier = Modifier.size(9.dp)
                                         )
                                         Text(
                                             text = durationLabel,
-                                            color = PodcastColors.Soft,
+                                            color = accentSoft,
                                             fontSize = 9.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
@@ -366,20 +389,68 @@ fun PodcastEpisodeCard(
                         }
                     }
 
-                    Text(
-                        text = episode.title,
-                        color = if (isExpanded) Color.White else FlussoColors.TextPrimary,
-                        fontSize = if (isExpanded) 18.sp else 15.5.sp,
-                        fontWeight = if (isExpanded) FontWeight.Black else FontWeight.SemiBold,
-                        lineHeight = if (isExpanded) 23.sp else 20.sp,
-                        maxLines = if (isExpanded) Int.MAX_VALUE else 3,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.then(
-                            if (isExpanded) {
-                                Modifier.clickable(onClick = onCollapse)
-                            } else Modifier
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (!isExpanded) Modifier.weight(1f) else Modifier),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = episode.title,
+                            color = if (isExpanded) Color.White else FlussoColors.TextPrimary,
+                            fontSize = if (isExpanded) 18.sp else 13.5.sp,
+                            fontWeight = if (isExpanded) FontWeight.Black else FontWeight.SemiBold,
+                            lineHeight = if (isExpanded) 23.sp else 17.5.sp,
+                            maxLines = if (isExpanded) Int.MAX_VALUE else 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(
+                                    if (isExpanded) {
+                                        Modifier.clickable(onClick = onCollapse)
+                                    } else Modifier
+                                )
                         )
-                    )
+
+                        if (!episode.audioUrl.isNullOrBlank()) {
+                            val isPlayingNow = isCurrent && currentPlayback?.isPlaying == true
+                            val isBufferingNow = isCurrent && currentPlayback?.isBuffering == true
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isPlayingNow) accentColor
+                                        else accentPrimary.copy(alpha = 0.20f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (isPlayingNow) accentSoft else accentColor.copy(alpha = 0.45f),
+                                        CircleShape
+                                    )
+                                    .clickable(onClick = onTogglePlay),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isBufferingNow) {
+                                    CircularProgressIndicator(
+                                        color = if (isPlayingNow) accentOnSolid else accentSoft,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (isPlayingNow) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (isPlayingNow) "Metti in pausa" else "Riproduci episodio",
+                                        tint = if (isPlayingNow) accentOnSolid else accentSoft,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.size(32.dp))
+                        }
+                    }
                 }
             }
 
@@ -398,7 +469,7 @@ fun PodcastEpisodeCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(1.dp)
-                            .background(PodcastColors.Light.copy(alpha = 0.20f))
+                            .background(accentColor.copy(alpha = 0.20f))
                     )
 
                     Row(
@@ -442,8 +513,8 @@ fun PodcastEpisodeCard(
                             Row(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(PodcastColors.Primary.copy(alpha = 0.16f))
-                                    .border(1.dp, PodcastColors.Light.copy(alpha = 0.35f), CircleShape)
+                                    .background(accentPrimary.copy(alpha = 0.16f))
+                                    .border(1.dp, accentColor.copy(alpha = 0.35f), CircleShape)
                                     .clickable(onClick = onOpenPodcast)
                                     .padding(horizontal = 12.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -452,12 +523,12 @@ fun PodcastEpisodeCard(
                                 Icon(
                                     imageVector = Icons.Rounded.Headphones,
                                     contentDescription = null,
-                                    tint = PodcastColors.Soft,
+                                    tint = accentSoft,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
                                     text = "Apri podcast",
-                                    color = PodcastColors.Soft,
+                                    color = accentSoft,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -529,14 +600,14 @@ fun PodcastEpisodeCard(
                     ) {
                         Text(
                             text = "CHIUDI EPISODIO",
-                            color = PodcastColors.Soft,
+                            color = accentSoft,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.sp,
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(PodcastColors.Primary.copy(alpha = 0.16f))
-                                .border(1.dp, PodcastColors.Light.copy(alpha = 0.35f), CircleShape)
+                                .background(accentPrimary.copy(alpha = 0.16f))
+                                .border(1.dp, accentColor.copy(alpha = 0.35f), CircleShape)
                                 .clickable(onClick = onCollapse)
                                 .padding(horizontal = 16.dp, vertical = 7.dp)
                         )
@@ -575,19 +646,19 @@ fun PodcastEpisodeCard(
                     modifier = Modifier
                         .fillMaxHeight()
                         .fillMaxWidth(progressPct)
-                        .background(PodcastColors.Light)
+                        .background(accentColor)
                 )
             }
         }
     }
 
-        if (!isExpanded && playback?.activeEpisodeId == episode.id) {
+        if (!isExpanded && currentPlayback?.activeEpisodeId == episode.id) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(start = 14.dp)
                     .clip(CircleShape)
-                    .background(PodcastColors.Light.copy(alpha = 0.94f))
+                    .background(accentColor.copy(alpha = 0.94f))
                     .padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
@@ -595,12 +666,12 @@ fun PodcastEpisodeCard(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
                     contentDescription = null,
-                    tint = Color(0xFF04170F),
+                    tint = accentOnSolid,
                     modifier = Modifier.size(10.dp)
                 )
                 Text(
-                    text = if (playback.isPlaying) "IN PLAY" else "IN PAUSA",
-                    color = Color(0xFF04170F),
+                    text = if (currentPlayback.isPlaying) "IN PLAY" else "IN PAUSA",
+                    color = accentOnSolid,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Black,
                     letterSpacing = 0.6.sp
@@ -614,8 +685,8 @@ fun PodcastEpisodeCard(
                     .align(Alignment.TopEnd)
                     .padding(end = 16.dp)
                     .clip(CircleShape)
-                    .background(PodcastColors.Deep.copy(alpha = 0.92f))
-                    .border(1.dp, PodcastColors.Light, CircleShape)
+                    .background(accentDeep.copy(alpha = 0.92f))
+                    .border(1.dp, accentColor, CircleShape)
                     .padding(horizontal = 10.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -624,7 +695,7 @@ fun PodcastEpisodeCard(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(PodcastColors.Soft)
+                        .background(accentSoft)
                 )
                 Text(
                     text = "NEW",

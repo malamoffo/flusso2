@@ -1,8 +1,10 @@
 package com.flusso.app.features.podcasts.data
 
-import android.util.Xml
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+import org.jsoup.parser.Parser
 import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
 import java.io.StringReader
 import java.time.Instant
 import java.time.ZonedDateTime
@@ -18,15 +20,45 @@ data class ParsedPodcastFeed(
 
 object PodcastParser {
     private const val MAX_EPISODES_PER_PODCAST = 60
+    private val ITEM_OPEN_REGEX = Regex("<item(?:\\s|>)", RegexOption.IGNORE_CASE)
 
     fun parseRss(
         xml: String,
         feedUrl: String,
         existing: PodcastEntity? = null
     ): ParsedPodcastFeed {
-        val parser = Xml.newPullParser()
-        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-        parser.setInput(StringReader(xml.trimStart('\uFEFF', ' ', '\n', '\r', '\t')))
+        val cleaned = xml.trimStart('\uFEFF', ' ', '\n', '\r', '\t')
+        val expectedItems = ITEM_OPEN_REGEX.findAll(cleaned).count().coerceAtMost(MAX_EPISODES_PER_PODCAST)
+
+        val primary = runCatching {
+            parseRssPull(cleaned, feedUrl, existing)
+        }.getOrNull()
+
+        if (primary != null && (primary.episodes.size >= expectedItems || expectedItems <= 1)) {
+            return primary
+        }
+
+        val fallback = runCatching {
+            parseRssWithJsoup(cleaned, feedUrl, existing)
+        }.getOrNull()
+
+        return when {
+            primary == null && fallback != null -> fallback
+            primary != null && fallback != null && fallback.episodes.size > primary.episodes.size -> fallback
+            primary != null -> primary
+            fallback != null -> fallback
+            else -> throw IllegalStateException("Feed XML del podcast non valido.")
+        }
+    }
+
+    private fun parseRssPull(
+        cleaned: String,
+        feedUrl: String,
+        existing: PodcastEntity?
+    ): ParsedPodcastFeed {
+        val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
+        val parser = factory.newPullParser()
+        parser.setInput(StringReader(cleaned))
 
         val podcastId = existing?.id ?: UUID.randomUUID().toString()
         var channelTitle = existing?.title ?: "Podcast"
@@ -40,15 +72,18 @@ object PodcastParser {
         var inImage = false
         var curTag = ""
 
-        var epTitle = ""
-        var epGuid = ""
-        var epDesc = ""
-        var epContentHtml: String? = null
-        var epPubDateStr = ""
+        val epTitle = StringBuilder()
+        val epItunesTitle = StringBuilder()
+        val epGuid = StringBuilder()
+        val epDesc = StringBuilder()
+        val epSummary = StringBuilder()
+        val epContentHtml = StringBuilder()
+        val epPubDateStr = StringBuilder()
+        val epAltDateStr = StringBuilder()
+        val epDurationStr = StringBuilder()
+        val epLink = StringBuilder()
         var epAudioUrl: String? = null
-        var epDurationStr: String? = null
         var epArt: String? = null
-        var epLink: String? = null
         var epNum: Int? = null
         var epSeason: Int? = null
         var epChaptersUrl: String? = null
@@ -67,15 +102,18 @@ object PodcastParser {
                         "item" -> {
                             inItem = true
                             inImage = false
-                            epTitle = ""
-                            epGuid = ""
-                            epDesc = ""
-                            epContentHtml = null
-                            epPubDateStr = ""
+                            epTitle.setLength(0)
+                            epItunesTitle.setLength(0)
+                            epGuid.setLength(0)
+                            epDesc.setLength(0)
+                            epSummary.setLength(0)
+                            epContentHtml.setLength(0)
+                            epPubDateStr.setLength(0)
+                            epAltDateStr.setLength(0)
+                            epDurationStr.setLength(0)
+                            epLink.setLength(0)
                             epAudioUrl = null
-                            epDurationStr = null
                             epArt = null
-                            epLink = null
                             epNum = null
                             epSeason = null
                             epChaptersUrl = null
@@ -166,8 +204,9 @@ object PodcastParser {
                         }
                     }
                 }
-                XmlPullParser.TEXT -> {
-                    val text = parser.text?.trim().orEmpty()
+                XmlPullParser.TEXT, XmlPullParser.CDSECT -> {
+                    val rawText = parser.text.orEmpty()
+                    val text = rawText.trim()
                     if (text.isNotEmpty()) {
                         if (inItem && inImage) {
                             if (curTag == "url" && text.startsWith("http", true) && epArt == null) {
@@ -175,16 +214,18 @@ object PodcastParser {
                             }
                         } else if (inItem) {
                             when (curTag) {
-                                "title" -> if (epTitle.isEmpty()) epTitle = text
-                                "guid" -> if (epGuid.isEmpty()) epGuid = text
-                                "description" -> if (epDesc.isEmpty()) epDesc = text
-                                "itunes:summary" -> if (epDesc.isEmpty()) epDesc = text
-                                "content:encoded" -> epContentHtml = (epContentHtml ?: "") + text
-                                "pubdate" -> if (epPubDateStr.isEmpty()) epPubDateStr = text
-                                "itunes:duration", "duration" -> if (epDurationStr.isNullOrEmpty()) epDurationStr = text
-                                "link" -> if (epLink.isNullOrEmpty()) epLink = text
-                                "itunes:episode" -> epNum = text.toIntOrNull()
-                                "itunes:season" -> epSeason = text.toIntOrNull()
+                                "title" -> epTitle.append(rawText)
+                                "itunes:title" -> epItunesTitle.append(rawText)
+                                "guid" -> epGuid.append(text)
+                                "description" -> epDesc.append(rawText)
+                                "itunes:summary" -> epSummary.append(rawText)
+                                "content:encoded" -> epContentHtml.append(rawText)
+                                "pubdate" -> epPubDateStr.append(text)
+                                "dc:date", "published", "updated" -> epAltDateStr.append(text)
+                                "itunes:duration", "duration" -> if (epDurationStr.isEmpty()) epDurationStr.append(text)
+                                "link" -> if (epLink.isEmpty()) epLink.append(text)
+                                "itunes:episode" -> if (epNum == null) epNum = text.toIntOrNull()
+                                "itunes:season" -> if (epSeason == null) epSeason = text.toIntOrNull()
                             }
                         } else if (inImage) {
                             if (curTag == "url" && text.startsWith("http", true) && freshChannelArt.isNullOrBlank()) {
@@ -192,7 +233,9 @@ object PodcastParser {
                             }
                         } else {
                             when (curTag) {
-                                "title" -> if (existing == null || channelTitle == existing.title) channelTitle = text
+                                "title" -> if (existing == null || (existing.source.equals("rss", true) && channelTitle == existing.title) || existing.title.isBlank()) {
+                                    channelTitle = text
+                                }
                                 "itunes:author", "author" -> if (channelAuthor.isEmpty()) channelAuthor = text
                                 "itunes:summary", "description" -> if (channelDesc.isEmpty()) channelDesc = stripHtml(text)
                                 "link" -> if (channelLink.isNullOrEmpty() && text.startsWith("http", true)) channelLink = text
@@ -206,13 +249,18 @@ object PodcastParser {
                     if (name == "item" && inItem) {
                         inItem = false
                         inImage = false
-                        if (epTitle.isNotBlank() && episodes.size < MAX_EPISODES_PER_PODCAST) {
-                            val key = epGuid.ifBlank { epAudioUrl ?: "$epTitle-$epPubDateStr" }
+                        val resolvedTitle = epTitle.toString().trim().ifBlank { epItunesTitle.toString().trim() }
+                        if (resolvedTitle.isNotBlank() && episodes.size < MAX_EPISODES_PER_PODCAST) {
+                            val guidStr = epGuid.toString().trim()
+                            val pubStr = epPubDateStr.toString().trim().ifBlank { epAltDateStr.toString().trim() }
+                            val key = guidStr.ifBlank { epAudioUrl ?: "$resolvedTitle-$pubStr" }
                             val id = stableEpisodeId(podcastId, key)
                             if (seenIds.add(id)) {
-                                val rawHtml = epContentHtml?.takeIf { it.isNotBlank() } ?: epDesc.takeIf { it.isNotBlank() }
+                                val rawHtml = epContentHtml.toString().trim().takeIf { it.isNotBlank() }
+                                    ?: epDesc.toString().trim().takeIf { it.isNotBlank() }
+                                    ?: epSummary.toString().trim().takeIf { it.isNotBlank() }
                                 val plainDesc = stripHtml(rawHtml ?: "")
-                                val durationSec = parseDurationSeconds(epDurationStr)
+                                val durationSec = parseDurationSeconds(epDurationStr.toString())
                                 val resolvedChapters = if (epChapters.isNotEmpty()) {
                                     epChapters.sortedBy { it.startTimeSec }
                                 } else {
@@ -222,19 +270,20 @@ object PodcastParser {
                                     ?: extractFirstImageFromHtml(rawHtml)
                                     ?: freshChannelArt
                                     ?: cachedChannelArt
+                                val linkStr = epLink.toString().trim().takeIf { it.isNotBlank() }
                                 episodes.add(
                                     PodcastEpisodeEntity(
                                         id = id,
                                         podcastId = podcastId,
                                         podcastTitle = channelTitle,
-                                        title = stripHtml(epTitle),
+                                        title = stripHtml(resolvedTitle),
                                         description = plainDesc,
                                         showNotesHtml = rawHtml,
-                                        pubDate = parseRssDate(epPubDateStr),
+                                        pubDate = parseRssDate(pubStr),
                                         audioUrl = epAudioUrl,
                                         durationSec = durationSec,
                                         artworkUrl = resolvedEpArt,
-                                        episodeUrl = epLink ?: channelLink,
+                                        episodeUrl = linkStr ?: channelLink,
                                         episodeNumber = epNum,
                                         seasonNumber = epSeason,
                                         chaptersUrl = epChaptersUrl,
@@ -251,6 +300,144 @@ object PodcastParser {
             event = parser.next()
         }
 
+        return buildParsedResult(
+            podcastId = podcastId,
+            channelTitle = channelTitle,
+            channelAuthor = channelAuthor,
+            channelDesc = channelDesc,
+            channelLink = channelLink,
+            cachedChannelArt = cachedChannelArt,
+            freshChannelArt = freshChannelArt,
+            feedUrl = feedUrl,
+            existing = existing,
+            episodes = episodes
+        )
+    }
+
+    private fun parseRssWithJsoup(
+        cleaned: String,
+        feedUrl: String,
+        existing: PodcastEntity?
+    ): ParsedPodcastFeed {
+        val doc = Jsoup.parse(cleaned, "", Parser.xmlParser())
+        val channel = doc.selectFirst("channel") ?: doc
+
+        val podcastId = existing?.id ?: UUID.randomUUID().toString()
+        val keepDirectoryMeta = existing != null && !existing.source.equals("rss", ignoreCase = true)
+        val channelTitle = if (keepDirectoryMeta && existing!!.title.isNotBlank()) {
+            existing.title
+        } else {
+            directChildText(channel, "title").ifBlank { existing?.title ?: "Podcast" }
+        }
+        val channelAuthor = existing?.author?.takeIf { it.isNotBlank() }
+            ?: directChildText(channel, "itunes:author", "author")
+        val channelDesc = stripHtml(
+            existing?.description?.takeIf { it.isNotBlank() }
+                ?: directChildText(channel, "itunes:summary", "description")
+        )
+        val channelLink = directChildText(channel, "link")
+            .takeIf { it.startsWith("http", true) }
+            ?: existing?.websiteUrl
+        val cachedChannelArt = existing?.artworkUrl?.takeIf { it.isNotBlank() }
+        val freshChannelArt = extractArtworkFromElement(channel)
+
+        val episodes = ArrayList<PodcastEpisodeEntity>()
+        val seenIds = HashSet<String>()
+
+        val items = channel.getElementsByTag("item")
+        for (item in items) {
+            if (episodes.size >= MAX_EPISODES_PER_PODCAST) break
+            val epTitle = directChildText(item, "title", "itunes:title")
+            if (epTitle.isBlank()) continue
+
+            val enclosure = item.getElementsByTag("enclosure").firstOrNull { el ->
+                val url = el.attr("url").trim()
+                val type = el.attr("type").trim().lowercase(Locale.ROOT)
+                url.startsWith("http", true) && !type.startsWith("image/")
+            }
+            val epAudioUrl = enclosure?.attr("url")?.trim()?.takeIf { it.startsWith("http", true) }
+            val epGuid = directChildText(item, "guid")
+            val epPubStr = directChildText(item, "pubDate", "dc:date", "published", "updated")
+            val key = epGuid.ifBlank { epAudioUrl ?: "$epTitle-$epPubStr" }
+            val id = stableEpisodeId(podcastId, key)
+            if (!seenIds.add(id)) continue
+
+            val rawHtml = directChildText(item, "content:encoded", "description", "itunes:summary")
+                .takeIf { it.isNotBlank() }
+            val plainDesc = stripHtml(rawHtml ?: "")
+            val durationSec = parseDurationSeconds(directChildText(item, "itunes:duration", "duration"))
+            val epChaptersUrl = item.getElementsByTag("podcast:chapters").firstOrNull()
+                ?.attr("url")?.trim()?.takeIf { it.startsWith("http", true) }
+            val podloveChapters = item.getElementsByTag("psc:chapter").mapNotNull { ch ->
+                val start = PodcastChaptersService.parseTimecodeToSeconds(ch.attr("start")) ?: return@mapNotNull null
+                val title = ch.attr("title").trim()
+                if (title.isEmpty()) return@mapNotNull null
+                PodcastChapter(
+                    startTimeSec = start,
+                    title = title,
+                    url = ch.attr("href").trim().takeIf { it.startsWith("http", true) },
+                    imageUrl = ch.attr("image").trim().takeIf { it.startsWith("http", true) }
+                )
+            }
+            val resolvedChapters = if (podloveChapters.isNotEmpty()) {
+                podloveChapters.sortedBy { it.startTimeSec }
+            } else {
+                PodcastChaptersService.parseChaptersFromShowNotes(rawHtml ?: plainDesc, durationSec)
+            }
+            val resolvedEpArt = extractArtworkFromElement(item)
+                ?: extractFirstImageFromHtml(rawHtml)
+                ?: freshChannelArt
+                ?: cachedChannelArt
+            val epLink = directChildText(item, "link").takeIf { it.startsWith("http", true) }
+
+            episodes.add(
+                PodcastEpisodeEntity(
+                    id = id,
+                    podcastId = podcastId,
+                    podcastTitle = channelTitle,
+                    title = stripHtml(epTitle),
+                    description = plainDesc,
+                    showNotesHtml = rawHtml,
+                    pubDate = parseRssDate(epPubStr),
+                    audioUrl = epAudioUrl,
+                    durationSec = durationSec,
+                    artworkUrl = resolvedEpArt,
+                    episodeUrl = epLink ?: channelLink,
+                    episodeNumber = directChildText(item, "itunes:episode").toIntOrNull(),
+                    seasonNumber = directChildText(item, "itunes:season").toIntOrNull(),
+                    chaptersUrl = epChaptersUrl,
+                    chaptersJson = resolvedChapters.takeIf { it.isNotEmpty() }
+                        ?.let { PodcastChaptersService.serialize(it) }
+                )
+            )
+        }
+
+        return buildParsedResult(
+            podcastId = podcastId,
+            channelTitle = channelTitle,
+            channelAuthor = channelAuthor,
+            channelDesc = channelDesc,
+            channelLink = channelLink,
+            cachedChannelArt = cachedChannelArt,
+            freshChannelArt = freshChannelArt,
+            feedUrl = feedUrl,
+            existing = existing,
+            episodes = episodes
+        )
+    }
+
+    private fun buildParsedResult(
+        podcastId: String,
+        channelTitle: String,
+        channelAuthor: String,
+        channelDesc: String,
+        channelLink: String?,
+        cachedChannelArt: String?,
+        freshChannelArt: String?,
+        feedUrl: String,
+        existing: PodcastEntity?,
+        episodes: List<PodcastEpisodeEntity>
+    ): ParsedPodcastFeed {
         // Cache podcast show cover once present, while episode thumbnails stay fresh
         val resolvedChannelArt = cachedChannelArt ?: freshChannelArt
         val fixedEpisodes = if (!resolvedChannelArt.isNullOrBlank()) {
@@ -279,6 +466,39 @@ object PodcastParser {
             podcast = podcast,
             episodes = fixedEpisodes.sortedByDescending { it.pubDate }
         )
+    }
+
+    private fun directChildText(parent: Element, vararg tagNames: String): String {
+        for (tag in tagNames) {
+            val child = parent.children().firstOrNull { it.tagName().equals(tag, ignoreCase = true) }
+            val text = child?.text()?.trim().orEmpty()
+            if (text.isNotEmpty()) return text
+        }
+        return ""
+    }
+
+    private fun extractArtworkFromElement(parent: Element): String? {
+        for (child in parent.children()) {
+            val tag = child.tagName().lowercase(Locale.ROOT)
+            when (tag) {
+                "itunes:image" -> {
+                    val href = child.attr("href").ifBlank { child.attr("url") }.trim()
+                    if (href.startsWith("http", true)) return href
+                }
+                "image" -> {
+                    val direct = child.attr("href").ifBlank { child.attr("url") }.trim()
+                    if (direct.startsWith("http", true)) return direct
+                    val nestedUrl = child.children().firstOrNull { it.tagName().equals("url", true) }
+                        ?.text()?.trim().orEmpty()
+                    if (nestedUrl.startsWith("http", true)) return nestedUrl
+                }
+                "media:thumbnail" -> {
+                    val url = child.attr("url").trim()
+                    if (url.startsWith("http", true)) return url
+                }
+            }
+        }
+        return null
     }
 
     fun formatDuration(seconds: Int?): String {

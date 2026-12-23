@@ -706,8 +706,28 @@ export default function App() {
   }, [podcastsFeature.selectedEpisodeId, filter]);
   // [PODCASTS-MODULE:END]
 
-  const pendingReadIdsRef = useRef<Set<string>>(new Set());
+  const DWELL_READ_MS = 3000;
+  const pendingReadSinceRef = useRef<Map<string, number>>(new Map());
   const readTimeoutRef = useRef<number | null>(null);
+  const eligibleForTopPassRef = useRef<Set<string>>(new Set());
+  const isRefreshingRef = useRef(isRefreshing);
+  const postRefreshGuardUntilRef = useRef<number>(0);
+
+  useEffect(() => {
+    isRefreshingRef.current = isRefreshing;
+  }, [isRefreshing]);
+
+  const clearPendingReadTimers = useCallback(() => {
+    pendingReadSinceRef.current.clear();
+    if (readTimeoutRef.current !== null) {
+      window.clearTimeout(readTimeoutRef.current);
+      readTimeoutRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => clearPendingReadTimers();
+  }, [clearPendingReadTimers]);
 
   const commitMarkRead = useCallback((ids: string[]) => {
     if (ids.length === 0) return;
@@ -727,27 +747,60 @@ export default function App() {
 
   const markArticlesReadNow = useCallback((ids: string[]) => {
     if (ids.length === 0) return;
-    ids.forEach((id) => pendingReadIdsRef.current.delete(id));
+    ids.forEach((id) => pendingReadSinceRef.current.delete(id));
     commitMarkRead(ids);
   }, [commitMarkRead]);
 
-  const scheduleMarkRead = useCallback((ids: string[]) => {
-    let added = false;
-    for (const id of ids) {
-      if (!pendingReadIdsRef.current.has(id)) {
-        pendingReadIdsRef.current.add(id);
-        added = true;
+  const scheduleNextDwellFlush = useCallback(() => {
+    if (readTimeoutRef.current !== null) {
+      window.clearTimeout(readTimeoutRef.current);
+      readTimeoutRef.current = null;
+    }
+    if (pendingReadSinceRef.current.size === 0) return;
+
+    const now = Date.now();
+    let nextWaitMs = DWELL_READ_MS;
+    pendingReadSinceRef.current.forEach((sinceMs) => {
+      const remaining = DWELL_READ_MS - (now - sinceMs);
+      if (remaining < nextWaitMs) nextWaitMs = remaining;
+    });
+
+    readTimeoutRef.current = window.setTimeout(() => {
+      readTimeoutRef.current = null;
+      if (isRefreshingRef.current || Date.now() < postRefreshGuardUntilRef.current) {
+        clearPendingReadTimers();
+        return;
       }
-    }
-    if (added && !readTimeoutRef.current) {
-      readTimeoutRef.current = window.setTimeout(() => {
-        readTimeoutRef.current = null;
-        const idsToMark = Array.from(pendingReadIdsRef.current);
-        pendingReadIdsRef.current.clear();
-        commitMarkRead(idsToMark);
-      }, 3000);
-    }
-  }, [commitMarkRead]);
+      const flushNow = Date.now();
+      const readyIds: string[] = [];
+      pendingReadSinceRef.current.forEach((sinceMs, id) => {
+        if (flushNow - sinceMs >= DWELL_READ_MS) {
+          readyIds.push(id);
+          pendingReadSinceRef.current.delete(id);
+        }
+      });
+      if (readyIds.length > 0) {
+        commitMarkRead(readyIds);
+      }
+      scheduleNextDwellFlush();
+    }, Math.max(50, nextWaitMs));
+  }, [clearPendingReadTimers, commitMarkRead]);
+
+  const syncVisibleReadTimers = useCallback((visibleIds: string[]) => {
+    const visibleSet = new Set(visibleIds);
+    const now = Date.now();
+    pendingReadSinceRef.current.forEach((_sinceMs, id) => {
+      if (!visibleSet.has(id)) {
+        pendingReadSinceRef.current.delete(id);
+      }
+    });
+    visibleSet.forEach((id) => {
+      if (!pendingReadSinceRef.current.has(id)) {
+        pendingReadSinceRef.current.set(id, now);
+      }
+    });
+    scheduleNextDwellFlush();
+  }, [scheduleNextDwellFlush]);
 
   const handleRefreshReddit = useCallback(
     async (sortOverride?: RedditSort) => {
@@ -928,6 +981,9 @@ export default function App() {
     if (feeds.length === 0) return;
 
     setStickyUnreadIds(new Set());
+    clearPendingReadTimers();
+    eligibleForTopPassRef.current.clear();
+    isRefreshingRef.current = true;
     const controller = new AbortController();
     refreshAbortRef.current = controller;
     setIsRefreshing(true);
@@ -973,6 +1029,10 @@ export default function App() {
         setErrorLogs((prev) => [...errs, ...prev].slice(0, 50));
       }
     } finally {
+      clearPendingReadTimers();
+      eligibleForTopPassRef.current.clear();
+      postRefreshGuardUntilRef.current = Date.now() + (silent ? 250 : 900);
+      isRefreshingRef.current = false;
       setIsRefreshing(false);
       setProgress(null);
       refreshAbortRef.current = null;
@@ -980,7 +1040,7 @@ export default function App() {
         scrollToTop();
       }
     }
-  }, [isRefreshing, feeds, articles]);
+  }, [isRefreshing, feeds, articles, clearPendingReadTimers, scrollToTop]);
 
   const hasAutoRefreshedOnStartupRef = useRef(false);
   useEffect(() => {
@@ -994,7 +1054,7 @@ export default function App() {
     }
     // [PODCASTS-MODULE:BEGIN]
     if (podcastsFeature.podcasts.length > 0) {
-      void podcastsFeature.refreshPodcasts();
+      void podcastsFeature.startupSyncPodcasts();
     }
     // [PODCASTS-MODULE:END]
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1340,7 +1400,9 @@ export default function App() {
     }
     lastScrollTopRef.current = 0;
     setNavBarVisible(true);
-  }, [filter, isSettingsOpen, inboxUnreadOnly]);
+    clearPendingReadTimers();
+    eligibleForTopPassRef.current.clear();
+  }, [filter, isSettingsOpen, inboxUnreadOnly, clearPendingReadTimers]);
 
   const scrollInspectRafRef = useRef<Partial<Record<FlussoSection, number>>>({});
   useEffect(() => {
@@ -1380,7 +1442,15 @@ export default function App() {
       }
     }
 
-    if (scrollTop <= 4) return;
+    if (scrollTop <= 4) {
+      if (section === 'inbox') {
+        clearPendingReadTimers();
+        if (!isRefreshingRef.current && Date.now() >= postRefreshGuardUntilRef.current) {
+          unreadInboxIdSet.forEach((id) => eligibleForTopPassRef.current.add(id));
+        }
+      }
+      return;
+    }
     if (scrollInspectRafRef.current[section] !== undefined) return;
 
     const scrolledDown = scrollDelta > 0;
@@ -1434,6 +1504,10 @@ export default function App() {
       }
 
       if (section === 'inbox' && unreadInboxIdSet.size > 0) {
+        if (isRefreshingRef.current || Date.now() < postRefreshGuardUntilRef.current) {
+          clearPendingReadTimers();
+          return;
+        }
         const unreadPassedTop: string[] = [];
         const unreadVisible: string[] = [];
         el.querySelectorAll<HTMLElement>('[data-inbox-article-id][data-unread="1"]').forEach((node) => {
@@ -1441,18 +1515,21 @@ export default function App() {
           if (!id || !unreadInboxIdSet.has(id)) return;
           const r = node.getBoundingClientRect();
           if (r.bottom <= rootRect.top + 8) {
-            unreadPassedTop.push(id);
-          } else if (r.top < rootRect.bottom - 24 && r.bottom > rootRect.top + 8) {
-            unreadVisible.push(id);
+            if (eligibleForTopPassRef.current.has(id)) {
+              unreadPassedTop.push(id);
+            }
+          } else {
+            eligibleForTopPassRef.current.add(id);
+            if (r.top < rootRect.bottom - 24) {
+              unreadVisible.push(id);
+            }
           }
         });
 
         if (unreadPassedTop.length > 0) {
           markArticlesReadNow(unreadPassedTop);
         }
-        if (unreadVisible.length > 0) {
-          scheduleMarkRead(unreadVisible);
-        }
+        syncVisibleReadTimers(unreadVisible);
       }
     });
   };

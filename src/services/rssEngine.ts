@@ -236,15 +236,18 @@ export async function proxyFetch(
   url: string,
   etag?: string,
   lastModified?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  bypassCache = false
 ): Promise<{ body: string; bytes: number; etag?: string; lastModified?: string; notModified?: boolean }> {
   const headers: Record<string, string> = {};
   if (etag) headers['X-If-None-Match'] = etag;
   if (lastModified) headers['X-If-Modified-Since'] = lastModified;
+  if (bypassCache) headers['Cache-Control'] = 'no-cache';
 
   const res = await fetch(`/api/proxy?url=${encodeURIComponent(url)}`, {
     headers,
     signal,
+    ...(bypassCache ? { cache: 'no-store' as RequestCache } : {}),
   });
 
   if (res.status === 304) {

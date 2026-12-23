@@ -65,6 +65,7 @@ import coil3.request.ImageRequest
 import com.flusso.app.features.podcasts.data.PodcastEntity
 import com.flusso.app.features.podcasts.data.PodcastEpisodeEntity
 import com.flusso.app.features.podcasts.data.PodcastParser
+import com.flusso.app.features.podcasts.data.PodcastRepository
 import com.flusso.app.features.podcasts.data.PodcastSearchResult
 import com.flusso.app.features.podcasts.data.PodcastSearchService
 import com.flusso.app.ui.theme.FlussoColors
@@ -403,15 +404,14 @@ fun PodcastsSettingsAccordion(
     }
 
     if (selectedPodcast != null) {
-        val latestEpisodes = remember(selectedPodcast.id, allEpisodes) {
+        val localEpisodes = remember(selectedPodcast.id, allEpisodes) {
             allEpisodes
                 .filter { it.podcastId == selectedPodcast.id }
                 .sortedByDescending { it.pubDate }
-                .take(10)
         }
         PodcastInfoDialog(
             podcast = selectedPodcast,
-            latestEpisodes = latestEpisodes,
+            latestEpisodes = localEpisodes,
             isSubscribedMode = true,
             isSubscribed = true,
             subscribedPodcasts = podcasts,
@@ -557,15 +557,14 @@ fun PodcastDetailDialogHost(
             onSelectRelated = { rel -> openRelatedPreview(rel) }
         )
     } else if (selectedPodcast != null) {
-        val latestEpisodes = remember(selectedPodcast.id, allEpisodes) {
+        val localEpisodes = remember(selectedPodcast.id, allEpisodes) {
             allEpisodes
                 .filter { it.podcastId == selectedPodcast.id }
                 .sortedByDescending { it.pubDate }
-                .take(10)
         }
         PodcastInfoDialog(
             podcast = selectedPodcast,
-            latestEpisodes = latestEpisodes,
+            latestEpisodes = localEpisodes,
             isSubscribedMode = true,
             isSubscribed = true,
             subscribedPodcasts = podcasts,
@@ -604,8 +603,35 @@ fun PodcastInfoDialog(
     var imageFailed by remember(podcast.id) { mutableStateOf(false) }
     var related by remember(podcast.feedUrl) { mutableStateOf<List<PodcastSearchResult>>(emptyList()) }
     var isLoadingRelated by remember(podcast.feedUrl) { mutableStateOf(false) }
+    var remoteEpisodes by remember(podcast.feedUrl, isSubscribedMode) { mutableStateOf<List<PodcastEpisodeEntity>>(emptyList()) }
+    var isLoadingRemote by remember(podcast.feedUrl, isSubscribedMode) { mutableStateOf(isSubscribedMode && podcast.feedUrl.isNotBlank()) }
+    var remoteError by remember(podcast.feedUrl, isSubscribedMode) { mutableStateOf<String?>(null) }
+    var remoteReloadKey by remember(podcast.feedUrl, isSubscribedMode) { mutableStateOf(0) }
     val subscribedKeys = remember(subscribedPodcasts) {
         subscribedPodcasts.map { PodcastSearchService.normalizeUrlKey(it.feedUrl) }.toSet()
+    }
+
+    LaunchedEffect(podcast.feedUrl, isSubscribedMode, remoteReloadKey) {
+        if (!isSubscribedMode || podcast.feedUrl.isBlank()) {
+            remoteEpisodes = emptyList()
+            isLoadingRemote = false
+            remoteError = null
+            return@LaunchedEffect
+        }
+        remoteEpisodes = emptyList()
+        remoteError = null
+        isLoadingRemote = true
+        val fetchedResult = runCatching {
+            PodcastRepository.fetchLatestEpisodesFromFeed(podcast = podcast, limit = 10)
+        }
+        fetchedResult.onSuccess { eps ->
+            remoteEpisodes = eps
+            remoteError = null
+        }.onFailure {
+            remoteEpisodes = emptyList()
+            remoteError = "Impossibile caricare gli episodi dalla fonte."
+        }
+        isLoadingRemote = false
     }
 
     LaunchedEffect(podcast.feedUrl, podcast.title) {
@@ -620,6 +646,9 @@ fun PodcastInfoDialog(
         }.getOrDefault(emptyList())
         isLoadingRelated = false
     }
+
+    val displayedEpisodes = if (isSubscribedMode) remoteEpisodes else latestEpisodes
+    val effectiveLoadingEpisodes = if (isSubscribedMode) isLoadingRemote else isLoadingPreview
 
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -863,14 +892,14 @@ fun PodcastInfoDialog(
                 )
 
                 Text(
-                    text = "ULTIMI 10 EPISODI (${latestEpisodes.size})",
+                    text = "ULTIMI 10 EPISODI (${displayedEpisodes.size})",
                     color = PodcastColors.Soft,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.7.sp
                 )
 
-                if (isLoadingPreview && latestEpisodes.isEmpty()) {
+                if (effectiveLoadingEpisodes && displayedEpisodes.isEmpty()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -885,12 +914,43 @@ fun PodcastInfoDialog(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Caricamento episodi...",
+                            text = "Caricamento episodi dalla fonte...",
                             color = PodcastColors.Soft,
                             fontSize = 12.sp
                         )
                     }
-                } else if (latestEpisodes.isEmpty()) {
+                } else if (isSubscribedMode && remoteError != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0x337F1D1D))
+                            .border(1.dp, Color(0x55EF4444), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = remoteError.orEmpty(),
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "RIPROVA",
+                            color = PodcastColors.Soft,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(PodcastColors.Primary.copy(alpha = 0.22f))
+                                .border(1.dp, PodcastColors.Light.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                .clickable { remoteReloadKey++ }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                } else if (displayedEpisodes.isEmpty()) {
                     Text(
                         text = "Nessun episodio disponibile.",
                         color = FlussoColors.TextMuted,
@@ -898,8 +958,14 @@ fun PodcastInfoDialog(
                     )
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        latestEpisodes.forEach { ep ->
+                        displayedEpisodes.forEach { ep ->
                             val dur = remember(ep.durationSec) { PodcastParser.formatDuration(ep.durationSec) }
+                            val localMatch = remember(ep.id, ep.audioUrl, latestEpisodes, isSubscribedMode) {
+                                if (!isSubscribedMode) null
+                                else latestEpisodes.firstOrNull { loc ->
+                                    loc.id == ep.id || (!ep.audioUrl.isNullOrBlank() && loc.audioUrl == ep.audioUrl)
+                                }
+                            }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -907,8 +973,8 @@ fun PodcastInfoDialog(
                                     .background(Color.White.copy(alpha = 0.04f))
                                     .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(12.dp))
                                     .clickable {
-                                        if (isSubscribedMode) {
-                                            onSelectEpisode(ep)
+                                        if (isSubscribedMode && localMatch != null) {
+                                            onSelectEpisode(localMatch)
                                         } else {
                                             val url = ep.episodeUrl ?: ep.audioUrl
                                             if (!url.isNullOrBlank()) {
@@ -961,16 +1027,16 @@ fun PodcastInfoDialog(
                                             }
                                         }
                                     }
-                                    if (isSubscribedMode) {
+                                    if (isSubscribedMode && localMatch != null) {
                                         Text(
-                                            text = if (ep.isRead) "READ" else "NEW",
-                                            color = if (ep.isRead) Color(0xFF9CA3AF) else PodcastColors.Soft,
+                                            text = if (localMatch.isRead) "READ" else "NEW",
+                                            color = if (localMatch.isRead) Color(0xFF9CA3AF) else PodcastColors.Soft,
                                             fontSize = 9.sp,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier
                                                 .clip(CircleShape)
                                                 .background(
-                                                    if (ep.isRead) Color.White.copy(alpha = 0.08f)
+                                                    if (localMatch.isRead) Color.White.copy(alpha = 0.08f)
                                                     else PodcastColors.Primary.copy(alpha = 0.18f)
                                                 )
                                                 .padding(horizontal = 6.dp, vertical = 2.dp)

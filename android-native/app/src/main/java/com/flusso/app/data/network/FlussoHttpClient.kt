@@ -66,7 +66,8 @@ object FlussoHttpClient {
         isRss: Boolean = true,
         sinceDate: Long? = null,
         etag: String? = null,
-        lastModified: String? = null
+        lastModified: String? = null,
+        bypassCache: Boolean = false
     ): FetchResult = withContext(Dispatchers.IO) {
         val safeUrl = upgradeHttpIfNeeded(url)
         val isReddit = isRedditHost(safeUrl)
@@ -93,6 +94,11 @@ object FlussoHttpClient {
                 .url(safeUrl)
                 .header("User-Agent", ua)
                 .header("Accept", acceptHeader)
+
+            if (bypassCache) {
+                builder.header("Cache-Control", "no-cache")
+                builder.header("Pragma", "no-cache")
+            }
 
             if (!etag.isNullOrBlank()) {
                 builder.header("If-None-Match", etag)

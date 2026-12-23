@@ -1,6 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Clock, Headphones, Star, Volume2 } from 'lucide-react';
+import { Clock, Headphones, Loader2, Pause, Play, Star, Volume2 } from 'lucide-react';
 import { getSafeUrl } from '../../services/rssEngine';
 import { ScrollFadeCard } from '../../components/ScrollFadeCard';
 import {
@@ -34,7 +34,7 @@ interface PodcastEpisodeCardProps {
 const LONG_PRESS_DELAY_MS = 70;
 const LONG_PRESS_DURATION_MS = 1580;
 
-const PodcastTitleMarquee: React.FC<{ title: string }> = memo(({ title }) => {
+const PodcastTitleMarquee: React.FC<{ title: string; isSaved?: boolean }> = memo(({ title, isSaved = false }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLSpanElement>(null);
   const [overflowing, setOverflowing] = useState(false);
@@ -56,6 +56,8 @@ const PodcastTitleMarquee: React.FC<{ title: string }> = memo(({ title }) => {
     return () => ro?.disconnect();
   }, [title]);
 
+  const colorClass = isSaved ? 'text-amber-300' : 'text-emerald-300';
+
   return (
     <div ref={containerRef} className="relative overflow-hidden min-w-0 flex-1">
       <span
@@ -67,14 +69,14 @@ const PodcastTitleMarquee: React.FC<{ title: string }> = memo(({ title }) => {
       </span>
       {overflowing ? (
         <div
-          className="flusso-podcast-marquee-track text-[10px] font-bold uppercase tracking-wider text-emerald-300"
+          className={`flusso-podcast-marquee-track text-[10px] font-bold uppercase tracking-wider ${colorClass}`}
           style={{ ['--marquee-duration' as string]: `${durationSec.toFixed(1)}s` }}
         >
           <span className="pr-8 whitespace-nowrap">{title}</span>
           <span className="pr-8 whitespace-nowrap" aria-hidden="true">{title}</span>
         </div>
       ) : (
-        <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-300 whitespace-nowrap truncate">
+        <span className={`block text-[10px] font-bold uppercase tracking-wider ${colorClass} whitespace-nowrap truncate`}>
           {title}
         </span>
       )}
@@ -263,24 +265,28 @@ export const PodcastEpisodeCard: React.FC<PodcastEpisodeCardProps> = memo(({
           }}
           className={`relative w-full p-3.5 flex flex-col gap-2.5 cursor-pointer rounded-3xl border transform-gpu overflow-hidden transition-[background-color,border-color] duration-500 ${
             isExpanded
-              ? 'select-text bg-[#0d281c]/96 border-emerald-400/65 shadow-[0_12px_38px_rgba(0,0,0,0.52),0_0_28px_rgba(16,185,129,0.30),inset_0_1px_1px_0_rgba(255,255,255,0.14)]'
-              : `select-none bg-[#0b2419]/88 ${
-                  isUnread
-                    ? 'border-emerald-400/70 shadow-[0_0_20px_rgba(16,185,129,0.30),inset_0_1px_1px_0_rgba(255,255,255,0.15)]'
-                    : 'border-emerald-400/22 shadow-[0_0_20px_rgba(16,185,129,0.12)]'
-                }`
+              ? isSavedSection
+                ? 'select-text bg-[#261a0a]/96 border-amber-400/60 shadow-[0_12px_38px_rgba(0,0,0,0.52),0_0_28px_rgba(234,179,8,0.28),inset_0_1px_1px_0_rgba(255,255,255,0.14)]'
+                : 'select-text bg-[#0d281c]/96 border-emerald-400/65 shadow-[0_12px_38px_rgba(0,0,0,0.52),0_0_28px_rgba(16,185,129,0.30),inset_0_1px_1px_0_rgba(255,255,255,0.14)]'
+              : isSavedSection
+                ? 'select-none h-[102px] bg-[#20170a]/88 border-amber-400/28 shadow-[0_0_20px_rgba(234,179,8,0.18),inset_0_1px_1px_0_rgba(255,255,255,0.14)]'
+                : `select-none h-[102px] bg-[#0b2419]/88 ${
+                    isUnread
+                      ? 'border-emerald-400/70 shadow-[0_0_20px_rgba(16,185,129,0.30),inset_0_1px_1px_0_rgba(255,255,255,0.15)]'
+                      : 'border-emerald-400/22 shadow-[0_0_20px_rgba(16,185,129,0.12)]'
+                  }`
           }`}
         >
           {/* Bottom playback progress bar */}
           {progressPct > 0 && (
             <div className="absolute inset-x-0 bottom-0 h-1 bg-black/50 overflow-hidden rounded-b-3xl z-20">
               <div
-                className="h-full bg-emerald-400 transition-all duration-300"
+                className={`h-full transition-all duration-300 ${isSavedSection ? 'bg-amber-400' : 'bg-emerald-400'}`}
                 style={{ width: `${progressPct}%` }}
               />
             </div>
           )}
-          {/* Ambient radial green glow when expanded */}
+          {/* Ambient radial glow when expanded */}
           <AnimatePresence>
             {isExpanded && (
               <motion.div
@@ -291,8 +297,9 @@ export const PodcastEpisodeCard: React.FC<PodcastEpisodeCardProps> = memo(({
                 transition={{ duration: 0.45 }}
                 className="pointer-events-none absolute inset-x-0 top-0 h-[320px] z-0 transform-gpu will-change-[opacity]"
                 style={{
-                  background:
-                    'radial-gradient(ellipse 85% 70% at 15% 0%, rgba(16, 185, 129, 0.34), transparent 68%), radial-gradient(ellipse 75% 60% at 88% 12%, rgba(20, 184, 166, 0.24), transparent 72%)',
+                  background: isSavedSection
+                    ? 'radial-gradient(ellipse 85% 70% at 15% 0%, rgba(234, 179, 8, 0.30), transparent 68%), radial-gradient(ellipse 75% 60% at 88% 12%, rgba(245, 158, 11, 0.22), transparent 72%)'
+                    : 'radial-gradient(ellipse 85% 70% at 15% 0%, rgba(16, 185, 129, 0.34), transparent 68%), radial-gradient(ellipse 75% 60% at 88% 12%, rgba(20, 184, 166, 0.24), transparent 72%)',
                 }}
               />
             )}
@@ -327,7 +334,7 @@ export const PodcastEpisodeCard: React.FC<PodcastEpisodeCardProps> = memo(({
           )}
 
 
-          <div className="relative z-10 flex items-start gap-3">
+          <div className={`relative z-10 flex items-start gap-3 ${!isExpanded ? 'h-[72px]' : ''}`}>
             {safeImageUrl && (
               <div
                 onClick={
@@ -338,9 +345,9 @@ export const PodcastEpisodeCard: React.FC<PodcastEpisodeCardProps> = memo(({
                       }
                     : undefined
                 }
-                className={`relative shrink-0 rounded-2xl overflow-hidden bg-black/50 border border-emerald-400/25 flex items-center justify-center ${
-                  isExpanded ? 'w-20 h-20 cursor-zoom-in' : 'w-[72px] h-[72px]'
-                }`}
+                className={`relative shrink-0 rounded-2xl overflow-hidden bg-black/50 border flex items-center justify-center ${
+                  isSavedSection ? 'border-amber-400/30' : 'border-emerald-400/25'
+                } ${isExpanded ? 'w-20 h-20 cursor-zoom-in' : 'w-[72px] h-[72px]'}`}
               >
                 <img
                   src={safeImageUrl}
@@ -360,17 +367,19 @@ export const PodcastEpisodeCard: React.FC<PodcastEpisodeCardProps> = memo(({
               </div>
             )}
 
-            <div className="min-w-0 flex-1 flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2 min-w-0 flex-nowrap">
+            <div className={`min-w-0 flex-1 flex flex-col gap-1.5 ${!isExpanded ? 'h-[72px] justify-between' : ''}`}>
+              <div className="flex items-center justify-between gap-2 min-w-0 flex-nowrap shrink-0">
                 <div
                   className={`flex items-center gap-1 min-w-0 flex-1 transition-[background-color,border-color] duration-500 ${
                     isExpanded
-                      ? 'px-2 py-0.5 rounded-full border border-emerald-400/45 bg-emerald-500/20 max-w-fit'
+                      ? isSavedSection
+                        ? 'px-2 py-0.5 rounded-full border border-amber-400/45 bg-amber-500/20 max-w-fit'
+                        : 'px-2 py-0.5 rounded-full border border-emerald-400/45 bg-emerald-500/20 max-w-fit'
                       : ''
                   }`}
                 >
-                  <Headphones className="w-3 h-3 text-emerald-400 flex-shrink-0" />
-                  <PodcastTitleMarquee title={episode.podcastTitle} />
+                  <Headphones className={`w-3 h-3 flex-shrink-0 ${isSavedSection ? 'text-amber-400' : 'text-emerald-400'}`} />
+                  <PodcastTitleMarquee title={episode.podcastTitle} isSaved={isSavedSection} />
                 </div>
 
                 <div className="flex items-center justify-end gap-1.5 shrink-0 tabular-nums">
@@ -382,7 +391,13 @@ export const PodcastEpisodeCard: React.FC<PodcastEpisodeCardProps> = memo(({
 
                   <span className="min-w-[44px] flex items-center justify-end shrink-0">
                     {durationLabel ? (
-                      <span className="text-[10px] font-semibold text-emerald-200/90 bg-emerald-500/15 border border-emerald-400/25 px-1.5 py-0.5 rounded-full inline-flex items-center gap-0.5 whitespace-nowrap shrink-0">
+                      <span
+                        className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full inline-flex items-center gap-0.5 whitespace-nowrap shrink-0 border ${
+                          isSavedSection
+                            ? 'text-amber-200/90 bg-amber-500/15 border-amber-400/25'
+                            : 'text-emerald-200/90 bg-emerald-500/15 border-emerald-400/25'
+                        }`}
+                      >
                         <Clock className="w-2.5 h-2.5" />
                         {durationLabel}
                       </span>
@@ -395,23 +410,56 @@ export const PodcastEpisodeCard: React.FC<PodcastEpisodeCardProps> = memo(({
                 </div>
               </div>
 
-              <h3
-                onClick={
-                  isExpanded
-                    ? (e) => {
-                        e.stopPropagation();
-                        onCollapse();
-                      }
-                    : undefined
-                }
-                className={`font-bold leading-tight text-gray-100 transition-colors duration-300 ${
-                  isExpanded
-                    ? 'text-[18px] font-black text-white tracking-tight cursor-pointer active:opacity-80'
-                    : 'text-[15.5px] line-clamp-3'
-                }`}
-              >
-                {episode.title}
-              </h3>
+              <div className={`flex items-center gap-2 min-w-0 ${!isExpanded ? 'flex-1' : ''}`}>
+                <h3
+                  onClick={
+                    isExpanded
+                      ? (e) => {
+                          e.stopPropagation();
+                          onCollapse();
+                        }
+                      : undefined
+                  }
+                  className={`min-w-0 flex-1 font-bold leading-snug text-gray-100 transition-colors duration-300 ${
+                    isExpanded
+                      ? 'text-[18px] font-black text-white tracking-tight leading-tight cursor-pointer active:opacity-80'
+                      : 'text-[13.5px] leading-[1.3] line-clamp-2'
+                  }`}
+                >
+                  {episode.title}
+                </h3>
+
+                {player && episode.audioUrl ? (
+                  <button
+                    type="button"
+                    aria-label={isCurrent && player.isPlaying ? 'Metti in pausa' : 'Riproduci episodio'}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      player.togglePlayEpisode(episode);
+                    }}
+                    className={`shrink-0 w-8 h-8 rounded-full border flex items-center justify-center transition-colors cursor-pointer active:scale-95 ${
+                      isSavedSection
+                        ? isCurrent && player.isPlaying
+                          ? 'bg-amber-400 border-amber-300 text-[#1b1204] shadow-[0_0_12px_rgba(245,158,11,0.5)]'
+                          : 'bg-amber-500/20 border-amber-400/45 text-amber-200 hover:bg-amber-500/30'
+                        : isCurrent && player.isPlaying
+                          ? 'bg-emerald-400 border-emerald-300 text-[#04170f] shadow-[0_0_12px_rgba(16,185,129,0.5)]'
+                          : 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200 hover:bg-emerald-500/30'
+                    }`}
+                  >
+                    {isCurrent && player.isBuffering ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : isCurrent && player.isPlaying ? (
+                      <Pause className="w-3.5 h-3.5 fill-current" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                    )}
+                  </button>
+                ) : (
+                  <span className="shrink-0 w-8 h-8" aria-hidden="true" />
+                )}
+              </div>
             </div>
           </div>
 
@@ -426,7 +474,7 @@ export const PodcastEpisodeCard: React.FC<PodcastEpisodeCardProps> = memo(({
                   isExpanded ? 'translate-y-0' : '-translate-y-2'
                 }`}
               >
-                <div className="pt-2 border-t border-emerald-400/20 space-y-4">
+                <div className={`pt-2 border-t space-y-4 ${isSavedSection ? 'border-amber-400/20' : 'border-emerald-400/20'}`}>
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <button
                       type="button"
@@ -451,7 +499,11 @@ export const PodcastEpisodeCard: React.FC<PodcastEpisodeCardProps> = memo(({
                           e.stopPropagation();
                           onOpenPodcast(episode.podcastId);
                         }}
-                        className="px-3 py-1.5 rounded-full text-xs font-semibold border border-emerald-400/35 bg-emerald-500/15 text-emerald-200 flex items-center gap-1.5 hover:bg-emerald-500/25 cursor-pointer"
+                        className={`px-3 py-1.5 rounded-full text-xs font-semibold border flex items-center gap-1.5 cursor-pointer ${
+                          isSavedSection
+                            ? 'border-amber-400/35 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                            : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                        }`}
                       >
                         <Headphones className="w-3.5 h-3.5" />
                         Apri podcast
@@ -465,7 +517,9 @@ export const PodcastEpisodeCard: React.FC<PodcastEpisodeCardProps> = memo(({
 
                   {sanitizedNotes ? (
                     <div
-                      className="text-sm text-gray-200 leading-relaxed space-y-2 [&_a]:text-emerald-300 [&_a]:underline [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:mb-2"
+                      className={`text-sm text-gray-200 leading-relaxed space-y-2 [&_a]:underline [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:mb-2 ${
+                        isSavedSection ? '[&_a]:text-amber-300' : '[&_a]:text-emerald-300'
+                      }`}
                       onClick={(e) => {
                         const anchor = (e.target as HTMLElement).closest('a');
                         if (anchor?.href) {
@@ -489,7 +543,11 @@ export const PodcastEpisodeCard: React.FC<PodcastEpisodeCardProps> = memo(({
                         e.stopPropagation();
                         onCollapse();
                       }}
-                      className="px-4 py-1.5 rounded-full text-[11px] font-bold uppercase tracking-widest bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
+                      className={`px-4 py-1.5 rounded-full text-[11px] font-bold uppercase tracking-widest border cursor-pointer ${
+                        isSavedSection
+                          ? 'bg-amber-500/15 border-amber-400/35 text-amber-200 hover:bg-amber-500/25'
+                          : 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200 hover:bg-emerald-500/25'
+                      }`}
                     >
                       Chiudi episodio
                     </button>
@@ -501,14 +559,26 @@ export const PodcastEpisodeCard: React.FC<PodcastEpisodeCardProps> = memo(({
         </article>
         </div>
         {!isExpanded && player?.activeEpisode?.id === episode.id && (
-          <span className="pointer-events-none absolute top-0 left-5 z-30 px-2 py-0.5 bg-emerald-500/95 backdrop-blur-md text-[9px] font-black text-[#04170f] rounded-full shadow-[0_0_12px_rgba(16,185,129,0.75)] flex items-center gap-1 uppercase tracking-wider">
+          <span
+            className={`pointer-events-none absolute top-0 left-5 z-30 px-2 py-0.5 backdrop-blur-md text-[9px] font-black rounded-full flex items-center gap-1 uppercase tracking-wider ${
+              isSavedSection
+                ? 'bg-amber-400/95 text-[#1b1204] shadow-[0_0_12px_rgba(245,158,11,0.75)]'
+                : 'bg-emerald-500/95 text-[#04170f] shadow-[0_0_12px_rgba(16,185,129,0.75)]'
+            }`}
+          >
             <Volume2 className={`w-2.5 h-2.5 ${player.isPlaying ? 'animate-pulse' : ''}`} />
             {player.isPlaying ? 'IN PLAY' : 'IN PAUSA'}
           </span>
         )}
         {!isExpanded && isUnread && (
-          <span className="pointer-events-none absolute top-0 right-5 z-30 px-2.5 py-0.5 bg-emerald-600/95 backdrop-blur-md text-[9px] font-black text-white rounded-full shadow-[0_0_12px_rgba(16,185,129,0.8)] border border-emerald-400 uppercase tracking-widest animate-pulse flex items-center gap-1">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-200 animate-ping" />
+          <span
+            className={`pointer-events-none absolute top-0 right-5 z-30 px-2.5 py-0.5 backdrop-blur-md text-[9px] font-black text-white rounded-full border uppercase tracking-widest animate-pulse flex items-center gap-1 ${
+              isSavedSection
+                ? 'bg-amber-600/95 border-amber-300 shadow-[0_0_12px_rgba(245,158,11,0.8)]'
+                : 'bg-emerald-600/95 border-emerald-400 shadow-[0_0_12px_rgba(16,185,129,0.8)]'
+            }`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full animate-ping ${isSavedSection ? 'bg-amber-200' : 'bg-emerald-200'}`} />
             NEW
           </span>
         )}

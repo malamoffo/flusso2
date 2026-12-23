@@ -3,6 +3,7 @@ import { useDebouncedStorage } from '../../utils/useDebouncedStorage';
 import {
   fetchPodcastFeed,
   isEpisodeNearlyCompleted,
+  resolveRssPodcastFromDirectories,
   STORAGE_PODCAST_DISMISSED_KEY,
   STORAGE_PODCAST_EPISODES_KEY,
   STORAGE_PODCASTS_KEY,
@@ -313,7 +314,8 @@ export function usePodcastsFeature(searchQuery: string) {
     setSelectedEpisodeId(null);
   }, [player]);
 
-  const refreshPodcasts = useCallback(async () => {
+  const refreshPodcasts = useCallback(async (podcastsOverride?: Podcast[]) => {
+    const activePodcasts = podcastsOverride ?? podcasts;
     if (isRefreshing) {
       refreshAbortRef.current?.abort();
       refreshAbortRef.current = null;
@@ -321,13 +323,13 @@ export function usePodcastsFeature(searchQuery: string) {
       setRefreshProgress(null);
       return;
     }
-    if (podcasts.length === 0) return;
+    if (activePodcasts.length === 0) return;
 
     const controller = new AbortController();
     refreshAbortRef.current = controller;
     setIsRefreshing(true);
     setRefreshError(null);
-    const total = podcasts.length;
+    const total = activePodcasts.length;
     let completed = 0;
     let bytesDownloaded = 0;
     setRefreshProgress({
@@ -352,7 +354,7 @@ export function usePodcastsFeature(searchQuery: string) {
           while (cursor < total) {
             if (controller.signal.aborted) break;
             const idx = cursor++;
-            const pod = podcasts[idx];
+            const pod = activePodcasts[idx];
             const needsArtRepair = !pod.artworkUrl || episodesMissingArtByPodcast.has(pod.id);
             const fetchMeta = needsArtRepair
               ? { ...pod, etag: undefined, lastModified: undefined }
@@ -429,6 +431,68 @@ export function usePodcastsFeature(searchQuery: string) {
       refreshAbortRef.current = null;
     }
   }, [isRefreshing, podcasts, episodes]);
+
+  const startupSyncPodcasts = useCallback(async () => {
+    if (podcasts.length === 0) return;
+    const rssIndices = podcasts
+      .map((pod, index) => (!pod.source || pod.source === 'rss' ? index : -1))
+      .filter((idx) => idx >= 0);
+
+    let effectiveList = podcasts;
+    if (rssIndices.length > 0) {
+      const ownerByFeedKey = new Map(
+        podcasts.map((p) => [normalizeUrlKey(p.feedUrl), p.id] as const)
+      );
+      const nextPodcasts = [...podcasts];
+      let anyUpdated = false;
+      let cursor = 0;
+      const workerCount = Math.min(3, rssIndices.length);
+
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (cursor < rssIndices.length) {
+            const idx = rssIndices[cursor++];
+            const pod = podcasts[idx];
+            try {
+              const match = await resolveRssPodcastFromDirectories(pod);
+              if (!match) continue;
+              const newSource: 'apple' | 'spreaker' = match.sources.includes('apple') ? 'apple' : 'spreaker';
+              const currentFeedKey = normalizeUrlKey(pod.feedUrl);
+              const matchFeedKey = normalizeUrlKey(match.feedUrl);
+              const ownerId = ownerByFeedKey.get(matchFeedKey);
+              const canUseMatchFeed = Boolean(matchFeedKey && (!ownerId || ownerId === pod.id));
+              const resolvedFeedUrl = canUseMatchFeed ? match.feedUrl : pod.feedUrl;
+              const feedUrlChanged = matchFeedKey !== currentFeedKey && canUseMatchFeed;
+              const nextLastPub = Math.max(pod.lastEpisodePubDate || 0, match.lastReleaseDate || 0);
+
+              nextPodcasts[idx] = {
+                ...pod,
+                title: match.title?.trim() || pod.title,
+                author: match.author?.trim() || pod.author,
+                feedUrl: resolvedFeedUrl,
+                artworkUrl: match.artworkUrl || pod.artworkUrl,
+                description: match.description?.trim() || pod.description,
+                source: newSource,
+                etag: feedUrlChanged ? undefined : pod.etag,
+                lastModified: feedUrlChanged ? undefined : pod.lastModified,
+                lastEpisodePubDate: nextLastPub > 0 ? nextLastPub : pod.lastEpisodePubDate,
+              };
+              anyUpdated = true;
+            } catch {
+              // ignore individual lookup errors
+            }
+          }
+        })
+      );
+
+      if (anyUpdated) {
+        effectiveList = ensureUniquePodcasts(nextPodcasts);
+        setPodcasts(effectiveList);
+      }
+    }
+
+    await refreshPodcasts(effectiveList);
+  }, [podcasts, refreshPodcasts]);
 
   const importPodcastsOpml = useCallback(async (
     items: { title: string; feedUrl: string; link?: string }[]
@@ -521,6 +585,7 @@ export function usePodcastsFeature(searchQuery: string) {
     addPodcast,
     removePodcast,
     refreshPodcasts,
+    startupSyncPodcasts,
     importPodcastsOpml,
     player,
   };

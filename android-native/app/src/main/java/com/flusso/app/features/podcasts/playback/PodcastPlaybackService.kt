@@ -5,9 +5,13 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.core.os.bundleOf
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -35,6 +39,7 @@ import com.flusso.app.data.network.FlussoHttpClient
 import com.flusso.app.features.podcasts.data.DismissedPodcastEpisodeEntity
 import com.flusso.app.features.podcasts.data.PodcastDatabase
 import com.flusso.app.features.podcasts.data.PodcastEpisodeEntity
+import com.flusso.app.features.podcasts.data.PodcastRepository
 import com.flusso.app.features.podcasts.data.isEpisodeNearlyCompleted
 import com.flusso.app.features.podcasts.ui.PodcastPlaybackState
 import com.flusso.app.util.FeedNotificationManager
@@ -103,6 +108,13 @@ object PodcastPlaybackManager {
     private var lastPersistedEpisodeId: String? = null
     private var tickerJob: Job? = null
 
+    private var manualPauseRequested = false
+    private var resumeOnCallEnd = false
+    private var lastAudioMode: Int = AudioManager.MODE_NORMAL
+    private var audioModeListenerRegistered = false
+    private var pendingResumeJob: Job? = null
+    private var callModePollJob: Job? = null
+
     private val _state = MutableStateFlow(PodcastPlaybackState())
     val state: StateFlow<PodcastPlaybackState> = _state.asStateFlow()
 
@@ -161,14 +173,64 @@ object PodcastPlaybackManager {
             if (durSec > 0) lastTrackDurSec = durSec
             _state.update { it.copy(isPlaying = isPlaying, currentPositionSec = posSec) }
             if (isPlaying) {
+                manualPauseRequested = false
+                resumeOnCallEnd = false
+                pendingResumeJob?.cancel()
+                stopCallModePolling()
                 startTicker()
             } else {
                 stopTicker()
-                val epId = currentTrackId ?: _state.value.activeEpisodeId
-                if (epId != null && player != null && player.playbackState != Player.STATE_BUFFERING) {
-                    maybeCompleteNearlyFinished(epId, posSec, durSec)
-                }
                 persistCurrentPosition(force = true)
+            }
+        }
+
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            when (playbackSuppressionReason) {
+                Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS -> {
+                    if (!manualPauseRequested && isInCallAudioMode(appContext)) {
+                        resumeOnCallEnd = true
+                        pendingResumeJob?.cancel()
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                            startCallModePollingIfNeeded()
+                        }
+                    }
+                }
+                Player.PLAYBACK_SUPPRESSION_REASON_NONE -> {
+                    val player = exoPlayer ?: return
+                    if (resumeOnCallEnd && !manualPauseRequested && !isInCallAudioMode(appContext)) {
+                        if (player.mediaItemCount > 0 &&
+                            player.playbackState != Player.STATE_ENDED &&
+                            player.playbackState != Player.STATE_IDLE
+                        ) {
+                            scheduleAutoResumeIfNeeded(delayMs = 500L)
+                        }
+                    }
+                }
+            }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady) {
+                manualPauseRequested = false
+                return
+            }
+            when (reason) {
+                Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
+                Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY -> {
+                    // Explicit pause from app, notification, headphones, Android Auto, or unplugged audio
+                    markExplicitUserPause()
+                }
+                Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS -> {
+                    if (isInCallAudioMode(appContext) && !manualPauseRequested) {
+                        resumeOnCallEnd = true
+                        pendingResumeJob?.cancel()
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                            startCallModePollingIfNeeded()
+                        }
+                    } else {
+                        markExplicitUserPause()
+                    }
+                }
             }
         }
 
@@ -314,6 +376,7 @@ object PodcastPlaybackManager {
                 addListener(playerListener)
                 setPlaybackSpeed(_state.value.playbackRate)
                 exoPlayer = this
+                registerAudioModeListener(ctx)
             }
     }
 
@@ -327,15 +390,35 @@ object PodcastPlaybackManager {
         }
     }
 
+    @Volatile
+    private var cachedRemoteRecentEpisodes: List<PodcastEpisodeEntity> = emptyList()
+    @Volatile
+    private var cachedRemoteRecentAtMs: Long = 0L
+
+    fun getCachedRemoteRecentEpisodes(): List<PodcastEpisodeEntity> = cachedRemoteRecentEpisodes
+
+    fun cacheRemoteRecentEpisodes(episodes: List<PodcastEpisodeEntity>) {
+        cachedRemoteRecentEpisodes = episodes
+        cachedRemoteRecentAtMs = System.currentTimeMillis()
+        episodes.forEach { episodeCache[it.id] = it }
+    }
+
+    fun isRemoteRecentCacheFresh(maxAgeMs: Long = 60_000L): Boolean {
+        return cachedRemoteRecentEpisodes.isNotEmpty() &&
+            (System.currentTimeMillis() - cachedRemoteRecentAtMs) < maxAgeMs
+    }
+
     fun notifyLibraryChanged() {
+        cachedRemoteRecentAtMs = 0L
         val session = librarySession ?: return
         scope.launch {
             runCatching {
                 val ctx = appContext ?: return@launch
                 val db = PodcastDatabase.getInstance(ctx)
-                val (favCount, recentCount) = withContext(Dispatchers.IO) {
-                    db.episodeDao().getFavoriteEpisodes().size to db.episodeDao().getRecentEpisodes(10).size
+                val favCount = withContext(Dispatchers.IO) {
+                    db.episodeDao().getFavoriteEpisodes().size
                 }
+                val recentCount = cachedRemoteRecentEpisodes.size.takeIf { it > 0 } ?: 10
                 session.notifyChildrenChanged(ROOT_ID, 2, null)
                 session.notifyChildrenChanged(NODE_QUEUE, favCount, null)
                 session.notifyChildrenChanged(NODE_RECENT, recentCount, null)
@@ -362,14 +445,19 @@ object PodcastPlaybackManager {
             return
         }
         if (player.isPlaying) {
+            markExplicitUserPause()
             player.pause()
         } else {
+            manualPauseRequested = false
+            resumeOnCallEnd = false
+            pendingResumeJob?.cancel()
+            stopCallModePolling()
             if (player.playbackState == Player.STATE_IDLE) {
                 player.prepare()
             }
             player.play()
             saveLastPlayedPrefs(epId, _state.value.currentPositionSec)
-            ensureServiceStarted(context)
+            ensureServiceStarted(context, promoteForeground = true)
         }
     }
 
@@ -393,13 +481,17 @@ object PodcastPlaybackManager {
         completedIds.remove(episode.id)
 
         val currentId = _state.value.activeEpisodeId
+        manualPauseRequested = false
+        resumeOnCallEnd = false
+        pendingResumeJob?.cancel()
+        stopCallModePolling()
         if (currentId == episode.id && player.mediaItemCount > 0 && player.playbackState != Player.STATE_IDLE) {
             _activeEpisode.value = episode
             if (startAtSec != null) {
                 seekTo(startAtSec, ctx, episode)
             }
             player.play()
-            ensureServiceStarted(ctx)
+            ensureServiceStarted(ctx, promoteForeground = true)
             return
         }
 
@@ -423,7 +515,6 @@ object PodcastPlaybackManager {
         }
 
         saveLastPlayedPrefs(episode.id, initialSec)
-        ensureServiceStarted(ctx)
         PodcastAudioCache.prefetch(ctx, audioUrl)
 
         val mediaItem = buildPlayableMediaItem(
@@ -436,6 +527,7 @@ object PodcastPlaybackManager {
         player.setPlaybackSpeed(_state.value.playbackRate)
         player.prepare()
         player.play()
+        ensureServiceStarted(ctx, promoteForeground = true)
     }
 
     fun seekTo(targetSec: Int, context: Context? = null, episode: PodcastEpisodeEntity? = null) {
@@ -459,9 +551,6 @@ object PodcastPlaybackManager {
         if (epId != null) {
             lastPersistedEpisodeId = epId
             lastPersistedSec = clamped
-            if (exoPlayer?.isPlaying != true) {
-                maybeCompleteNearlyFinished(epId, clamped, maxSec)
-            }
             if (epId !in completedIds) {
                 persistPositionAsync(epId, clamped, maxSec)
             }
@@ -500,6 +589,7 @@ object PodcastPlaybackManager {
             }
         }
         stopTicker()
+        markExplicitUserPause()
         exoPlayer?.let { player ->
             runCatching {
                 player.stop()
@@ -617,10 +707,134 @@ object PodcastPlaybackManager {
             .apply()
     }
 
-    private fun ensureServiceStarted(context: Context) {
-        runCatching {
-            val intent = Intent(context.applicationContext, PodcastPlaybackService::class.java)
-            context.applicationContext.startService(intent)
+    fun markExplicitUserPause() {
+        manualPauseRequested = true
+        resumeOnCallEnd = false
+        pendingResumeJob?.cancel()
+        stopCallModePolling()
+    }
+
+    private fun isCallAudioMode(mode: Int): Boolean {
+        if (mode == AudioManager.MODE_RINGTONE ||
+            mode == AudioManager.MODE_IN_CALL ||
+            mode == AudioManager.MODE_IN_COMMUNICATION
+        ) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && mode == AudioManager.MODE_CALL_SCREENING) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && mode == AudioManager.MODE_CALL_REDIRECT) {
+            return true
+        }
+        return false
+    }
+
+    private fun isInCallAudioMode(context: Context?): Boolean {
+        val ctx = context ?: appContext ?: return false
+        return runCatching {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            am != null && isCallAudioMode(am.mode)
+        }.getOrDefault(false)
+    }
+
+    private fun registerAudioModeListener(context: Context) {
+        if (audioModeListenerRegistered) return
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        lastAudioMode = runCatching { am.mode }.getOrDefault(AudioManager.MODE_NORMAL)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                am.addOnModeChangedListener(ContextCompat.getMainExecutor(context)) { mode ->
+                    handleAudioModeChange(mode)
+                }
+                audioModeListenerRegistered = true
+            }
+        }
+    }
+
+    private fun handleAudioModeChange(mode: Int) {
+        val prevInCall = isCallAudioMode(lastAudioMode)
+        val nowInCall = isCallAudioMode(mode)
+        lastAudioMode = mode
+
+        if (nowInCall) {
+            val player = exoPlayer
+            if (player != null && (player.isPlaying || player.playWhenReady) && !manualPauseRequested) {
+                resumeOnCallEnd = true
+                pendingResumeJob?.cancel()
+            }
+        } else if (prevInCall && mode == AudioManager.MODE_NORMAL) {
+            if (resumeOnCallEnd && !manualPauseRequested) {
+                scheduleAutoResumeIfNeeded(delayMs = 700L)
+            }
+        }
+    }
+
+    private fun startCallModePollingIfNeeded() {
+        if (callModePollJob?.isActive == true) return
+        callModePollJob = scope.launch {
+            var elapsedMs = 0L
+            while (isActive && resumeOnCallEnd && !manualPauseRequested && elapsedMs < 3_600_000L) {
+                delay(600L)
+                elapsedMs += 600L
+                val am = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                val mode = runCatching { am?.mode ?: AudioManager.MODE_NORMAL }.getOrDefault(AudioManager.MODE_NORMAL)
+                if (!isCallAudioMode(mode) && mode == AudioManager.MODE_NORMAL) {
+                    val player = exoPlayer
+                    if (player != null &&
+                        player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+                        !manualPauseRequested
+                    ) {
+                        scheduleAutoResumeIfNeeded(delayMs = 500L)
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopCallModePolling() {
+        callModePollJob?.cancel()
+        callModePollJob = null
+    }
+
+    private fun scheduleAutoResumeIfNeeded(delayMs: Long) {
+        pendingResumeJob?.cancel()
+        pendingResumeJob = scope.launch {
+            delay(delayMs)
+            val ctx = appContext ?: return@launch
+            val player = exoPlayer ?: return@launch
+            if (manualPauseRequested || !resumeOnCallEnd || isInCallAudioMode(ctx)) return@launch
+            if (player.mediaItemCount == 0 ||
+                player.playbackState == Player.STATE_ENDED ||
+                player.playbackState == Player.STATE_IDLE
+            ) {
+                return@launch
+            }
+            resumeOnCallEnd = false
+            stopCallModePolling()
+            if (!player.isPlaying) {
+                ensureServiceStarted(ctx, promoteForeground = true)
+                player.play()
+            }
+        }
+    }
+
+    private fun ensureServiceStarted(context: Context, promoteForeground: Boolean = false) {
+        val ctx = context.applicationContext
+        val intent = Intent(ctx, PodcastPlaybackService::class.java).apply {
+            if (promoteForeground) {
+                action = PodcastPlaybackService.ACTION_START_PLAYBACK
+            }
+        }
+        if (promoteForeground) {
+            runCatching {
+                ContextCompat.startForegroundService(ctx, intent)
+            }.onFailure {
+                runCatching { ctx.startService(intent) }
+            }
+        } else {
+            runCatching { ctx.startService(intent) }
         }
     }
 
@@ -654,8 +868,8 @@ object PodcastPlaybackManager {
     }
 
     private fun maybeCompleteNearlyFinished(episodeId: String, posSec: Int, durSec: Int) {
-        val effectiveDur = if (durSec > 0) durSec else (_activeEpisode.value?.durationSec ?: 0)
-        if (isEpisodeNearlyCompleted(posSec, effectiveDur) && completedIds.add(episodeId)) {
+        if (durSec <= 0) return
+        if (isEpisodeNearlyCompleted(posSec, durSec) && completedIds.add(episodeId)) {
             markCompletedAndRemoveAsync(episodeId)
         }
     }
@@ -722,6 +936,7 @@ class PodcastPlaybackService : MediaLibraryService() {
     companion object {
         const val CHANNEL_ID = "flusso2_podcast_playback"
         const val NOTIFICATION_ID = 2002
+        const val ACTION_START_PLAYBACK = "com.flusso.app.action.START_PODCAST_PLAYBACK"
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -739,6 +954,30 @@ class PodcastPlaybackService : MediaLibraryService() {
                 .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS)
                 .setMediaButtonPreferences(ImmutableList.of(skipBackBtn, skipForwardBtn))
                 .build()
+        }
+
+        override fun onMediaButtonEvent(
+            session: MediaSession,
+            controllerInfo: MediaSession.ControllerInfo,
+            intent: Intent
+        ): Boolean {
+            @Suppress("DEPRECATION")
+            val event = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
+            if (event != null && event.action == KeyEvent.ACTION_DOWN) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_MEDIA_PAUSE,
+                    KeyEvent.KEYCODE_MEDIA_STOP -> {
+                        PodcastPlaybackManager.markExplicitUserPause()
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                    KeyEvent.KEYCODE_HEADSETHOOK -> {
+                        if (session.player.isPlaying || session.player.playWhenReady) {
+                            PodcastPlaybackManager.markExplicitUserPause()
+                        }
+                    }
+                }
+            }
+            return super.onMediaButtonEvent(session, controllerInfo, intent)
         }
 
         override fun onGetLibraryRoot(
@@ -786,7 +1025,8 @@ class PodcastPlaybackService : MediaLibraryService() {
                     val allItems: List<MediaItem> = when (parentId) {
                         PodcastPlaybackManager.ROOT_ID -> {
                             val favCount = dao.getFavoriteEpisodes().size
-                            val recentCount = dao.getRecentEpisodes(10).size
+                            val recentCount = PodcastPlaybackManager.getCachedRemoteRecentEpisodes().size
+                            val recentSubtitle = if (recentCount > 0) "Ultimi $recentCount episodi" else "Ultimi 10 episodi"
                             listOf(
                                 buildFolderItem(
                                     id = PodcastPlaybackManager.NODE_QUEUE,
@@ -796,7 +1036,7 @@ class PodcastPlaybackService : MediaLibraryService() {
                                 buildFolderItem(
                                     id = PodcastPlaybackManager.NODE_RECENT,
                                     title = "Recenti",
-                                    subtitle = "Ultimi $recentCount episodi"
+                                    subtitle = recentSubtitle
                                 )
                             )
                         }
@@ -826,13 +1066,13 @@ class PodcastPlaybackService : MediaLibraryService() {
                             }
                         }
                         PodcastPlaybackManager.NODE_RECENT -> {
-                            val recents = dao.getRecentEpisodes(10)
+                            val recents = loadRemoteRecentEpisodes(forceRefresh = true)
                             if (recents.isEmpty()) {
                                 listOf(
                                     buildEmptyNoticeItem(
                                         id = "empty_recents",
                                         title = "Nessun episodio recente",
-                                        subtitle = "Iscriviti ai podcast nell'app"
+                                        subtitle = "Verifica la connessione o le iscrizioni podcast"
                                     )
                                 )
                             } else {
@@ -892,19 +1132,26 @@ class PodcastPlaybackService : MediaLibraryService() {
                             )
                         }
                         PodcastPlaybackManager.NODE_RECENT -> {
-                            val recentCount = dao.getRecentEpisodes(10).size
+                            val recentCount = PodcastPlaybackManager.getCachedRemoteRecentEpisodes().size
+                            val recentSubtitle = if (recentCount > 0) "Ultimi $recentCount episodi" else "Ultimi 10 episodi"
                             LibraryResult.ofItem(
                                 buildFolderItem(
                                     PodcastPlaybackManager.NODE_RECENT,
                                     "Recenti",
-                                    "Ultimi $recentCount episodi"
+                                    recentSubtitle
                                 ),
                                 null
                             )
                         }
                         else -> {
                             val (rawId, sourceList) = PodcastPlaybackManager.stripListPrefix(mediaId)
-                            val ep = dao.getById(rawId)
+                            val ep = if (sourceList == PodcastPlaybackManager.NODE_RECENT) {
+                                loadRemoteRecentEpisodes(forceRefresh = false).firstOrNull { it.id == rawId }
+                                    ?: dao.getById(rawId)
+                            } else {
+                                dao.getById(rawId)
+                                    ?: PodcastPlaybackManager.getCachedRemoteRecentEpisodes().firstOrNull { it.id == rawId }
+                            }
                             if (ep == null) {
                                 LibraryResult.ofError(SessionError(SessionError.ERROR_BAD_VALUE, "Episodio non trovato"))
                             } else {
@@ -1016,7 +1263,7 @@ class PodcastPlaybackService : MediaLibraryService() {
                         val list = if (sourceList == PodcastPlaybackManager.NODE_QUEUE) {
                             dao.getFavoriteEpisodes().filter { !it.audioUrl.isNullOrBlank() }
                         } else {
-                            dao.getRecentEpisodes(10).filter { !it.audioUrl.isNullOrBlank() }
+                            loadRemoteRecentEpisodes(forceRefresh = false).filter { !it.audioUrl.isNullOrBlank() }
                         }
                         if (list.isNotEmpty()) {
                             val idx = list.indexOfFirst { it.id == rawId }.coerceAtLeast(0)
@@ -1059,6 +1306,7 @@ class PodcastPlaybackService : MediaLibraryService() {
                 for (item in mediaItems) {
                     val (rawId, sourceList) = PodcastPlaybackManager.stripListPrefix(item.mediaId)
                     val ep = dao.getById(rawId)
+                        ?: PodcastPlaybackManager.getCachedRemoteRecentEpisodes().firstOrNull { it.id == rawId }
                     if (ep != null && !ep.audioUrl.isNullOrBlank()) {
                         resolvedEpisodes.add(ep)
                         resolvedItems.add(
@@ -1102,6 +1350,7 @@ class PodcastPlaybackService : MediaLibraryService() {
                 val updated = mediaItems.map { item ->
                     val (rawId, sourceList) = PodcastPlaybackManager.stripListPrefix(item.mediaId)
                     val ep = dao.getById(rawId)
+                        ?: PodcastPlaybackManager.getCachedRemoteRecentEpisodes().firstOrNull { it.id == rawId }
                     if (ep != null && !ep.audioUrl.isNullOrBlank()) {
                         PodcastPlaybackManager.buildPlayableMediaItem(
                             episode = ep,
@@ -1127,7 +1376,9 @@ class PodcastPlaybackService : MediaLibraryService() {
             serviceScope.launch {
                 val dao = PodcastDatabase.getInstance(applicationContext).episodeDao()
                 val (lastId, savedSec) = PodcastPlaybackManager.getLastPlayedPrefs()
-                val target = (lastId?.let { dao.getById(it) } ?: dao.getRecentEpisodes(1).firstOrNull())
+                val target = (lastId?.let { dao.getById(it) ?: PodcastPlaybackManager.getCachedRemoteRecentEpisodes().firstOrNull { ep -> ep.id == it } }
+                    ?: PodcastPlaybackManager.getCachedRemoteRecentEpisodes().firstOrNull()
+                    ?: dao.getRecentEpisodes(1).firstOrNull())
                     ?.takeIf { !it.audioUrl.isNullOrBlank() }
 
                 if (target == null) {
@@ -1187,7 +1438,25 @@ class PodcastPlaybackService : MediaLibraryService() {
             .setSessionActivity(sessionActivity)
             .setMediaButtonPreferences(ImmutableList.of(buildSkipBackButton(), buildSkipForwardButton()))
             .build()
-            .also { PodcastPlaybackManager.attachSession(it) }
+            .also { session ->
+                addSession(session)
+                PodcastPlaybackManager.attachSession(session)
+            }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val result = super.onStartCommand(intent, flags, startId)
+        mediaLibrarySession?.let { session ->
+            if (!isSessionAdded(session)) {
+                addSession(session)
+            }
+            if (intent?.action == ACTION_START_PLAYBACK &&
+                (session.player.playWhenReady || session.player.isPlaying)
+            ) {
+                onUpdateNotification(session, true)
+            }
+        }
+        return result
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
@@ -1206,6 +1475,9 @@ class PodcastPlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         mediaLibrarySession?.let { session ->
             PodcastPlaybackManager.detachSession(session)
+            if (isSessionAdded(session)) {
+                removeSession(session)
+            }
             session.release()
         }
         mediaLibrarySession = null
@@ -1259,6 +1531,21 @@ class PodcastPlaybackService : MediaLibraryService() {
             .setMediaId(id)
             .setMediaMetadata(meta)
             .build()
+    }
+
+    private suspend fun loadRemoteRecentEpisodes(forceRefresh: Boolean): List<PodcastEpisodeEntity> {
+        if (!forceRefresh && PodcastPlaybackManager.isRemoteRecentCacheFresh()) {
+            return PodcastPlaybackManager.getCachedRemoteRecentEpisodes()
+        }
+        val db = PodcastDatabase.getInstance(applicationContext)
+        val fresh = runCatching {
+            PodcastRepository.fetchLatestEpisodesAcrossSubscriptions(db, limit = 10)
+        }.getOrDefault(emptyList())
+        if (fresh.isNotEmpty()) {
+            PodcastPlaybackManager.cacheRemoteRecentEpisodes(fresh)
+            return fresh
+        }
+        return emptyList()
     }
 
     private fun ensureNotificationChannel() {

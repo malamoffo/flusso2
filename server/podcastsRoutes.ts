@@ -123,12 +123,11 @@ function mapAppleItem(item: any): NormalizedPodcastResult | null {
   };
 }
 
-async function searchApplePodcasts(
-  query: string,
+async function fetchAppleSearchUrl(
+  url: string,
   fetchVerifiedExternal: ExternalFetcher,
   signal: AbortSignal
 ): Promise<NormalizedPodcastResult[]> {
-  const url = `https://itunes.apple.com/search?media=podcast&entity=podcast&country=IT&limit=25&term=${encodeURIComponent(query)}`;
   const res = await fetchVerifiedExternal(
     url,
     {
@@ -146,6 +145,27 @@ async function searchApplePodcasts(
     if (mapped) out.push(mapped);
   }
   return out;
+}
+
+async function searchApplePodcasts(
+  query: string,
+  fetchVerifiedExternal: ExternalFetcher,
+  signal: AbortSignal,
+  includeGlobal = false
+): Promise<NormalizedPodcastResult[]> {
+  const encoded = encodeURIComponent(query);
+  const itUrl = `https://itunes.apple.com/search?media=podcast&entity=podcast&country=IT&limit=25&term=${encoded}`;
+  if (!includeGlobal) {
+    return fetchAppleSearchUrl(itUrl, fetchVerifiedExternal, signal);
+  }
+  const globalUrl = `https://itunes.apple.com/search?media=podcast&entity=podcast&limit=25&term=${encoded}`;
+  const [itRes, globalRes] = await Promise.allSettled([
+    fetchAppleSearchUrl(itUrl, fetchVerifiedExternal, signal),
+    fetchAppleSearchUrl(globalUrl, fetchVerifiedExternal, signal),
+  ]);
+  const itList = itRes.status === 'fulfilled' ? itRes.value : [];
+  const globalList = globalRes.status === 'fulfilled' ? globalRes.value : [];
+  return mergeAndDedupe([itList, globalList]);
 }
 
 async function searchSpreakerShows(
@@ -198,6 +218,126 @@ async function searchSpreakerShows(
     });
   }
   return out;
+}
+
+async function fetchSpreakerShowById(
+  showId: string,
+  fetchVerifiedExternal: ExternalFetcher,
+  signal: AbortSignal
+): Promise<NormalizedPodcastResult | null> {
+  try {
+    const url = `https://api.spreaker.com/v2/shows/${encodeURIComponent(showId)}`;
+    const res = await fetchVerifiedExternal(
+      url,
+      {
+        Accept: 'application/json',
+        'User-Agent': 'Flusso2/1.2 (Podcast Resolve)',
+      },
+      signal
+    );
+    if (res.status < 200 || res.status >= 300) return null;
+    const data = JSON.parse(res.body);
+    const item = data?.response?.show;
+    const title = typeof item?.title === 'string' ? item.title.trim() : '';
+    if (!item || !title) return null;
+    const explicitRss = typeof item?.rss_url === 'string' ? item.rss_url.trim() : '';
+    const feedUrl =
+      explicitRss && /^https?:\/\//i.test(explicitRss)
+        ? explicitRss
+        : `https://www.spreaker.com/show/${encodeURIComponent(String(showId))}/episodes/feed`;
+    const artwork =
+      typeof item?.image_url === 'string'
+        ? item.image_url
+        : typeof item?.image_original_url === 'string'
+          ? item.image_original_url
+          : undefined;
+    return {
+      id: `spreaker:${showId}`,
+      title,
+      author: typeof item?.author?.fullname === 'string'
+        ? item.author.fullname.trim()
+        : typeof item?.author_name === 'string'
+          ? item.author_name.trim()
+          : '',
+      feedUrl,
+      artworkUrl: artwork && /^https?:\/\//i.test(artwork) ? artwork : undefined,
+      description: typeof item?.description === 'string' ? item.description.trim() : undefined,
+      episodeCount: typeof item?.episodes_count === 'number' ? item.episodes_count : undefined,
+      lastReleaseDate: parseTimestamp(item?.last_episode_at || item?.updated_at),
+      sources: ['spreaker'],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function extractUrlHost(url: string): string {
+  try {
+    return new URL(url.trim()).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+function pickBestDirectoryMatch(
+  params: { title: string; author: string; feedUrl: string },
+  candidates: NormalizedPodcastResult[]
+): NormalizedPodcastResult | null {
+  if (candidates.length === 0) return null;
+  const podFeedKey = params.feedUrl ? normalizeFeedUrlKey(params.feedUrl) : '';
+  const podHost = params.feedUrl ? extractUrlHost(params.feedUrl) : '';
+  const podTitleNorm = normalizeTitleKey(params.title);
+  const podAuthorNorm = normalizeTitleKey(params.author);
+
+  const titleFreq = new Map<string, number>();
+  for (const c of candidates) {
+    const t = normalizeTitleKey(c.title);
+    if (t) titleFreq.set(t, (titleFreq.get(t) || 0) + 1);
+  }
+
+  let bestItem: NormalizedPodcastResult | null = null;
+  let bestScore = 0;
+  for (const cand of candidates) {
+    const candFeedKey = normalizeFeedUrlKey(cand.feedUrl);
+    const candHost = extractUrlHost(cand.feedUrl);
+    const candTitleNorm = normalizeTitleKey(cand.title);
+    const candAuthorNorm = normalizeTitleKey(cand.author || '');
+
+    const exactFeedMatch = Boolean(podFeedKey && candFeedKey === podFeedKey);
+    const exactTitleMatch = Boolean(podTitleNorm && candTitleNorm === podTitleNorm);
+    const compatibleAuthor = Boolean(
+      podAuthorNorm &&
+        candAuthorNorm &&
+        (candAuthorNorm === podAuthorNorm ||
+          candAuthorNorm.includes(podAuthorNorm) ||
+          podAuthorNorm.includes(candAuthorNorm))
+    );
+    const sameHostMatch = Boolean(podHost && candHost === podHost);
+
+    let score = 0;
+    if (exactFeedMatch) score = 1000;
+    else if (exactTitleMatch && compatibleAuthor) score = 600;
+    else if (exactTitleMatch && sameHostMatch) score = 450;
+    else if (
+      exactTitleMatch &&
+      !podAuthorNorm &&
+      podTitleNorm.length >= 6 &&
+      (titleFreq.get(candTitleNorm) || 0) === 1
+    ) {
+      score = 350;
+    }
+
+    if (score <= 0) continue;
+    if (cand.sources.includes('apple')) score += 40;
+    if (exactTitleMatch) score += 20;
+    if (cand.artworkUrl) score += 5;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestItem = cand;
+    }
+  }
+  return bestItem;
 }
 
 function mergeAndDedupe(lists: NormalizedPodcastResult[][]): NormalizedPodcastResult[] {
@@ -438,6 +578,67 @@ export function registerPodcastRoutes(
       });
     } catch (err: any) {
       res.status(502).json({ error: err?.message || 'Podcast search failed' });
+    } finally {
+      clearTimeout(timeout);
+    }
+  });
+
+  app.get('/api/podcasts/resolve', rateLimiter, async (req, res) => {
+    const title = typeof req.query.title === 'string' ? req.query.title.trim().slice(0, 140) : '';
+    const author = typeof req.query.author === 'string' ? req.query.author.trim().slice(0, 100) : '';
+    const feedUrl = typeof req.query.feedUrl === 'string' ? req.query.feedUrl.trim().slice(0, 500) : '';
+    if (!title && !feedUrl) {
+      res.json({ match: null });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 9000);
+
+    try {
+      const spreakerIdMatch = feedUrl.match(/spreaker\.com\/show\/(\d+)/i);
+      const spreakerDirectPromise = spreakerIdMatch?.[1]
+        ? fetchSpreakerShowById(spreakerIdMatch[1], fetchVerifiedExternal, controller.signal)
+        : Promise.resolve(null);
+
+      const candidates: NormalizedPodcastResult[] = [];
+      if (title.length >= 2 && !/^https?:\/\//i.test(title)) {
+        const [appleRes, spreakerRes] = await Promise.allSettled([
+          searchApplePodcasts(title, fetchVerifiedExternal, controller.signal, true),
+          searchSpreakerShows(title, fetchVerifiedExternal, controller.signal),
+        ]);
+        if (appleRes.status === 'fulfilled') candidates.push(...appleRes.value);
+        if (spreakerRes.status === 'fulfilled') candidates.push(...spreakerRes.value);
+      }
+
+      const spreakerDirect = await spreakerDirectPromise;
+      if (spreakerDirect) candidates.push(spreakerDirect);
+
+      let merged = mergeAndDedupe([candidates]);
+      const podFeedKey = feedUrl ? normalizeFeedUrlKey(feedUrl) : '';
+      const hasExactFeed = Boolean(podFeedKey && merged.some((c) => normalizeFeedUrlKey(c.feedUrl) === podFeedKey));
+
+      if (
+        !hasExactFeed &&
+        author.length >= 2 &&
+        author.toLowerCase() !== title.toLowerCase() &&
+        !/^https?:\/\//i.test(author)
+      ) {
+        const [apple2, spreaker2] = await Promise.allSettled([
+          searchApplePodcasts(author, fetchVerifiedExternal, controller.signal, true),
+          searchSpreakerShows(author, fetchVerifiedExternal, controller.signal),
+        ]);
+        merged = mergeAndDedupe([
+          merged,
+          apple2.status === 'fulfilled' ? apple2.value : [],
+          spreaker2.status === 'fulfilled' ? spreaker2.value : [],
+        ]);
+      }
+
+      const match = pickBestDirectoryMatch({ title, author, feedUrl }, merged);
+      res.json({ match });
+    } catch {
+      res.json({ match: null });
     } finally {
       clearTimeout(timeout);
     }

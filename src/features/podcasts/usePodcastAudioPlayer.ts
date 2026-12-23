@@ -106,13 +106,8 @@ export function usePodcastAudioPlayer({
   const maybeTriggerNearCompletion = useCallback(
     (episodeId: string, posSec: number, durSec?: number) => {
       if (completedIdsRef.current.has(episodeId)) return;
-      const effectiveDur =
-        durSec && Number.isFinite(durSec) && durSec > 0
-          ? durSec
-          : activeEpisodeSnapshotRef.current?.id === episodeId
-            ? activeEpisodeSnapshotRef.current.durationSec
-            : undefined;
-      if (isEpisodeNearlyCompleted(posSec, effectiveDur)) {
+      if (!durSec || !Number.isFinite(durSec) || durSec <= 0) return;
+      if (isEpisodeNearlyCompleted(posSec, durSec)) {
         completedIdsRef.current.add(episodeId);
         onCompleteAndRemove(episodeId);
       }
@@ -177,11 +172,6 @@ export function usePodcastAudioPlayer({
       const id = loadedEpisodeIdRef.current;
       if (id) {
         persistPosition(id, audio.currentTime, true);
-        const dur =
-          Number.isFinite(audio.duration) && audio.duration > 0
-            ? audio.duration
-            : clockSnapshotRef.current.duration;
-        maybeTriggerNearCompletion(id, audio.currentTime, dur);
       }
     };
 
@@ -375,14 +365,11 @@ export function usePodcastAudioPlayer({
         updateClock(clamped, undefined);
         const id = loadedEpisodeIdRef.current;
         persistPosition(id, clamped, true);
-        if (audio.paused) {
-          maybeTriggerNearCompletion(id, clamped, maxDur);
-        }
       } catch {
         pendingSeekRef.current = clamped;
       }
     },
-    [loadAndPlay, maybeTriggerNearCompletion, persistPosition, updateClock]
+    [loadAndPlay, persistPosition, updateClock]
   );
 
   const skipBy = useCallback(
@@ -455,8 +442,20 @@ export function usePodcastAudioPlayer({
           ? [{ src: activeEpisode.artworkUrl, sizes: '512x512', type: 'image/jpeg' }]
           : [],
       });
-      ms.setActionHandler('play', () => togglePlayPause());
-      ms.setActionHandler('pause', () => togglePlayPause());
+      ms.setActionHandler('play', () => {
+        const audio = audioRef.current;
+        if (audio && loadedEpisodeIdRef.current) {
+          audio.play().catch(() => {
+            setError('Impossibile avviare la riproduzione.');
+          });
+        }
+      });
+      ms.setActionHandler('pause', () => {
+        const audio = audioRef.current;
+        if (audio && !audio.paused) {
+          audio.pause();
+        }
+      });
       ms.setActionHandler('seekbackward', () => skipBy(-SKIP_SECONDS));
       ms.setActionHandler('seekforward', () => skipBy(SKIP_SECONDS));
       ms.setActionHandler('seekto', (details) => {
@@ -465,7 +464,7 @@ export function usePodcastAudioPlayer({
     } catch {
       // ignore unsupported MediaSession handlers
     }
-  }, [activeEpisode, seekTo, skipBy, togglePlayPause]);
+  }, [activeEpisode, seekTo, skipBy]);
 
   return useMemo(
     () => ({

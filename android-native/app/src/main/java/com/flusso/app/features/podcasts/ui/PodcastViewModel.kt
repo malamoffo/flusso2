@@ -113,6 +113,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.pruneCompletedAndReadNonFavorites()
             if (repository.hasPodcasts()) {
+                runCatching { repository.syncRssPodcastsWithDirectories() }
                 startRefresh()
             }
         }

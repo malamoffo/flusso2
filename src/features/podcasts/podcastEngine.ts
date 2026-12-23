@@ -447,6 +447,20 @@ export async function fetchRelatedPodcasts(
   return Array.isArray(data?.results) ? (data.results as PodcastSearchResult[]) : [];
 }
 
+export async function resolveRssPodcastFromDirectories(
+  podcast: Podcast,
+  signal?: AbortSignal
+): Promise<PodcastSearchResult | null> {
+  const qs = new URLSearchParams();
+  if (podcast.title) qs.set('title', podcast.title);
+  if (podcast.author) qs.set('author', podcast.author);
+  if (podcast.feedUrl) qs.set('feedUrl', podcast.feedUrl);
+  const res = await fetch(`/api/podcasts/resolve?${qs.toString()}`, { signal });
+  if (!res.ok) return null;
+  const data = await res.json();
+  return (data?.match as PodcastSearchResult | null) || null;
+}
+
 export function parsePodcastOpml(xml: string): { title: string; feedUrl: string; link?: string }[] {
   const parser = new DOMParser();
   const doc = parser.parseFromString(xml, 'application/xml');
@@ -516,11 +530,23 @@ export function parsePodcastRss(
   }
 
   const podcastId = existingPodcast?.id || crypto.randomUUID();
-  const title = getTagText(channel, ['title']) || existingPodcast?.title || 'Podcast';
+  const keepDirectoryMeta =
+    Boolean(existingPodcast?.source && existingPodcast.source !== 'rss' && existingPodcast?.title?.trim());
+  const title =
+    (keepDirectoryMeta ? existingPodcast?.title?.trim() : '') ||
+    getTagText(channel, ['title']) ||
+    existingPodcast?.title ||
+    'Podcast';
   const author =
-    getTagText(channel, ['itunes:author', 'author', 'managingEditor']) || existingPodcast?.author || '';
+    (keepDirectoryMeta ? existingPodcast?.author?.trim() : '') ||
+    getTagText(channel, ['itunes:author', 'author', 'managingEditor']) ||
+    existingPodcast?.author ||
+    '';
   const description = stripHtmlToText(
-    getTagText(channel, ['itunes:summary', 'description', 'subtitle']) || existingPodcast?.description || ''
+    (keepDirectoryMeta ? existingPodcast?.description?.trim() : '') ||
+      getTagText(channel, ['itunes:summary', 'description', 'subtitle']) ||
+      existingPodcast?.description ||
+      ''
   );
   const websiteUrl = getSafeUrl(getTagText(channel, ['link']) || existingPodcast?.websiteUrl || '');
   const freshChannelArt = getItunesImage(channel);
@@ -548,7 +574,7 @@ export function parsePodcastRss(
   const seenIds = new Set<string>();
 
   for (const item of items) {
-    const epTitle = getTagText(item, ['title']);
+    const epTitle = getTagText(item, ['title', 'itunes:title']);
     if (!epTitle) continue;
 
     const enclosure = item.getElementsByTagName('enclosure')[0];
@@ -608,13 +634,15 @@ export function parsePodcastRss(
 export async function fetchPodcastFeed(
   feedUrl: string,
   meta?: Partial<Podcast>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  bypassCache = false
 ): Promise<{ podcast: Podcast; episodes: PodcastEpisode[]; notModified?: boolean; bytesDownloaded?: number }> {
   const res = await proxyFetch(
     feedUrl,
     meta?.etag,
     meta?.lastModified,
-    signal
+    signal,
+    bypassCache
   );
   if (res.notModified) {
     return {

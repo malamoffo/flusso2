@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { getSafeUrl } from '../../services/rssEngine';
 import {
+  fetchPodcastFeed,
   fetchRelatedPodcasts,
   formatDuration,
   formatEpisodeDate,
@@ -97,11 +98,57 @@ export const PodcastInfoModal: React.FC<PodcastInfoModalProps> = ({
   const [imgFailed, setImgFailed] = useState(false);
   const [related, setRelated] = useState<PodcastSearchResult[]>([]);
   const [isLoadingRelated, setIsLoadingRelated] = useState(false);
+  const [remoteEpisodes, setRemoteEpisodes] = useState<PodcastEpisode[]>([]);
+  const [isLoadingRemote, setIsLoadingRemote] = useState(false);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
+  const [remoteReloadKey, setRemoteReloadKey] = useState(0);
 
   useEffect(() => {
     setConfirmDelete(false);
     setImgFailed(false);
   }, [podcast?.id, podcast?.feedUrl]);
+
+  useEffect(() => {
+    if (!podcast || mode !== 'subscribed' || !podcast.feedUrl) {
+      setRemoteEpisodes([]);
+      setIsLoadingRemote(false);
+      setRemoteError(null);
+      return;
+    }
+    const controller = new AbortController();
+    setRemoteEpisodes([]);
+    setRemoteError(null);
+    setIsLoadingRemote(true);
+
+    fetchPodcastFeed(
+      podcast.feedUrl,
+      {
+        ...podcast,
+        etag: undefined,
+        lastModified: undefined,
+      },
+      controller.signal,
+      true
+    )
+      .then((parsed) => {
+        if (controller.signal.aborted) return;
+        const fresh = parsed.episodes
+          .slice()
+          .sort((a, b) => b.pubDate - a.pubDate)
+          .slice(0, 10);
+        setRemoteEpisodes(fresh);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setRemoteEpisodes([]);
+        setRemoteError('Impossibile caricare gli episodi dalla fonte.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setIsLoadingRemote(false);
+      });
+
+    return () => controller.abort();
+  }, [podcast?.id, podcast?.feedUrl, mode, remoteReloadKey]);
 
   useEffect(() => {
     if (!podcast || !podcast.title) {
@@ -132,16 +179,21 @@ export const PodcastInfoModal: React.FC<PodcastInfoModalProps> = ({
     return () => controller.abort();
   }, [podcast?.feedUrl, podcast?.title, podcast?.author]);
 
+  const localEpisodesForPodcast = useMemo(() => {
+    if (!podcast || mode !== 'subscribed') return [];
+    return episodes.filter((ep) => ep.podcastId === podcast.id);
+  }, [podcast, episodes, mode]);
+
   const latestEpisodes = useMemo(() => {
     if (!podcast) return [];
-    const matched = mode === 'discover'
-      ? episodes
-      : episodes.filter((ep) => ep.podcastId === podcast.id);
-    return matched
+    const source = mode === 'subscribed' ? remoteEpisodes : episodes;
+    return source
       .slice()
       .sort((a, b) => b.pubDate - a.pubDate)
       .slice(0, 10);
-  }, [podcast, episodes, mode]);
+  }, [podcast, episodes, remoteEpisodes, mode]);
+
+  const effectiveLoadingEpisodes = mode === 'subscribed' ? isLoadingRemote : isLoadingPreview;
 
   const subscribedKeys = useMemo(
     () => new Set(subscribedPodcasts.map((p) => normUrl(p.feedUrl))),
@@ -295,10 +347,21 @@ export const PodcastInfoModal: React.FC<PodcastInfoModalProps> = ({
                 <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
                   Ultimi 10 episodi ({latestEpisodes.length})
                 </p>
-                {isLoadingPreview && latestEpisodes.length === 0 ? (
+                {effectiveLoadingEpisodes && latestEpisodes.length === 0 ? (
                   <div className="py-4 flex items-center justify-center gap-2 text-xs text-emerald-300/80">
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    Caricamento episodi...
+                    Caricamento episodi dalla fonte...
+                  </div>
+                ) : mode === 'subscribed' && remoteError ? (
+                  <div className="py-3 px-3 rounded-xl border border-red-500/30 bg-red-950/30 flex items-center justify-between gap-2">
+                    <p className="text-xs text-red-300">{remoteError}</p>
+                    <button
+                      type="button"
+                      onClick={() => setRemoteReloadKey((k) => k + 1)}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold uppercase tracking-wider cursor-pointer shrink-0"
+                    >
+                      Riprova
+                    </button>
                   </div>
                 ) : latestEpisodes.length === 0 ? (
                   <p className="text-xs text-gray-500 italic py-2">Nessun episodio disponibile.</p>
@@ -307,13 +370,21 @@ export const PodcastInfoModal: React.FC<PodcastInfoModalProps> = ({
                     {latestEpisodes.map((ep) => {
                       const dur = formatDuration(ep.durationSec);
                       const epUrl = getSafeUrl(ep.episodeUrl || ep.audioUrl);
+                      const localMatch =
+                        mode === 'subscribed'
+                          ? localEpisodesForPodcast.find(
+                              (loc) =>
+                                loc.id === ep.id ||
+                                (ep.audioUrl && loc.audioUrl && loc.audioUrl === ep.audioUrl)
+                            )
+                          : undefined;
                       return (
                         <button
                           key={ep.id}
                           type="button"
                           onClick={() => {
-                            if (mode === 'subscribed' && onSelectEpisode) {
-                              onSelectEpisode(ep);
+                            if (mode === 'subscribed' && localMatch && onSelectEpisode) {
+                              onSelectEpisode(localMatch);
                               onClose();
                             } else if (epUrl) {
                               onOpenWebUrl(epUrl);
@@ -332,15 +403,15 @@ export const PodcastInfoModal: React.FC<PodcastInfoModalProps> = ({
                                 {dur}
                               </span>
                             )}
-                            {mode === 'subscribed' && (
+                            {mode === 'subscribed' && localMatch && (
                               <span
                                 className={`ml-auto px-1.5 py-0.5 rounded-full text-[9px] font-bold uppercase ${
-                                  ep.isRead
+                                  localMatch.isRead
                                     ? 'bg-white/10 text-gray-400'
                                     : 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
                                 }`}
                               >
-                                {ep.isRead ? 'READ' : 'NEW'}
+                                {localMatch.isRead ? 'READ' : 'NEW'}
                               </span>
                             )}
                           </div>
