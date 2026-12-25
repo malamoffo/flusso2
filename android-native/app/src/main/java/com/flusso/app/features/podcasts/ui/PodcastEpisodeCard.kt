@@ -547,7 +547,8 @@ fun PodcastEpisodeCard(
                             onSkip = onSkip,
                             onJumpToChapter = onJumpToChapter,
                             onCycleRate = onCycleRate,
-                            playbackFlow = playbackFlow
+                            playbackFlow = playbackFlow,
+                            isSavedSection = isSavedSection
                         )
                     }
 

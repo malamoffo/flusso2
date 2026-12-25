@@ -512,7 +512,7 @@ export const PodcastEpisodeCard: React.FC<PodcastEpisodeCardProps> = memo(({
                   </div>
 
                   {player && (
-                    <PodcastPlayerPanel episode={episode} player={player} />
+                    <PodcastPlayerPanel episode={episode} player={player} isSavedSection={isSavedSection} />
                   )}
 
                   {sanitizedNotes ? (

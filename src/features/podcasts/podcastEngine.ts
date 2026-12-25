@@ -5,8 +5,62 @@ import { Podcast, PodcastChapter, PodcastEpisode, PodcastSearchResult } from './
 export const STORAGE_PODCASTS_KEY = 'flusso2_podcasts_v1';
 export const STORAGE_PODCAST_EPISODES_KEY = 'flusso2_podcast_episodes_v1';
 export const STORAGE_PODCAST_DISMISSED_KEY = 'flusso2_podcast_dismissed_v1';
+export const STORAGE_PODCAST_RECENT_CACHE_KEY = 'flusso2_podcast_recent_cache_v1';
 
 const MAX_EPISODES_PER_PODCAST = 60;
+const MAX_CACHED_RECENT_PER_PODCAST = 10;
+
+type RecentCacheMap = Record<string, PodcastEpisode[]>;
+
+export function loadPodcastRecentCache(): RecentCacheMap {
+  try {
+    const raw = localStorage.getItem(STORAGE_PODCAST_RECENT_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as RecentCacheMap) : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePodcastRecentCache(map: RecentCacheMap): void {
+  try {
+    localStorage.setItem(STORAGE_PODCAST_RECENT_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function getCachedRecentEpisodesForPodcast(podcastId: string): PodcastEpisode[] {
+  if (!podcastId) return [];
+  const map = loadPodcastRecentCache();
+  const list = map[podcastId];
+  if (!Array.isArray(list)) return [];
+  return list
+    .slice()
+    .sort((a, b) => b.pubDate - a.pubDate)
+    .slice(0, MAX_CACHED_RECENT_PER_PODCAST);
+}
+
+export function setCachedRecentEpisodesForPodcast(podcastId: string, episodes: PodcastEpisode[]): void {
+  if (!podcastId || !Array.isArray(episodes) || episodes.length === 0) return;
+  const top = episodes
+    .slice()
+    .sort((a, b) => b.pubDate - a.pubDate)
+    .slice(0, MAX_CACHED_RECENT_PER_PODCAST);
+  const map = loadPodcastRecentCache();
+  map[podcastId] = top;
+  savePodcastRecentCache(map);
+}
+
+export function removePodcastRecentCache(podcastId: string): void {
+  if (!podcastId) return;
+  const map = loadPodcastRecentCache();
+  if (podcastId in map) {
+    delete map[podcastId];
+    savePodcastRecentCache(map);
+  }
+}
 
 export function isEpisodeNearlyCompleted(positionSec?: number, durationSec?: number): boolean {
   if (!durationSec || !Number.isFinite(durationSec) || durationSec <= 0) return false;

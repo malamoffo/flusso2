@@ -13,8 +13,9 @@ import android.widget.RemoteViews
 import com.flusso.app.MainActivity
 import com.flusso.app.R
 import com.flusso.app.data.db.FlussoDatabase
-import com.flusso.app.util.FeedNotificationManager
-import com.flusso.app.worker.BackgroundSyncScheduler
+import com.flusso.app.data.repository.RedditRepository
+import com.flusso.app.data.repository.RssRepository
+import com.flusso.app.ui.model.RedditSort
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -50,11 +51,15 @@ class FlussoLatestWidgetProvider : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         if (intent.action == ACTION_REFRESH) {
-            BackgroundSyncScheduler.runNow(context)
             val pendingResult = goAsync()
             val appContext = context.applicationContext
             CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                 try {
+                    runCatching {
+                        val db = FlussoDatabase.getInstance(appContext)
+                        RssRepository(db).refreshAllFeeds(retentionDays = 3)
+                        RedditRepository(db).refreshAllSubreddits(sort = RedditSort.NEW, retentionDays = 3)
+                    }
                     updateAll(appContext)
                 } finally {
                     pendingResult.finish()
@@ -114,7 +119,7 @@ class FlussoLatestWidgetProvider : AppWidgetProvider() {
                 // Tapping the widget header opens the app on Inbox
                 val openAppIntent = Intent(context, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    putExtra(FeedNotificationManager.EXTRA_OPEN_SECTION, "inbox")
+                    putExtra(MainActivity.EXTRA_OPEN_SECTION, "inbox")
                 }
                 val openAppPending = PendingIntent.getActivity(
                     context,

@@ -3,7 +3,9 @@ import { useDebouncedStorage } from '../../utils/useDebouncedStorage';
 import {
   fetchPodcastFeed,
   isEpisodeNearlyCompleted,
+  removePodcastRecentCache,
   resolveRssPodcastFromDirectories,
+  setCachedRecentEpisodesForPodcast,
   STORAGE_PODCAST_DISMISSED_KEY,
   STORAGE_PODCAST_EPISODES_KEY,
   STORAGE_PODCASTS_KEY,
@@ -287,6 +289,7 @@ export function usePodcastsFeature(searchQuery: string) {
         maxPub > 0 ? { ...parsed.podcast, lastEpisodePubDate: maxPub } : parsed.podcast;
       setPodcasts((prev) => ensureUniquePodcasts([...prev, podcastWithPubDate]));
       if (parsed.episodes.length > 0) {
+        setCachedRecentEpisodesForPodcast(podcastWithPubDate.id, parsed.episodes);
         setEpisodes((prev) => {
           const map = new Map(prev.map((ep) => [ep.id, ep]));
           for (const ep of parsed.episodes) {
@@ -308,6 +311,7 @@ export function usePodcastsFeature(searchQuery: string) {
     if (player.activeEpisode?.podcastId === podcastId) {
       player.stopAndClose();
     }
+    removePodcastRecentCache(podcastId);
     setPodcasts((prev) => prev.filter((p) => p.id !== podcastId));
     setEpisodes((prev) => prev.filter((ep) => ep.podcastId !== podcastId));
     setPodcastFilter((prev) => (prev === podcastId ? 'all' : prev));
@@ -369,6 +373,7 @@ export function usePodcastsFeature(searchQuery: string) {
                   ? { ...res.podcast, lastEpisodePubDate: resolvedLastPub }
                   : res.podcast;
               if (!res.notModified && res.episodes.length > 0) {
+                setCachedRecentEpisodesForPodcast(pod.id, res.episodes);
                 fetchedEpisodes.push(...res.episodes);
               }
             } catch (err: any) {
@@ -492,6 +497,34 @@ export function usePodcastsFeature(searchQuery: string) {
     }
 
     await refreshPodcasts(effectiveList);
+
+    // Refresh latest-10 metadata cache in background for all subscribed podcasts (covers 304 responses too)
+    void (async () => {
+      let cursor = 0;
+      const total = effectiveList.length;
+      const workerCount = Math.min(4, total);
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (cursor < total) {
+            const pod = effectiveList[cursor++];
+            if (!pod?.feedUrl) continue;
+            try {
+              const parsed = await fetchPodcastFeed(
+                pod.feedUrl,
+                { ...pod, etag: undefined, lastModified: undefined },
+                undefined,
+                true
+              );
+              if (parsed.episodes.length > 0) {
+                setCachedRecentEpisodesForPodcast(pod.id, parsed.episodes);
+              }
+            } catch {
+              // preserve existing cache on error
+            }
+          }
+        })
+      );
+    })();
   }, [podcasts, refreshPodcasts]);
 
   const importPodcastsOpml = useCallback(async (

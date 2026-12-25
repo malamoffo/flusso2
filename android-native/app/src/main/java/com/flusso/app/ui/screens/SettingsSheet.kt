@@ -1,10 +1,7 @@
 package com.flusso.app.ui.screens
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -63,7 +60,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -96,12 +92,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import coil3.compose.AsyncImage
 import com.flusso.app.BuildConfig
 import com.flusso.app.data.model.FeedEntity
 import com.flusso.app.data.model.RefreshLogEntity
-import com.flusso.app.data.model.SettingsEntity
 import com.flusso.app.data.model.SubredditEntity
 import com.flusso.app.data.repository.UpdateCheckResult
 import com.flusso.app.ui.model.RefreshProgress
@@ -114,7 +108,7 @@ import java.util.Date
 import java.util.Locale
 
 private enum class SettingsTab {
-    MAIN, GENERAL, SUBSCRIPTIONS, ABOUT
+    MAIN, SUBSCRIPTIONS, ABOUT
 }
 
 private enum class ImportFlowState {
@@ -123,7 +117,6 @@ private enum class ImportFlowState {
 
 @Composable
 fun SettingsSheet(
-    settings: SettingsEntity,
     feeds: List<FeedEntity>,
     subreddits: List<SubredditEntity>,
     articleCountByFeed: Map<String, Int>,
@@ -137,7 +130,6 @@ fun SettingsSheet(
     xmlViewerError: String?,
     statusNotice: String?,
     onDismiss: () -> Unit,
-    onUpdateSettings: ((SettingsEntity) -> SettingsEntity) -> Unit,
     onOpenAddFeed: () -> Unit,
     onOpenAddSubreddit: () -> Unit,
     onUpdateFeed: (String, String, String) -> Unit,
@@ -171,10 +163,6 @@ fun SettingsSheet(
     var importFlow by remember { mutableStateOf(ImportFlowState.NONE) }
     var showExportMenu by remember { mutableStateOf(false) }
     var pendingReplaceImport by remember { mutableStateOf(false) }
-
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { _ -> }
 
     val opmlOpenLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -285,7 +273,6 @@ fun SettingsSheet(
                         selectedFeed != null && showXml -> "Feed XML Code"
                         selectedFeed != null -> "Feed Details"
                         activeTab == SettingsTab.MAIN -> "Settings"
-                        activeTab == SettingsTab.GENERAL -> "General"
                         activeTab == SettingsTab.SUBSCRIPTIONS -> "Subscriptions"
                         else -> "About Flusso2"
                     }
@@ -448,13 +435,6 @@ fun SettingsSheet(
                             }
                         )
                         MainSettingsNavCard(
-                            icon = Icons.Rounded.Tune,
-                            title = "General",
-                            subtitle = "Sincronizzazione automatica in background",
-                            accentColor = accentColor,
-                            onClick = { activeTab = SettingsTab.GENERAL }
-                        )
-                        MainSettingsNavCard(
                             icon = Icons.Rounded.Info,
                             title = "About Flusso2",
                             subtitle = "Versione ${BuildConfig.VERSION_NAME}, aggiornamenti e log",
@@ -462,28 +442,6 @@ fun SettingsSheet(
                             onClick = { activeTab = SettingsTab.ABOUT }
                         )
                     }
-                }
-
-                activeTab == SettingsTab.GENERAL -> {
-                    GeneralSettingsPanel(
-                        settings = settings,
-                        accentColor = accentColor,
-                        onUpdateSettings = { updater ->
-                            onUpdateSettings { current ->
-                                val next = updater(current)
-                                if (next.refreshIntervalMinutes > 0 &&
-                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                    ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.POST_NOTIFICATIONS
-                                    ) != PackageManager.PERMISSION_GRANTED
-                                ) {
-                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                }
-                                next
-                            }
-                        }
-                    )
                 }
 
                 activeTab == SettingsTab.SUBSCRIPTIONS -> {
@@ -939,44 +897,6 @@ private fun MainSettingsNavCard(
             }
         }
         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = Color(0xFF6B7280))
-    }
-}
-
-@Composable
-private fun GeneralSettingsPanel(
-    settings: SettingsEntity,
-    accentColor: Color,
-    onUpdateSettings: ((SettingsEntity) -> SettingsEntity) -> Unit
-) {
-    val intervals = listOf(0 to "Manuale", 60 to "Ogni ora", 120 to "Ogni 2 ore", 240 to "Ogni 4 ore", 720 to "Ogni 12 ore", 1440 to "Ogni 24 ore")
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
-    ) {
-        // Background Sync
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("BACKGROUND SYNC (WORKMANAGER)", color = Color(0xFF9CA3AF), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                intervals.chunked(3).forEach { rowItems ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        rowItems.forEach { (mins, label) ->
-                            ChoiceChipBox(
-                                label = label,
-                                selected = settings.refreshIntervalMinutes == mins,
-                                accentColor = accentColor,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                onUpdateSettings { it.copy(refreshIntervalMinutes = mins) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1480,7 +1400,7 @@ private fun AboutSettingsPanel(
         ) {
             Text("App Information", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             Text(
-                text = "Flusso2 è un lettore RSS & Reddit nativo progettato per velocità, OLED Pure Black e Reader Mode completo con supporto OPML e WorkManager.",
+                text = "Flusso2 è un lettore RSS & Reddit nativo progettato per velocità, OLED Pure Black e Reader Mode completo con supporto OPML.",
                 color = Color(0xFF9CA3AF),
                 fontSize = 13.sp,
                 lineHeight = 19.sp
@@ -1536,34 +1456,6 @@ private fun AboutSettingsPanel(
             Text("GitHub Repository", color = Color.White, fontWeight = FontWeight.Medium)
             Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = Color(0xFF9CA3AF), modifier = Modifier.size(18.dp))
         }
-    }
-}
-
-@Composable
-private fun ChoiceChipBox(
-    label: String,
-    selected: Boolean,
-    accentColor: Color,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) accentColor.copy(alpha = 0.22f) else Color(0xFF1F2937))
-            .border(1.dp, if (selected) accentColor else Color(0xFF374151), RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            color = if (selected) Color.White else Color(0xFF9CA3AF),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 

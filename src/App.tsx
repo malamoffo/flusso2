@@ -73,7 +73,6 @@ const defaultSettings: AppSettings = {
   swipeLeftAction: 'none',
   swipeRightAction: 'none',
   fontSize: 'large',
-  refreshInterval: 0,
   themeColor: '#4F46E5',
   autoCheckUpdates: false,
   theme: 'dark',
@@ -193,7 +192,7 @@ export default function App() {
   const [redditPosts, setRedditPosts] = useState<RedditPost[]>(() =>
     ensureUniqueRedditPosts(loadStored<RedditPost[]>(STORAGE_REDDIT_POSTS_KEY, []))
   );
-  const [settings, setSettings] = useState<AppSettings>(() =>
+  const [settings] = useState<AppSettings>(() =>
     normalizeSettings(loadStored<AppSettings>(STORAGE_SETTINGS_KEY, defaultSettings))
   );
   const [errorLogs, setErrorLogs] = useState<string[]>([]);
@@ -706,7 +705,7 @@ export default function App() {
   }, [podcastsFeature.selectedEpisodeId, filter]);
   // [PODCASTS-MODULE:END]
 
-  const DWELL_READ_MS = 3000;
+  const DWELL_READ_MS = 2000;
   const pendingReadSinceRef = useRef<Map<string, number>>(new Map());
   const readTimeoutRef = useRef<number | null>(null);
   const eligibleForTopPassRef = useRef<Set<string>>(new Set());
@@ -1509,7 +1508,7 @@ export default function App() {
           return;
         }
         const unreadPassedTop: string[] = [];
-        const unreadVisible: string[] = [];
+        const unreadFullyVisible: string[] = [];
         el.querySelectorAll<HTMLElement>('[data-inbox-article-id][data-unread="1"]').forEach((node) => {
           const id = node.dataset.inboxArticleId;
           if (!id || !unreadInboxIdSet.has(id)) return;
@@ -1520,8 +1519,8 @@ export default function App() {
             }
           } else {
             eligibleForTopPassRef.current.add(id);
-            if (r.top < rootRect.bottom - 24) {
-              unreadVisible.push(id);
+            if (r.top >= rootRect.top && r.bottom <= rootRect.bottom) {
+              unreadFullyVisible.push(id);
             }
           }
         });
@@ -1529,10 +1528,39 @@ export default function App() {
         if (unreadPassedTop.length > 0) {
           markArticlesReadNow(unreadPassedTop);
         }
-        syncVisibleReadTimers(unreadVisible);
+        syncVisibleReadTimers(unreadFullyVisible);
       }
     });
   };
+
+  // Start/sync 2-second dwell timer for unread Inbox articles already fully visible
+  // without requiring an initial scroll (and right after a refresh guard settles).
+  useEffect(() => {
+    if (filter !== 'inbox' || isSettingsOpen || isRefreshing || unreadInboxIdSet.size === 0) {
+      return;
+    }
+    const checkFullyVisible = () => {
+      const el = inboxScrollRef.current;
+      if (!el || isRefreshingRef.current || Date.now() < postRefreshGuardUntilRef.current) return;
+      const rootRect = el.getBoundingClientRect();
+      const unreadFullyVisible: string[] = [];
+      el.querySelectorAll<HTMLElement>('[data-inbox-article-id][data-unread="1"]').forEach((node) => {
+        const id = node.dataset.inboxArticleId;
+        if (!id || !unreadInboxIdSet.has(id)) return;
+        const r = node.getBoundingClientRect();
+        if (r.bottom > rootRect.top + 8) {
+          eligibleForTopPassRef.current.add(id);
+        }
+        if (r.top >= rootRect.top && r.bottom <= rootRect.bottom) {
+          unreadFullyVisible.push(id);
+        }
+      });
+      syncVisibleReadTimers(unreadFullyVisible);
+    };
+    const guardRemaining = Math.max(0, postRefreshGuardUntilRef.current - Date.now());
+    const timer = window.setTimeout(checkFullyVisible, guardRemaining + 60);
+    return () => window.clearTimeout(timer);
+  }, [filter, isSettingsOpen, isRefreshing, unreadInboxIdSet, syncVisibleReadTimers]);
 
   // Preload offscreen article, podcast & Reddit post images in background so scrolling feels instant
   useEffect(() => {
@@ -2221,7 +2249,6 @@ export default function App() {
               podcasts={podcastsFeature.podcasts}
               episodes={podcastsFeature.visibleEpisodes}
               isRefreshing={podcastsFeature.isRefreshing}
-              refreshError={podcastsFeature.refreshError}
               selectedEpisodeId={podcastsFeature.selectedEpisodeId}
               autoCollapsedEpisodeId={autoCollapsedPodcastEpId}
               scrollRef={podcastsScrollRef}
@@ -2446,7 +2473,7 @@ export default function App() {
             </motion.button>
           )}
 
-          {((filter === 'inbox' && inboxUnreadOnly) ||
+          {(filter === 'inbox' ||
             /* [PODCASTS-MODULE:BEGIN] */ filter === 'podcasts' || /* [PODCASTS-MODULE:END] */
             filter === 'reddit') && (
             <motion.button
@@ -2681,8 +2708,6 @@ export default function App() {
         <SettingsModal
           isOpen={isSettingsOpen}
           onClose={() => setIsSettingsOpen(false)}
-          settings={settings}
-          onUpdateSettings={setSettings}
           feeds={feeds}
           articles={articles}
           subreddits={subreddits}

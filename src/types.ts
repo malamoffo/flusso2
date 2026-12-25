@@ -85,7 +85,6 @@ export interface AppSettings {
   swipeLeftAction: SwipeAction;
   swipeRightAction: SwipeAction;
   fontSize: 'medium' | 'large';
-  refreshInterval: number;
   themeColor: string;
   autoCheckUpdates: boolean;
   theme: 'dark' | 'light';

@@ -3,6 +3,7 @@ package com.flusso.app.features.podcasts.data
 import android.content.Context
 import androidx.room.withTransaction
 import com.flusso.app.data.network.FlussoHttpClient
+import com.flusso.app.features.podcasts.playback.PodcastArtworkProvider
 import com.flusso.app.features.podcasts.playback.PodcastAudioCache
 import com.flusso.app.features.podcasts.playback.PodcastPlaybackManager
 import com.flusso.app.ui.model.RefreshProgress
@@ -81,6 +82,28 @@ class PodcastRepository(
                 if (filteredEpisodes.isNotEmpty()) {
                     db.episodeDao().insertMissing(filteredEpisodes)
                 }
+                val topRecent = parsed.episodes
+                    .sortedByDescending { it.pubDate }
+                    .take(10)
+                    .map { ep ->
+                        if (ep.artworkUrl.isNullOrBlank() && !resolvedArt.isNullOrBlank()) {
+                            ep.copy(artworkUrl = resolvedArt)
+                        } else ep
+                    }
+                if (topRecent.isNotEmpty()) {
+                    val nowMs = System.currentTimeMillis()
+                    db.recentCacheDao().deleteByPodcastId(entity.id)
+                    db.recentCacheDao().upsertAll(topRecent.map { it.toCachedRecentEntity(nowMs) })
+                }
+            }
+            appContext?.let { ctx ->
+                val urls = buildList {
+                    resolvedArt?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    parsed.episodes.sortedByDescending { it.pubDate }.take(10).forEach { ep ->
+                        ep.artworkUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    }
+                }
+                PodcastArtworkProvider.prefetchArtworks(ctx, urls, pinned = true)
             }
             PodcastPlaybackManager.notifyLibraryChanged()
             entity
@@ -95,8 +118,10 @@ class PodcastRepository(
         }
         db.withTransaction {
             db.episodeDao().deleteByPodcastId(podcastId)
+            db.recentCacheDao().deleteByPodcastId(podcastId)
             db.podcastDao().deleteById(podcastId)
         }
+        syncPinnedArtworks()
         PodcastPlaybackManager.notifyLibraryChanged()
     }
 
@@ -236,6 +261,19 @@ class PodcastRepository(
                                         )
                                     }
                                 }
+                                val topRecent = parsed.episodes
+                                    .sortedByDescending { it.pubDate }
+                                    .take(10)
+                                    .map { ep ->
+                                        if (ep.artworkUrl.isNullOrBlank() && !parsed.podcast.artworkUrl.isNullOrBlank()) {
+                                            ep.copy(artworkUrl = parsed.podcast.artworkUrl)
+                                        } else ep
+                                    }
+                                if (topRecent.isNotEmpty()) {
+                                    val nowMs = System.currentTimeMillis()
+                                    db.recentCacheDao().deleteByPodcastId(pod.id)
+                                    db.recentCacheDao().upsertAll(topRecent.map { it.toCachedRecentEntity(nowMs) })
+                                }
                             }
                             null
                         } catch (e: Exception) {
@@ -261,6 +299,11 @@ class PodcastRepository(
                 }
             }.awaitAll()
         }
+        val cachedRecents = getCachedRecentEpisodesAcrossSubscriptions(db, limit = 10)
+        if (cachedRecents.isNotEmpty()) {
+            PodcastPlaybackManager.cacheRemoteRecentEpisodes(cachedRecents)
+        }
+        syncPinnedArtworks()
         PodcastPlaybackManager.notifyLibraryChanged()
         errors.lastOrNull { !it.isNullOrBlank() }
     }
@@ -276,6 +319,16 @@ class PodcastRepository(
                 isFavorite = nextFav,
                 readAt = System.currentTimeMillis()
             )
+            if (nextFav) {
+                appContext?.let { ctx ->
+                    val fallbackArt = db.podcastDao().getById(current.podcastId)?.artworkUrl
+                    val urls = listOfNotNull(
+                        current.artworkUrl?.takeIf { it.isNotBlank() },
+                        fallbackArt?.takeIf { it.isNotBlank() }
+                    ).distinct()
+                    PodcastArtworkProvider.prefetchArtworks(ctx, urls, pinned = true)
+                }
+            }
         }
         PodcastPlaybackManager.notifyLibraryChanged()
     }
@@ -410,6 +463,39 @@ class PodcastRepository(
         db.dismissedDao().trimToMax(2000)
     }
 
+    suspend fun refreshAllRecentCachesInBackground(limit: Int = 10) = withContext(Dispatchers.IO) {
+        val podcasts = db.podcastDao().getAll()
+        db.recentCacheDao().pruneOrphanedPodcasts()
+        if (podcasts.isEmpty()) return@withContext
+
+        val semaphore = Semaphore(4)
+        coroutineScope {
+            podcasts.map { pod ->
+                async {
+                    semaphore.withPermit {
+                        runCatching {
+                            val fresh = fetchLatestEpisodesFromFeed(pod, limit = limit)
+                            if (fresh.isNotEmpty()) {
+                                savePodcastRecentCache(db, pod.id, fresh, limit = limit)
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+        val latestCached = getCachedRecentEpisodesAcrossSubscriptions(db, limit = limit)
+        if (latestCached.isNotEmpty()) {
+            PodcastPlaybackManager.cacheRemoteRecentEpisodes(latestCached)
+        }
+        syncPinnedArtworks()
+        PodcastPlaybackManager.notifyLibraryChanged()
+    }
+
+    suspend fun syncPinnedArtworks() = withContext(Dispatchers.IO) {
+        val ctx = appContext ?: return@withContext
+        syncPinnedArtworksForDb(db, ctx)
+    }
+
     companion object {
         suspend fun fetchLatestEpisodesFromFeed(
             podcast: PodcastEntity,
@@ -426,6 +512,133 @@ class PodcastRepository(
             parsed.episodes
                 .sortedByDescending { it.pubDate }
                 .take(limit)
+                .map { ep ->
+                    if (ep.artworkUrl.isNullOrBlank() && !podcast.artworkUrl.isNullOrBlank()) {
+                        ep.copy(artworkUrl = podcast.artworkUrl)
+                    } else ep
+                }
+        }
+
+        private suspend fun mergeWithLocalEpisodeState(
+            db: PodcastDatabase,
+            episodes: List<PodcastEpisodeEntity>
+        ): List<PodcastEpisodeEntity> {
+            if (episodes.isEmpty()) return emptyList()
+            val localById = runCatching {
+                db.episodeDao().getAllOnce().associateBy { it.id }
+            }.getOrDefault(emptyMap())
+            return episodes.map { ep ->
+                val local = localById[ep.id]
+                if (local != null) {
+                    ep.copy(
+                        playbackPositionSec = local.playbackPositionSec,
+                        isFavorite = local.isFavorite,
+                        isRead = local.isRead,
+                        readAt = local.readAt,
+                        chaptersJson = local.chaptersJson ?: ep.chaptersJson,
+                        artworkUrl = ep.artworkUrl?.takeIf { it.isNotBlank() } ?: local.artworkUrl
+                    )
+                } else {
+                    ep
+                }
+            }
+        }
+
+        suspend fun savePodcastRecentCache(
+            db: PodcastDatabase,
+            podcastId: String,
+            episodes: List<PodcastEpisodeEntity>,
+            limit: Int = 10
+        ) = withContext(Dispatchers.IO) {
+            val top = episodes
+                .sortedByDescending { it.pubDate }
+                .distinctBy { it.id }
+                .take(limit)
+            if (top.isEmpty()) return@withContext
+            val nowMs = System.currentTimeMillis()
+            db.withTransaction {
+                db.recentCacheDao().deleteByPodcastId(podcastId)
+                db.recentCacheDao().upsertAll(top.map { it.toCachedRecentEntity(nowMs) })
+            }
+        }
+
+        suspend fun getCachedEpisodesForPodcast(
+            db: PodcastDatabase,
+            podcastId: String,
+            limit: Int = 10
+        ): List<PodcastEpisodeEntity> = withContext(Dispatchers.IO) {
+            val cached = db.recentCacheDao().getByPodcast(podcastId, limit).map { it.toEpisodeEntity() }
+            mergeWithLocalEpisodeState(db, cached)
+        }
+
+        suspend fun getCachedRecentEpisodesAcrossSubscriptions(
+            db: PodcastDatabase,
+            limit: Int = 10
+        ): List<PodcastEpisodeEntity> = withContext(Dispatchers.IO) {
+            val cached = db.recentCacheDao().getLatestAcrossAll(limit).map { it.toEpisodeEntity() }
+            mergeWithLocalEpisodeState(db, cached)
+        }
+
+        suspend fun getCachedRecentEpisodeById(
+            db: PodcastDatabase,
+            episodeId: String
+        ): PodcastEpisodeEntity? = withContext(Dispatchers.IO) {
+            val cached = db.recentCacheDao().getById(episodeId)?.toEpisodeEntity() ?: return@withContext null
+            mergeWithLocalEpisodeState(db, listOf(cached)).firstOrNull()
+        }
+
+        /**
+         * Refreshes the latest [limit] episodes metadata cache for a single podcast.
+         * Never clears existing cached rows on failure or empty response.
+         */
+        suspend fun refreshPodcastRecentCache(
+            db: PodcastDatabase,
+            podcast: PodcastEntity,
+            limit: Int = 10,
+            appContext: Context? = null
+        ): List<PodcastEpisodeEntity> = withContext(Dispatchers.IO) {
+            val fresh = fetchLatestEpisodesFromFeed(podcast, limit = limit)
+            if (fresh.isNotEmpty()) {
+                savePodcastRecentCache(db, podcast.id, fresh, limit = limit)
+                val latestAcrossAll = getCachedRecentEpisodesAcrossSubscriptions(db, limit = limit)
+                if (latestAcrossAll.isNotEmpty()) {
+                    PodcastPlaybackManager.cacheRemoteRecentEpisodes(latestAcrossAll)
+                }
+                appContext?.let { ctx ->
+                    val artUrls = buildList {
+                        podcast.artworkUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        fresh.forEach { ep ->
+                            ep.artworkUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        }
+                    }
+                    PodcastArtworkProvider.prefetchArtworks(ctx, artUrls, pinned = true)
+                }
+                PodcastPlaybackManager.notifyLibraryChanged()
+            }
+            mergeWithLocalEpisodeState(db, fresh)
+        }
+
+        suspend fun syncPinnedArtworksForDb(
+            db: PodcastDatabase,
+            context: Context
+        ) = withContext(Dispatchers.IO) {
+            val podcasts = db.podcastDao().getAll()
+            val podcastArtMap = podcasts.associate { it.id to it.artworkUrl }
+            val favorites = db.episodeDao().getFavoriteEpisodes()
+            val recentCacheArt = db.recentCacheDao().getAllArtworkUrls()
+            val activeUrls = LinkedHashSet<String>()
+            podcasts.forEach { pod ->
+                pod.artworkUrl?.takeIf { it.isNotBlank() }?.let { activeUrls.add(it) }
+            }
+            favorites.forEach { ep ->
+                val url = ep.artworkUrl?.takeIf { it.isNotBlank() }
+                    ?: podcastArtMap[ep.podcastId]?.takeIf { it.isNotBlank() }
+                if (!url.isNullOrBlank()) activeUrls.add(url)
+            }
+            recentCacheArt.forEach { url ->
+                if (url.isNotBlank()) activeUrls.add(url)
+            }
+            PodcastArtworkProvider.syncPinnedArtworks(context.applicationContext, activeUrls)
         }
 
         suspend fun fetchLatestEpisodesAcrossSubscriptions(
@@ -436,45 +649,24 @@ class PodcastRepository(
             if (podcasts.isEmpty()) return@withContext emptyList()
 
             val semaphore = Semaphore(4)
-            val allFetched = coroutineScope {
+            val updatedAny = AtomicInteger(0)
+            coroutineScope {
                 podcasts.map { pod ->
                     async {
                         semaphore.withPermit {
                             runCatching {
-                                fetchLatestEpisodesFromFeed(pod, limit = limit)
-                            }.getOrDefault(emptyList())
+                                val fresh = fetchLatestEpisodesFromFeed(pod, limit = limit)
+                                if (fresh.isNotEmpty()) {
+                                    savePodcastRecentCache(db, pod.id, fresh, limit = limit)
+                                    updatedAny.incrementAndGet()
+                                }
+                            }
                         }
                     }
-                }.awaitAll().flatten()
+                }.awaitAll()
             }
-            if (allFetched.isEmpty()) return@withContext emptyList()
-
-            val localById = runCatching {
-                db.episodeDao().getAllOnce().associateBy { it.id }
-            }.getOrDefault(emptyMap())
-            val seen = HashSet<String>()
-            allFetched
-                .asSequence()
-                .filter { !it.audioUrl.isNullOrBlank() }
-                .sortedByDescending { it.pubDate }
-                .filter { ep -> seen.add(ep.id) }
-                .take(limit)
-                .map { remoteEp ->
-                    val local = localById[remoteEp.id]
-                    if (local != null) {
-                        remoteEp.copy(
-                            playbackPositionSec = local.playbackPositionSec,
-                            isFavorite = local.isFavorite,
-                            isRead = local.isRead,
-                            readAt = local.readAt,
-                            chaptersJson = local.chaptersJson ?: remoteEp.chaptersJson,
-                            artworkUrl = remoteEp.artworkUrl ?: local.artworkUrl
-                        )
-                    } else {
-                        remoteEp
-                    }
-                }
-                .toList()
+            if (updatedAny.get() == 0) return@withContext emptyList()
+            getCachedRecentEpisodesAcrossSubscriptions(db, limit = limit)
         }
     }
 }

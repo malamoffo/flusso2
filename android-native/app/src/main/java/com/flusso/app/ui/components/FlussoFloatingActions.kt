@@ -143,7 +143,7 @@ fun FlussoFloatingActions(
             }
         }
 
-        // 3. Mark All Read FAB (shown only in Unread/New views + Reddit)
+        // 3. Mark All Read FAB (shown in Inbox, Podcasts, and Reddit)
         AnimatedVisibility(
             visible = showMarkAllRead,
             enter = fadeIn() + scaleIn(),

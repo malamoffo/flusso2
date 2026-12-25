@@ -17,6 +17,8 @@ import {
   fetchRelatedPodcasts,
   formatDuration,
   formatEpisodeDate,
+  getCachedRecentEpisodesForPodcast,
+  setCachedRecentEpisodesForPodcast,
 } from './podcastEngine';
 import { Podcast, PodcastEpisode, PodcastSearchResult } from './types';
 
@@ -116,9 +118,10 @@ export const PodcastInfoModal: React.FC<PodcastInfoModalProps> = ({
       return;
     }
     const controller = new AbortController();
-    setRemoteEpisodes([]);
+    const cached = getCachedRecentEpisodesForPodcast(podcast.id);
+    setRemoteEpisodes(cached);
     setRemoteError(null);
-    setIsLoadingRemote(true);
+    setIsLoadingRemote(cached.length === 0);
 
     fetchPodcastFeed(
       podcast.feedUrl,
@@ -136,12 +139,15 @@ export const PodcastInfoModal: React.FC<PodcastInfoModalProps> = ({
           .slice()
           .sort((a, b) => b.pubDate - a.pubDate)
           .slice(0, 10);
-        setRemoteEpisodes(fresh);
+        if (fresh.length > 0) {
+          setCachedRecentEpisodesForPodcast(podcast.id, fresh);
+          setRemoteEpisodes(fresh);
+          setRemoteError(null);
+        }
       })
       .catch(() => {
         if (controller.signal.aborted) return;
-        setRemoteEpisodes([]);
-        setRemoteError('Impossibile caricare gli episodi dalla fonte.');
+        setRemoteError(cached.length > 0 ? 'offline_cached' : 'Impossibile caricare gli episodi dalla fonte.');
       })
       .finally(() => {
         if (!controller.signal.aborted) setIsLoadingRemote(false);
@@ -344,15 +350,26 @@ export const PodcastInfoModal: React.FC<PodcastInfoModalProps> = ({
               </div>
 
               <div className="pt-2 border-t border-white/10 space-y-2">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
-                  Ultimi 10 episodi ({latestEpisodes.length})
-                </p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                    Ultimi 10 episodi ({latestEpisodes.length})
+                  </p>
+                  {mode === 'subscribed' && remoteError === 'offline_cached' && (
+                    <button
+                      type="button"
+                      onClick={() => setRemoteReloadKey((k) => k + 1)}
+                      className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 text-[9px] font-bold uppercase tracking-wider cursor-pointer shrink-0"
+                    >
+                      Riprova
+                    </button>
+                  )}
+                </div>
                 {effectiveLoadingEpisodes && latestEpisodes.length === 0 ? (
                   <div className="py-4 flex items-center justify-center gap-2 text-xs text-emerald-300/80">
                     <Loader2 className="w-4 h-4 animate-spin" />
                     Caricamento episodi dalla fonte...
                   </div>
-                ) : mode === 'subscribed' && remoteError ? (
+                ) : mode === 'subscribed' && remoteError && remoteError !== 'offline_cached' && latestEpisodes.length === 0 ? (
                   <div className="py-3 px-3 rounded-xl border border-red-500/30 bg-red-950/30 flex items-center justify-between gap-2">
                     <p className="text-xs text-red-300">{remoteError}</p>
                     <button

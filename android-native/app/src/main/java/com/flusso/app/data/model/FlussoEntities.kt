@@ -141,7 +141,7 @@ data class SettingsEntity(
     val swipeLeftAction: SwipeAction = SwipeAction.NONE,
     val swipeRightAction: SwipeAction = SwipeAction.NONE,
     val fontSize: String = "large", // "medium" | "large"
-    val refreshIntervalMinutes: Int = 240,
+    val refreshIntervalMinutes: Int = 0,
     val themeColorHex: String = "#4F46E5",
     val autoCheckUpdates: Boolean = false,
     val themeMode: String = "dark",

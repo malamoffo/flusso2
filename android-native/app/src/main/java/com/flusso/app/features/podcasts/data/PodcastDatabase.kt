@@ -124,6 +124,57 @@ interface DismissedPodcastEpisodeDao {
     suspend fun trimToMax(maxCount: Int = 2000)
 }
 
+@Dao
+interface PodcastRecentCacheDao {
+    @Query("SELECT * FROM podcast_recent_cache WHERE podcastId = :podcastId ORDER BY pubDate DESC LIMIT :limit")
+    suspend fun getByPodcast(podcastId: String, limit: Int = 10): List<CachedPodcastEpisodeEntity>
+
+    @Query(
+        "SELECT * FROM podcast_recent_cache " +
+            "WHERE audioUrl IS NOT NULL AND audioUrl != '' " +
+            "ORDER BY pubDate DESC LIMIT :limit"
+    )
+    suspend fun getLatestAcrossAll(limit: Int = 10): List<CachedPodcastEpisodeEntity>
+
+    @Query("SELECT * FROM podcast_recent_cache WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): CachedPodcastEpisodeEntity?
+
+    @Query(
+        "SELECT COUNT(*) FROM (" +
+            "SELECT id FROM podcast_recent_cache " +
+            "WHERE audioUrl IS NOT NULL AND audioUrl != '' " +
+            "ORDER BY pubDate DESC LIMIT :limit" +
+            ")"
+    )
+    suspend fun countLatestAcrossAll(limit: Int = 10): Int
+
+    @Query("SELECT MIN(cachedAt) FROM podcast_recent_cache")
+    suspend fun getOldestCachedAt(): Long?
+
+    @Query("SELECT MAX(cachedAt) FROM podcast_recent_cache WHERE podcastId = :podcastId")
+    suspend fun getNewestCachedAtForPodcast(podcastId: String): Long?
+
+    @Query("SELECT DISTINCT artworkUrl FROM podcast_recent_cache WHERE artworkUrl IS NOT NULL AND artworkUrl != ''")
+    suspend fun getAllArtworkUrls(): List<String>
+
+    @Query(
+        "SELECT * FROM podcast_recent_cache " +
+            "WHERE audioUrl IS NOT NULL AND audioUrl != '' " +
+            "AND (title LIKE '%' || :query || '%' OR podcastTitle LIKE '%' || :query || '%') " +
+            "ORDER BY pubDate DESC LIMIT 25"
+    )
+    suspend fun searchEpisodes(query: String): List<CachedPodcastEpisodeEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<CachedPodcastEpisodeEntity>)
+
+    @Query("DELETE FROM podcast_recent_cache WHERE podcastId = :podcastId")
+    suspend fun deleteByPodcastId(podcastId: String)
+
+    @Query("DELETE FROM podcast_recent_cache WHERE podcastId NOT IN (SELECT id FROM podcasts)")
+    suspend fun pruneOrphanedPodcasts()
+}
+
 /**
  * Intentionally separate Room database (`flusso_podcasts.db`) so removing the podcast
  * module never affects FlussoDatabase schemas or migrations.
@@ -132,15 +183,17 @@ interface DismissedPodcastEpisodeDao {
     entities = [
         PodcastEntity::class,
         PodcastEpisodeEntity::class,
-        DismissedPodcastEpisodeEntity::class
+        DismissedPodcastEpisodeEntity::class,
+        CachedPodcastEpisodeEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class PodcastDatabase : RoomDatabase() {
     abstract fun podcastDao(): PodcastDao
     abstract fun episodeDao(): PodcastEpisodeDao
     abstract fun dismissedDao(): DismissedPodcastEpisodeDao
+    abstract fun recentCacheDao(): PodcastRecentCacheDao
 
     companion object {
         @Volatile
@@ -182,6 +235,32 @@ abstract class PodcastDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS podcast_recent_cache (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "podcastId TEXT NOT NULL, " +
+                        "podcastTitle TEXT NOT NULL, " +
+                        "title TEXT NOT NULL, " +
+                        "description TEXT NOT NULL, " +
+                        "showNotesHtml TEXT, " +
+                        "pubDate INTEGER NOT NULL, " +
+                        "audioUrl TEXT, " +
+                        "durationSec INTEGER, " +
+                        "artworkUrl TEXT, " +
+                        "episodeUrl TEXT, " +
+                        "episodeNumber INTEGER, " +
+                        "seasonNumber INTEGER, " +
+                        "chaptersUrl TEXT, " +
+                        "cachedAt INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_podcast_recent_cache_podcastId ON podcast_recent_cache (podcastId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_podcast_recent_cache_pubDate ON podcast_recent_cache (pubDate)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_podcast_recent_cache_podcastId_pubDate ON podcast_recent_cache (podcastId, pubDate)")
+            }
+        }
+
         fun getInstance(context: Context): PodcastDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -189,7 +268,13 @@ abstract class PodcastDatabase : RoomDatabase() {
                     PodcastDatabase::class.java,
                     "flusso_podcasts.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6
+                    )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

@@ -41,8 +41,8 @@ import com.flusso.app.features.podcasts.data.PodcastDatabase
 import com.flusso.app.features.podcasts.data.PodcastEpisodeEntity
 import com.flusso.app.features.podcasts.data.PodcastRepository
 import com.flusso.app.features.podcasts.data.isEpisodeNearlyCompleted
+import com.flusso.app.features.podcasts.data.toEpisodeEntity
 import com.flusso.app.features.podcasts.ui.PodcastPlaybackState
-import com.flusso.app.util.FeedNotificationManager
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -51,6 +51,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -61,8 +62,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Collections
 import java.util.LinkedHashMap
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 /**
@@ -409,16 +410,16 @@ object PodcastPlaybackManager {
     }
 
     fun notifyLibraryChanged() {
-        cachedRemoteRecentAtMs = 0L
         val session = librarySession ?: return
         scope.launch {
             runCatching {
                 val ctx = appContext ?: return@launch
                 val db = PodcastDatabase.getInstance(ctx)
-                val favCount = withContext(Dispatchers.IO) {
-                    db.episodeDao().getFavoriteEpisodes().size
+                val (favCount, recentCount) = withContext(Dispatchers.IO) {
+                    val fav = db.episodeDao().getFavoriteEpisodes().size
+                    val rec = db.recentCacheDao().countLatestAcrossAll(10)
+                    fav to rec
                 }
-                val recentCount = cachedRemoteRecentEpisodes.size.takeIf { it > 0 } ?: 10
                 session.notifyChildrenChanged(ROOT_ID, 2, null)
                 session.notifyChildrenChanged(NODE_QUEUE, favCount, null)
                 session.notifyChildrenChanged(NODE_RECENT, recentCount, null)
@@ -613,17 +614,34 @@ object PodcastPlaybackManager {
         fallbackArtworkUrl: String? = null
     ): MediaItem {
         episodeCache[episode.id] = episode
-        val rawArt = episode.artworkUrl?.takeIf { it.startsWith("http", true) }
-            ?: fallbackArtworkUrl?.takeIf { it.startsWith("http", true) }
+        val rawArt = episode.artworkUrl?.takeIf { it.isNotBlank() && it.startsWith("http", true) }
+            ?: fallbackArtworkUrl?.takeIf { it.isNotBlank() && it.startsWith("http", true) }
 
         val contentArtUri = appContext?.let { ctx ->
             PodcastArtworkProvider.getArtworkContentUri(ctx, rawArt)
         } ?: rawArt?.let { Uri.parse(it) }
 
+        val durationSec = episode.durationSec?.takeIf { it > 0 } ?: 0
+        val posSec = episode.playbackPositionSec.coerceAtLeast(0)
+        val completionStatus = when {
+            isEpisodeNearlyCompleted(posSec, episode.durationSec) -> 2 // DESCRIPTION_EXTRAS_VALUE_COMPLETION_STATUS_FULLY_PLAYED
+            posSec > 0 -> 1 // DESCRIPTION_EXTRAS_VALUE_COMPLETION_STATUS_PARTIALLY_PLAYED
+            else -> 0 // DESCRIPTION_EXTRAS_VALUE_COMPLETION_STATUS_NOT_PLAYED
+        }
+        val completionPercentage = if (durationSec > 0 && posSec > 0) {
+            (posSec.toDouble() / durationSec.toDouble()).coerceIn(0.0, 1.0)
+        } else {
+            0.0
+        }
+
         val extras = bundleOf(EXTRA_EPISODE_ID to episode.id).apply {
             if (sourceList != null) putString(EXTRA_SOURCE_LIST, sourceList)
             putBoolean("android.media.browse.CONTENT_STYLE_SUPPORTED", true)
             putInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", 1)
+            putInt("android.media.extra.PLAYBACK_STATUS", completionStatus)
+            if (completionStatus == 1 && completionPercentage > 0.0) {
+                putDouble("android.media.extra.COMPLETION_PERCENTAGE", completionPercentage)
+            }
         }
         val metadata = MediaMetadata.Builder()
             .setTitle(episode.title)
@@ -635,7 +653,7 @@ object PodcastPlaybackManager {
             .setIsBrowsable(false)
             .setIsPlayable(true)
             .setMediaType(MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE)
-            .setDurationMs(episode.durationSec?.takeIf { it > 0 }?.toLong()?.times(1000L))
+            .setDurationMs(durationSec.takeIf { it > 0 }?.toLong()?.times(1000L))
             .setExtras(extras)
             .build()
 
@@ -681,21 +699,33 @@ object PodcastPlaybackManager {
     }
 
     fun syncStateFromExternalLoad(episode: PodcastEpisodeEntity, startPosSec: Int) {
+        val prevId = currentTrackId ?: _state.value.activeEpisodeId
+        if (prevId != null && prevId != episode.id && prevId !in completedIds) {
+            persistCurrentPosition(force = true)
+        }
         episodeCache[episode.id] = episode
         completedIds.remove(episode.id)
+        currentTrackId = episode.id
+        lastTrackPosSec = startPosSec.coerceAtLeast(0)
+        lastTrackDurSec = episode.durationSec ?: 0
         lastPersistedEpisodeId = episode.id
-        lastPersistedSec = startPosSec
+        lastPersistedSec = startPosSec.coerceAtLeast(0)
         _activeEpisode.value = episode
         _state.update {
             it.copy(
                 activeEpisodeId = episode.id,
-                currentPositionSec = startPosSec,
+                currentPositionSec = startPosSec.coerceAtLeast(0),
                 durationSec = episode.durationSec ?: 0,
                 error = null
             )
         }
         saveLastPlayedPrefs(episode.id, startPosSec)
-        appContext?.let { PodcastAudioCache.prefetch(it, episode.audioUrl) }
+        appContext?.let { ctx ->
+            PodcastAudioCache.prefetch(ctx, episode.audioUrl)
+            episode.artworkUrl?.takeIf { it.isNotBlank() }?.let { art ->
+                PodcastArtworkProvider.prefetchArtworks(ctx, listOf(art), pinned = true)
+            }
+        }
     }
 
     private fun saveLastPlayedPrefs(episodeId: String, posSec: Int) {
@@ -937,9 +967,11 @@ class PodcastPlaybackService : MediaLibraryService() {
         const val CHANNEL_ID = "flusso2_podcast_playback"
         const val NOTIFICATION_ID = 2002
         const val ACTION_START_PLAYBACK = "com.flusso.app.action.START_PODCAST_PLAYBACK"
+        private const val STALE_RECENT_CACHE_MS = 5 * 60_000L
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val recentRefreshInFlight = AtomicBoolean(false)
     private var mediaLibrarySession: MediaLibrarySession? = null
 
     private val libraryCallback = object : MediaLibrarySession.Callback {
@@ -1001,7 +1033,10 @@ class PodcastPlaybackService : MediaLibraryService() {
                 .setMediaId(PodcastPlaybackManager.ROOT_ID)
                 .setMediaMetadata(rootMeta)
                 .build()
-            val rootParams = LibraryParams.Builder().setExtras(extras).build()
+            val rootParams = LibraryParams.Builder()
+                .setOffline(true)
+                .setExtras(extras)
+                .build()
             return Futures.immediateFuture(LibraryResult.ofItem(rootItem, rootParams))
         }
 
@@ -1019,24 +1054,38 @@ class PodcastPlaybackService : MediaLibraryService() {
                     val db = PodcastDatabase.getInstance(applicationContext)
                     val dao = db.episodeDao()
                     val podcastArtMap = runCatching {
-                        db.podcastDao().getAll().associate { it.id to it.artworkUrl }
+                        db.podcastDao().getAll().associate { it.id to it.artworkUrl?.takeIf { u -> u.isNotBlank() } }
                     }.getOrDefault(emptyMap())
 
                     val allItems: List<MediaItem> = when (parentId) {
                         PodcastPlaybackManager.ROOT_ID -> {
-                            val favCount = dao.getFavoriteEpisodes().size
-                            val recentCount = PodcastPlaybackManager.getCachedRemoteRecentEpisodes().size
+                            val favorites = dao.getFavoriteEpisodes()
+                            val favCount = favorites.size
+                            val cachedRecents = PodcastRepository.getCachedRecentEpisodesAcrossSubscriptions(db, limit = 10)
+                            val recentCount = cachedRecents.size
                             val recentSubtitle = if (recentCount > 0) "Ultimi $recentCount episodi" else "Ultimi 10 episodi"
+                            val queueArt = favorites.firstOrNull()?.let { ep ->
+                                resolveArtworkUrl(ep, podcastArtMap)
+                            }
+                            val recentArt = cachedRecents.firstOrNull()?.let { ep ->
+                                resolveArtworkUrl(ep, podcastArtMap)
+                            }
+                            val warmUrls = listOfNotNull(queueArt, recentArt)
+                            if (warmUrls.isNotEmpty()) {
+                                PodcastArtworkProvider.prefetchArtworks(applicationContext, warmUrls, pinned = true)
+                            }
                             listOf(
                                 buildFolderItem(
                                     id = PodcastPlaybackManager.NODE_QUEUE,
                                     title = "Coda",
-                                    subtitle = if (favCount == 1) "1 preferito" else "$favCount preferiti"
+                                    subtitle = if (favCount == 1) "1 preferito" else "$favCount preferiti",
+                                    artworkUrl = queueArt
                                 ),
                                 buildFolderItem(
                                     id = PodcastPlaybackManager.NODE_RECENT,
                                     title = "Recenti",
-                                    subtitle = recentSubtitle
+                                    subtitle = recentSubtitle,
+                                    artworkUrl = recentArt
                                 )
                             )
                         }
@@ -1051,8 +1100,8 @@ class PodcastPlaybackService : MediaLibraryService() {
                                     )
                                 )
                             } else {
-                                val artUrls = favorites.mapNotNull { it.artworkUrl ?: podcastArtMap[it.podcastId] }
-                                PodcastArtworkProvider.prefetchArtworks(applicationContext, artUrls)
+                                val artUrls = favorites.mapNotNull { resolveArtworkUrl(it, podcastArtMap) }
+                                PodcastArtworkProvider.prefetchArtworks(applicationContext, artUrls, pinned = true)
 
                                 favorites.map { ep ->
                                     PodcastPlaybackManager.buildPlayableMediaItem(
@@ -1066,7 +1115,7 @@ class PodcastPlaybackService : MediaLibraryService() {
                             }
                         }
                         PodcastPlaybackManager.NODE_RECENT -> {
-                            val recents = loadRemoteRecentEpisodes(forceRefresh = true)
+                            val recents = loadCachedRecentEpisodesAndRefreshIfNeeded(db)
                             if (recents.isEmpty()) {
                                 listOf(
                                     buildEmptyNoticeItem(
@@ -1076,8 +1125,8 @@ class PodcastPlaybackService : MediaLibraryService() {
                                     )
                                 )
                             } else {
-                                val artUrls = recents.mapNotNull { it.artworkUrl ?: podcastArtMap[it.podcastId] }
-                                PodcastArtworkProvider.prefetchArtworks(applicationContext, artUrls)
+                                val artUrls = recents.mapNotNull { resolveArtworkUrl(it, podcastArtMap) }
+                                PodcastArtworkProvider.prefetchArtworks(applicationContext, artUrls, pinned = true)
 
                                 recents.map { ep ->
                                     PodcastPlaybackManager.buildPlayableMediaItem(
@@ -1092,15 +1141,16 @@ class PodcastPlaybackService : MediaLibraryService() {
                         }
                         else -> emptyList()
                     }
-                    val safeSize = pageSize.coerceAtLeast(1)
-                    val from = (page * safeSize).coerceAtMost(allItems.size)
-                    val to = (from + safeSize).coerceAtMost(allItems.size)
-                    val sliced = allItems.subList(from, to)
+                    val sliced = paginateList(allItems, page, pageSize)
                     LibraryResult.ofItemList(ImmutableList.copyOf(sliced), params)
                 }.onSuccess { result ->
                     future.set(result)
                 }.onFailure {
-                    future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
+                    future.set(
+                        LibraryResult.ofError(
+                            SessionError(SessionError.ERROR_UNKNOWN, "Errore caricamento catalogo podcast")
+                        )
+                    )
                 }
             }
             return future
@@ -1114,50 +1164,52 @@ class PodcastPlaybackService : MediaLibraryService() {
             val future = SettableFuture.create<LibraryResult<MediaItem>>()
             serviceScope.launch {
                 runCatching {
-                    val dao = PodcastDatabase.getInstance(applicationContext).episodeDao()
+                    val db = PodcastDatabase.getInstance(applicationContext)
+                    val dao = db.episodeDao()
+                    val podcastArtMap = runCatching {
+                        db.podcastDao().getAll().associate { it.id to it.artworkUrl?.takeIf { u -> u.isNotBlank() } }
+                    }.getOrDefault(emptyMap())
                     when (mediaId) {
                         PodcastPlaybackManager.ROOT_ID -> LibraryResult.ofItem(
                             buildFolderItem(PodcastPlaybackManager.ROOT_ID, "Flusso Podcast", null),
                             null
                         )
                         PodcastPlaybackManager.NODE_QUEUE -> {
-                            val favCount = dao.getFavoriteEpisodes().size
+                            val favorites = dao.getFavoriteEpisodes()
+                            val favCount = favorites.size
+                            val queueArt = favorites.firstOrNull()?.let { resolveArtworkUrl(it, podcastArtMap) }
                             LibraryResult.ofItem(
                                 buildFolderItem(
                                     PodcastPlaybackManager.NODE_QUEUE,
                                     "Coda",
-                                    if (favCount == 1) "1 preferito" else "$favCount preferiti"
+                                    if (favCount == 1) "1 preferito" else "$favCount preferiti",
+                                    artworkUrl = queueArt
                                 ),
                                 null
                             )
                         }
                         PodcastPlaybackManager.NODE_RECENT -> {
-                            val recentCount = PodcastPlaybackManager.getCachedRemoteRecentEpisodes().size
+                            val cachedRecents = PodcastRepository.getCachedRecentEpisodesAcrossSubscriptions(db, limit = 10)
+                            val recentCount = cachedRecents.size
                             val recentSubtitle = if (recentCount > 0) "Ultimi $recentCount episodi" else "Ultimi 10 episodi"
+                            val recentArt = cachedRecents.firstOrNull()?.let { resolveArtworkUrl(it, podcastArtMap) }
                             LibraryResult.ofItem(
                                 buildFolderItem(
                                     PodcastPlaybackManager.NODE_RECENT,
                                     "Recenti",
-                                    recentSubtitle
+                                    recentSubtitle,
+                                    artworkUrl = recentArt
                                 ),
                                 null
                             )
                         }
                         else -> {
                             val (rawId, sourceList) = PodcastPlaybackManager.stripListPrefix(mediaId)
-                            val ep = if (sourceList == PodcastPlaybackManager.NODE_RECENT) {
-                                loadRemoteRecentEpisodes(forceRefresh = false).firstOrNull { it.id == rawId }
-                                    ?: dao.getById(rawId)
-                            } else {
-                                dao.getById(rawId)
-                                    ?: PodcastPlaybackManager.getCachedRemoteRecentEpisodes().firstOrNull { it.id == rawId }
-                            }
+                            val ep = findEpisodeById(db, rawId, preferRecent = sourceList == PodcastPlaybackManager.NODE_RECENT)
                             if (ep == null) {
                                 LibraryResult.ofError(SessionError(SessionError.ERROR_BAD_VALUE, "Episodio non trovato"))
                             } else {
-                                val fallbackArt = runCatching {
-                                    PodcastDatabase.getInstance(applicationContext).podcastDao().getById(ep.podcastId)?.artworkUrl
-                                }.getOrNull()
+                                val fallbackArt = podcastArtMap[ep.podcastId]
                                 val album = when (sourceList) {
                                     PodcastPlaybackManager.NODE_QUEUE -> "Coda"
                                     PodcastPlaybackManager.NODE_RECENT -> "Recenti"
@@ -1194,8 +1246,8 @@ class PodcastPlaybackService : MediaLibraryService() {
             val future = SettableFuture.create<LibraryResult<Void>>()
             serviceScope.launch {
                 val count = runCatching {
-                    val dao = PodcastDatabase.getInstance(applicationContext).episodeDao()
-                    if (query.isBlank()) 0 else dao.searchEpisodes(query.trim()).size
+                    val db = PodcastDatabase.getInstance(applicationContext)
+                    searchEpisodesMerged(db, query).size
                 }.getOrDefault(0)
                 session.notifySearchResultChanged(browser, query, count, params)
                 future.set(LibraryResult.ofVoid(params))
@@ -1214,24 +1266,30 @@ class PodcastPlaybackService : MediaLibraryService() {
             val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
             serviceScope.launch {
                 runCatching {
-                    val dao = PodcastDatabase.getInstance(applicationContext).episodeDao()
-                    val matches = if (query.isBlank()) emptyList() else dao.searchEpisodes(query.trim())
-                    val mapped = matches.filter { !it.audioUrl.isNullOrBlank() }.map { ep ->
+                    val db = PodcastDatabase.getInstance(applicationContext)
+                    val podcastArtMap = runCatching {
+                        db.podcastDao().getAll().associate { it.id to it.artworkUrl?.takeIf { u -> u.isNotBlank() } }
+                    }.getOrDefault(emptyMap())
+                    val matches = searchEpisodesMerged(db, query)
+                    val mapped = matches.map { ep ->
                         PodcastPlaybackManager.buildPlayableMediaItem(
                             episode = ep,
                             mediaId = ep.id,
                             albumTitle = ep.podcastTitle,
-                            sourceList = null
+                            sourceList = null,
+                            fallbackArtworkUrl = podcastArtMap[ep.podcastId]
                         )
                     }
-                    val safeSize = pageSize.coerceAtLeast(1)
-                    val from = (page * safeSize).coerceAtMost(mapped.size)
-                    val to = (from + safeSize).coerceAtMost(mapped.size)
-                    LibraryResult.ofItemList(ImmutableList.copyOf(mapped.subList(from, to)), params)
+                    val sliced = paginateList(mapped, page, pageSize)
+                    LibraryResult.ofItemList(ImmutableList.copyOf(sliced), params)
                 }.onSuccess { result ->
                     future.set(result)
                 }.onFailure {
-                    future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
+                    future.set(
+                        LibraryResult.ofError(
+                            SessionError(SessionError.ERROR_UNKNOWN, "Errore ricerca podcast")
+                        )
+                    )
                 }
             }
             return future
@@ -1249,13 +1307,42 @@ class PodcastPlaybackService : MediaLibraryService() {
                 val db = PodcastDatabase.getInstance(applicationContext)
                 val dao = db.episodeDao()
                 val podcastArtMap = runCatching {
-                    db.podcastDao().getAll().associate { it.id to it.artworkUrl }
+                    db.podcastDao().getAll().associate { it.id to it.artworkUrl?.takeIf { u -> u.isNotBlank() } }
                 }.getOrDefault(emptyMap())
 
-                val first = mediaItems.getOrNull(startIndex.coerceIn(0, (mediaItems.size - 1).coerceAtLeast(0)))
-                    ?: mediaItems.firstOrNull()
+                if (mediaItems.isEmpty()) {
+                    future.set(MediaItemsWithStartPosition(emptyList(), 0, 0L))
+                    return@launch
+                }
 
-                if (first != null && mediaItems.size == 1) {
+                val first = mediaItems.getOrNull(startIndex.coerceIn(0, mediaItems.size - 1))
+                    ?: mediaItems.first()
+
+                // Voice search support ("Riproduci <podcast> su Flusso" via MEDIA_PLAY_FROM_SEARCH)
+                val voiceQuery = first.requestMetadata.searchQuery?.trim()
+                if (!voiceQuery.isNullOrEmpty() && mediaItems.size == 1 && first.mediaId.isBlank()) {
+                    val matches = searchEpisodesMerged(db, voiceQuery)
+                    if (matches.isNotEmpty()) {
+                        val selected = matches.first()
+                        val items = matches.map { ep ->
+                            PodcastPlaybackManager.buildPlayableMediaItem(
+                                episode = ep,
+                                mediaId = ep.id,
+                                albumTitle = ep.podcastTitle,
+                                sourceList = null,
+                                fallbackArtworkUrl = podcastArtMap[ep.podcastId]
+                            )
+                        }
+                        val posMs = selected.playbackPositionSec.toLong().coerceAtLeast(0L) * 1000L
+                        withContext(Dispatchers.Main) {
+                            PodcastPlaybackManager.syncStateFromExternalLoad(selected, (posMs / 1000L).toInt())
+                        }
+                        future.set(MediaItemsWithStartPosition(items, 0, posMs))
+                        return@launch
+                    }
+                }
+
+                if (mediaItems.size == 1) {
                     val (rawId, sourceList) = PodcastPlaybackManager.stripListPrefix(first.mediaId)
                     if (sourceList == PodcastPlaybackManager.NODE_QUEUE ||
                         sourceList == PodcastPlaybackManager.NODE_RECENT
@@ -1263,7 +1350,7 @@ class PodcastPlaybackService : MediaLibraryService() {
                         val list = if (sourceList == PodcastPlaybackManager.NODE_QUEUE) {
                             dao.getFavoriteEpisodes().filter { !it.audioUrl.isNullOrBlank() }
                         } else {
-                            loadRemoteRecentEpisodes(forceRefresh = false).filter { !it.audioUrl.isNullOrBlank() }
+                            loadCachedRecentEpisodesAndRefreshIfNeeded(db).filter { !it.audioUrl.isNullOrBlank() }
                         }
                         if (list.isNotEmpty()) {
                             val idx = list.indexOfFirst { it.id == rawId }.coerceAtLeast(0)
@@ -1300,13 +1387,12 @@ class PodcastPlaybackService : MediaLibraryService() {
                     }
                 }
 
-                // Fallback: resolve requested individual items from DB
+                // Fallback: resolve requested individual items from DB or recent cache
                 val resolvedEpisodes = mutableListOf<PodcastEpisodeEntity>()
                 val resolvedItems = mutableListOf<MediaItem>()
                 for (item in mediaItems) {
                     val (rawId, sourceList) = PodcastPlaybackManager.stripListPrefix(item.mediaId)
-                    val ep = dao.getById(rawId)
-                        ?: PodcastPlaybackManager.getCachedRemoteRecentEpisodes().firstOrNull { it.id == rawId }
+                    val ep = findEpisodeById(db, rawId, preferRecent = sourceList == PodcastPlaybackManager.NODE_RECENT)
                     if (ep != null && !ep.audioUrl.isNullOrBlank()) {
                         resolvedEpisodes.add(ep)
                         resolvedItems.add(
@@ -1346,17 +1432,20 @@ class PodcastPlaybackService : MediaLibraryService() {
         ): ListenableFuture<MutableList<MediaItem>> {
             val future = SettableFuture.create<MutableList<MediaItem>>()
             serviceScope.launch {
-                val dao = PodcastDatabase.getInstance(applicationContext).episodeDao()
+                val db = PodcastDatabase.getInstance(applicationContext)
+                val podcastArtMap = runCatching {
+                    db.podcastDao().getAll().associate { it.id to it.artworkUrl?.takeIf { u -> u.isNotBlank() } }
+                }.getOrDefault(emptyMap())
                 val updated = mediaItems.map { item ->
                     val (rawId, sourceList) = PodcastPlaybackManager.stripListPrefix(item.mediaId)
-                    val ep = dao.getById(rawId)
-                        ?: PodcastPlaybackManager.getCachedRemoteRecentEpisodes().firstOrNull { it.id == rawId }
+                    val ep = findEpisodeById(db, rawId, preferRecent = sourceList == PodcastPlaybackManager.NODE_RECENT)
                     if (ep != null && !ep.audioUrl.isNullOrBlank()) {
                         PodcastPlaybackManager.buildPlayableMediaItem(
                             episode = ep,
                             mediaId = item.mediaId,
                             albumTitle = ep.podcastTitle,
-                            sourceList = sourceList
+                            sourceList = sourceList,
+                            fallbackArtworkUrl = podcastArtMap[ep.podcastId]
                         )
                     } else {
                         item
@@ -1374,27 +1463,44 @@ class PodcastPlaybackService : MediaLibraryService() {
         ): ListenableFuture<MediaItemsWithStartPosition> {
             val future = SettableFuture.create<MediaItemsWithStartPosition>()
             serviceScope.launch {
-                val dao = PodcastDatabase.getInstance(applicationContext).episodeDao()
+                val db = PodcastDatabase.getInstance(applicationContext)
+                val dao = db.episodeDao()
+                val podcastArtMap = runCatching {
+                    db.podcastDao().getAll().associate { it.id to it.artworkUrl?.takeIf { u -> u.isNotBlank() } }
+                }.getOrDefault(emptyMap())
                 val (lastId, savedSec) = PodcastPlaybackManager.getLastPlayedPrefs()
-                val target = (lastId?.let { dao.getById(it) ?: PodcastPlaybackManager.getCachedRemoteRecentEpisodes().firstOrNull { ep -> ep.id == it } }
-                    ?: PodcastPlaybackManager.getCachedRemoteRecentEpisodes().firstOrNull()
-                    ?: dao.getRecentEpisodes(1).firstOrNull())
-                    ?.takeIf { !it.audioUrl.isNullOrBlank() }
+                val lastCandidate = lastId?.let { id ->
+                    findEpisodeById(db, id, preferRecent = false)
+                }?.takeIf { ep ->
+                    !ep.audioUrl.isNullOrBlank() &&
+                        !isEpisodeNearlyCompleted(if (ep.id == lastId && savedSec > 0) savedSec else ep.playbackPositionSec, ep.durationSec)
+                }
+                val target = (lastCandidate
+                    ?: dao.getFavoriteEpisodes().firstOrNull { !it.audioUrl.isNullOrBlank() }
+                    ?: PodcastRepository.getCachedRecentEpisodesAcrossSubscriptions(db, limit = 1).firstOrNull { !it.audioUrl.isNullOrBlank() }
+                    ?: dao.getRecentEpisodes(1).firstOrNull { !it.audioUrl.isNullOrBlank() })
 
                 if (target == null) {
-                    future.set(MediaItemsWithStartPosition(emptyList(), 0, 0L))
+                    future.setException(UnsupportedOperationException("Nessun episodio disponibile da riprendere"))
                     return@launch
                 }
 
                 val resumeSec = if (target.id == lastId && savedSec > 0) savedSec else target.playbackPositionSec
+                val fallbackArt = podcastArtMap[target.podcastId]
+                resolveArtworkUrl(target, podcastArtMap)?.let { artUrl ->
+                    PodcastArtworkProvider.prefetchArtworks(applicationContext, listOf(artUrl), pinned = true)
+                }
                 val item = PodcastPlaybackManager.buildPlayableMediaItem(
                     episode = target,
                     mediaId = target.id,
                     albumTitle = target.podcastTitle,
-                    sourceList = null
+                    sourceList = null,
+                    fallbackArtworkUrl = fallbackArt
                 )
-                withContext(Dispatchers.Main) {
-                    PodcastPlaybackManager.syncStateFromExternalLoad(target, resumeSec.coerceAtLeast(0))
+                if (isForPlayback) {
+                    withContext(Dispatchers.Main) {
+                        PodcastPlaybackManager.syncStateFromExternalLoad(target, resumeSec.coerceAtLeast(0))
+                    }
                 }
                 future.set(
                     MediaItemsWithStartPosition(
@@ -1424,7 +1530,7 @@ class PodcastPlaybackService : MediaLibraryService() {
         val player = PodcastPlaybackManager.ensurePlayer(this)
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(FeedNotificationManager.EXTRA_OPEN_SECTION, "podcasts")
+            putExtra(MainActivity.EXTRA_OPEN_SECTION, "podcasts")
         }
         val sessionActivity = PendingIntent.getActivity(
             this,
@@ -1442,6 +1548,18 @@ class PodcastPlaybackService : MediaLibraryService() {
                 addSession(session)
                 PodcastPlaybackManager.attachSession(session)
             }
+
+        // Warm up memory cache & pinned artworks so Android Auto has covers/recents even on cold start
+        serviceScope.launch {
+            runCatching {
+                val db = PodcastDatabase.getInstance(applicationContext)
+                val cachedRecents = PodcastRepository.getCachedRecentEpisodesAcrossSubscriptions(db, limit = 10)
+                if (cachedRecents.isNotEmpty()) {
+                    PodcastPlaybackManager.cacheRemoteRecentEpisodes(cachedRecents)
+                }
+                PodcastRepository.syncPinnedArtworksForDb(db, applicationContext)
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -1465,7 +1583,11 @@ class PodcastPlaybackService : MediaLibraryService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaLibrarySession?.player
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
+        if (player == null ||
+            !player.playWhenReady ||
+            player.mediaItemCount == 0 ||
+            player.playbackState == Player.STATE_ENDED
+        ) {
             PodcastPlaybackManager.stopAndClose()
             stopSelf()
         }
@@ -1481,6 +1603,7 @@ class PodcastPlaybackService : MediaLibraryService() {
             session.release()
         }
         mediaLibrarySession = null
+        serviceScope.cancel()
         super.onDestroy()
     }
 
@@ -1500,15 +1623,24 @@ class PodcastPlaybackService : MediaLibraryService() {
             .build()
     }
 
-    private fun buildFolderItem(id: String, title: String, subtitle: String?): MediaItem {
+    private fun buildFolderItem(
+        id: String,
+        title: String,
+        subtitle: String?,
+        artworkUrl: String? = null
+    ): MediaItem {
         val extras = Bundle().apply {
             putBoolean("android.media.browse.CONTENT_STYLE_SUPPORTED", true)
             putInt("android.media.browse.CONTENT_STYLE_BROWSABLE_HINT", 1)
             putInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", 1)
         }
+        val contentArtUri = artworkUrl?.takeIf { it.isNotBlank() && it.startsWith("http", true) }?.let { url ->
+            PodcastArtworkProvider.getArtworkContentUri(applicationContext, url)
+        }
         val meta = MediaMetadata.Builder()
             .setTitle(title)
             .setSubtitle(subtitle)
+            .setArtworkUri(contentArtUri)
             .setIsBrowsable(true)
             .setIsPlayable(false)
             .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_PODCASTS)
@@ -1533,11 +1665,83 @@ class PodcastPlaybackService : MediaLibraryService() {
             .build()
     }
 
-    private suspend fun loadRemoteRecentEpisodes(forceRefresh: Boolean): List<PodcastEpisodeEntity> {
-        if (!forceRefresh && PodcastPlaybackManager.isRemoteRecentCacheFresh()) {
-            return PodcastPlaybackManager.getCachedRemoteRecentEpisodes()
+    private fun resolveArtworkUrl(
+        episode: PodcastEpisodeEntity,
+        podcastArtMap: Map<String, String?>
+    ): String? {
+        return episode.artworkUrl?.takeIf { it.isNotBlank() && it.startsWith("http", true) }
+            ?: podcastArtMap[episode.podcastId]?.takeIf { it.isNotBlank() && it.startsWith("http", true) }
+    }
+
+    private fun <T> paginateList(items: List<T>, page: Int, pageSize: Int): List<T> {
+        if (items.isEmpty()) return emptyList()
+        val safePage = page.coerceAtLeast(0).toLong()
+        val safeSize = pageSize.coerceAtLeast(1).toLong()
+        val total = items.size.toLong()
+        val from = (safePage * safeSize).coerceAtMost(total).toInt()
+        val to = (from.toLong() + safeSize).coerceAtMost(total).toInt()
+        return if (from >= to) emptyList() else items.subList(from, to)
+    }
+
+    private suspend fun findEpisodeById(
+        db: PodcastDatabase,
+        rawId: String,
+        preferRecent: Boolean
+    ): PodcastEpisodeEntity? {
+        return if (preferRecent) {
+            PodcastRepository.getCachedRecentEpisodeById(db, rawId)
+                ?: PodcastPlaybackManager.getCachedRemoteRecentEpisodes().firstOrNull { it.id == rawId }
+                ?: db.episodeDao().getById(rawId)
+        } else {
+            db.episodeDao().getById(rawId)
+                ?: PodcastRepository.getCachedRecentEpisodeById(db, rawId)
+                ?: PodcastPlaybackManager.getCachedRemoteRecentEpisodes().firstOrNull { it.id == rawId }
         }
-        val db = PodcastDatabase.getInstance(applicationContext)
+    }
+
+    private suspend fun searchEpisodesMerged(
+        db: PodcastDatabase,
+        rawQuery: String
+    ): List<PodcastEpisodeEntity> {
+        val q = rawQuery.trim()
+        if (q.isEmpty()) return emptyList()
+        val localMatches = db.episodeDao().searchEpisodes(q)
+        val cachedMatches = db.recentCacheDao().searchEpisodes(q).map { it.toEpisodeEntity() }
+        val localById = localMatches.associateBy { it.id }
+        val seen = HashSet<String>()
+        val merged = mutableListOf<PodcastEpisodeEntity>()
+        for (ep in localMatches) {
+            if (!ep.audioUrl.isNullOrBlank() && seen.add(ep.id)) merged.add(ep)
+        }
+        for (ep in cachedMatches) {
+            if (!ep.audioUrl.isNullOrBlank() && seen.add(ep.id)) {
+                merged.add(localById[ep.id] ?: ep)
+            }
+        }
+        merged.sortByDescending { it.pubDate }
+        return merged.take(25)
+    }
+
+    /**
+     * Cache-first loader for Android Auto `Recenti`:
+     * - Returns persistent DB cache immediately so offline opens are never empty.
+     * - Triggers a non-blocking background refresh when cache is stale (> 5 min).
+     * - Only blocks on network if DB cache is completely empty (very first run ever).
+     */
+    private suspend fun loadCachedRecentEpisodesAndRefreshIfNeeded(
+        db: PodcastDatabase
+    ): List<PodcastEpisodeEntity> {
+        val cached = PodcastRepository.getCachedRecentEpisodesAcrossSubscriptions(db, limit = 10)
+        if (cached.isNotEmpty()) {
+            PodcastPlaybackManager.cacheRemoteRecentEpisodes(cached)
+            val oldestAt = runCatching { db.recentCacheDao().getOldestCachedAt() }.getOrNull() ?: 0L
+            val isStale = (System.currentTimeMillis() - oldestAt) > STALE_RECENT_CACHE_MS
+            if (isStale) {
+                triggerBackgroundRecentRefresh()
+            }
+            return cached
+        }
+        // Cold empty cache (first run ever): try fetching once
         val fresh = runCatching {
             PodcastRepository.fetchLatestEpisodesAcrossSubscriptions(db, limit = 10)
         }.getOrDefault(emptyList())
@@ -1546,6 +1750,26 @@ class PodcastPlaybackService : MediaLibraryService() {
             return fresh
         }
         return emptyList()
+    }
+
+    private fun triggerBackgroundRecentRefresh() {
+        if (!recentRefreshInFlight.compareAndSet(false, true)) return
+        serviceScope.launch {
+            try {
+                val db = PodcastDatabase.getInstance(applicationContext)
+                val fresh = runCatching {
+                    PodcastRepository.fetchLatestEpisodesAcrossSubscriptions(db, limit = 10)
+                }.getOrDefault(emptyList())
+                if (fresh.isNotEmpty()) {
+                    PodcastPlaybackManager.cacheRemoteRecentEpisodes(fresh)
+                    PodcastRepository.syncPinnedArtworksForDb(db, applicationContext)
+                    mediaLibrarySession?.notifyChildrenChanged(PodcastPlaybackManager.NODE_RECENT, fresh.size, null)
+                    mediaLibrarySession?.notifyChildrenChanged(PodcastPlaybackManager.ROOT_ID, 2, null)
+                }
+            } finally {
+                recentRefreshInFlight.set(false)
+            }
+        }
     }
 
     private fun ensureNotificationChannel() {

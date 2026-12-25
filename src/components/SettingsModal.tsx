@@ -22,20 +22,17 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
-  Sliders,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import { AppSettings, Article, Feed, Subreddit } from '../types';
+import { Article, Feed, Subreddit } from '../types';
 import { downloadFile, exportOpml, parseOpml } from '../utils/backupEngine';
 import { proxyFetch } from '../services/rssEngine';
 
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
-  settings: AppSettings;
-  onUpdateSettings: (updater: (prev: AppSettings) => AppSettings) => void;
   feeds: Feed[];
   articles: Article[];
   subreddits: Subreddit[];
@@ -55,7 +52,7 @@ interface SettingsModalProps {
   // [PODCASTS-MODULE:END]
 }
 
-type TabType = 'main' | 'general' | 'subscriptions' | 'about';
+type TabType = 'main' | 'subscriptions' | 'about';
 
 const APP_VERSION = '1.1.0';
 
@@ -74,8 +71,6 @@ function isNewerVersion(remote: string, local: string): boolean {
 export function SettingsModal({
   isOpen,
   onClose,
-  settings,
-  onUpdateSettings,
   feeds,
   articles,
   subreddits,
@@ -329,11 +324,9 @@ export function SettingsModal({
                       : 'Feed Details'
                     : activeTab === 'main'
                       ? 'Settings'
-                      : activeTab === 'general'
-                        ? 'General'
-                        : activeTab === 'subscriptions'
-                          ? 'Subscriptions'
-                          : 'About Flusso2'}
+                      : activeTab === 'subscriptions'
+                        ? 'Subscriptions'
+                        : 'About Flusso2'}
                 </h2>
               </div>
               <button
@@ -591,22 +584,6 @@ export function SettingsModal({
                   </button>
 
                   <button
-                    onClick={() => setActiveTab('general')}
-                    className="w-full flex items-center justify-between p-4 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3.5">
-                      <Sliders className="w-5 h-5 text-indigo-400" />
-                      <div className="text-left">
-                        <p className="font-semibold text-sm text-white">General</p>
-                        <p className="text-xs text-gray-400">
-                          Intervallo di aggiornamento automatico
-                        </p>
-                      </div>
-                    </div>
-                    <ChevronRight className="w-5 h-5 text-gray-500" />
-                  </button>
-
-                  <button
                     onClick={() => setActiveTab('about')}
                     className="w-full flex items-center justify-between p-4 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 transition-colors cursor-pointer"
                   >
@@ -619,39 +596,6 @@ export function SettingsModal({
                     </div>
                     <ChevronRight className="w-5 h-5 text-gray-500" />
                   </button>
-                </div>
-              ) : activeTab === 'general' ? (
-                /* General Settings */
-                <div className="space-y-6">
-                  <div>
-                    <label className="block text-xs font-bold uppercase tracking-wider text-gray-400 mb-2.5">
-                      Background Sync
-                    </label>
-                    <div className="grid grid-cols-3 gap-2">
-                      {[
-                        { mins: 0, label: 'Manuale' },
-                        { mins: 60, label: 'Ogni ora' },
-                        { mins: 120, label: 'Ogni 2 ore' },
-                        { mins: 240, label: 'Ogni 4 ore' },
-                        { mins: 720, label: 'Ogni 12 ore' },
-                        { mins: 1440, label: 'Ogni 24 ore' },
-                      ].map(({ mins, label }) => (
-                        <button
-                          key={mins}
-                          onClick={() =>
-                            onUpdateSettings((prev) => ({ ...prev, refreshInterval: mins }))
-                          }
-                          className={`p-2.5 rounded-xl border text-xs font-semibold cursor-pointer transition-all ${
-                            settings.refreshInterval === mins
-                              ? 'bg-indigo-600/25 border-indigo-500 text-white shadow-lg shadow-indigo-500/20'
-                              : 'bg-white/5 border-white/5 text-gray-400 hover:text-white'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
                 </div>
               ) : activeTab === 'subscriptions' ? (
                 /* Subscriptions Tab */

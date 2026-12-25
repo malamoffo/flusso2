@@ -540,7 +540,7 @@ fun MainShellScreen(
 
     // Mark Inbox articles as read immediately once scrolled past the top edge
     // (only for items previously seen at or below the viewport, never newly prepended items),
-    // or after 3 continuous seconds visible on screen per article (sticky in Unread until leaving section).
+    // or after 2 continuous seconds completely visible inside the viewport per article.
     val latestInboxArticles by rememberUpdatedState(uiState.inboxArticles)
     LaunchedEffect(inboxListState, uiState.activeSection, uiState.inboxUnreadOnly, uiState.isRefreshing) {
         if (uiState.activeSection != FlussoSection.INBOX || uiState.isRefreshing) return@LaunchedEffect
@@ -549,18 +549,29 @@ fun MainShellScreen(
         val eligibleForTopPass = HashSet<String>()
         val visibleSinceMs = HashMap<String, Long>()
         var dwellJob: Job? = null
-        val dwellDurationMs = 3000L
+        val dwellDurationMs = 2000L
         snapshotFlow {
             val info = inboxListState.layoutInfo
             val firstIdx = inboxListState.firstVisibleItemIndex
             val firstOffset = inboxListState.firstVisibleItemScrollOffset
-            val lastVisibleIdx = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            Triple(firstIdx, firstOffset, lastVisibleIdx)
-        }.collect { (firstIdx, firstOffset, lastVisibleIdx) ->
+            val viewportStart = info.viewportStartOffset
+            val viewportEnd = info.viewportEndOffset
+            val fullyVisibleIndices = info.visibleItemsInfo
+                .filter { item ->
+                    item.offset >= viewportStart && (item.offset + item.size) <= viewportEnd
+                }
+                .map { it.index }
+            listOf(firstIdx, firstOffset, if (isAutoScrollingToTop) 1 else 0, fullyVisibleIndices)
+        }.collect { snapshot ->
+            val firstIdx = snapshot[0] as Int
+            val firstOffset = snapshot[1] as Int
+            val autoScrolling = (snapshot[2] as Int) == 1
+            @Suppress("UNCHECKED_CAST")
+            val fullyVisibleIndices = snapshot[3] as List<Int>
             val articles = latestInboxArticles
             if (articles.isEmpty()) return@collect
 
-            if (isAutoScrollingToTop) {
+            if (autoScrolling) {
                 dwellJob?.cancel()
                 visibleSinceMs.clear()
                 return@collect
@@ -571,8 +582,7 @@ fun MainShellScreen(
             }
 
             // Record every unread item currently at or below the viewport top edge
-            // so brand-new articles prepended above the scroll anchor (e.g. refresh / background sync)
-            // are never treated as "scrolled past".
+            // so brand-new articles prepended above the scroll anchor are never treated as "scrolled past".
             val safeFirstIdx = firstIdx.coerceIn(0, articles.lastIndex)
             for (i in safeFirstIdx..articles.lastIndex) {
                 val art = articles[i]
@@ -597,53 +607,47 @@ fun MainShellScreen(
                 }
             }
 
-            // Per-article 3-second continuous dwell timer for unread cards currently visible on screen
+            // Per-article 2-second continuous dwell timer for unread cards ENTIRELY on screen
             dwellJob?.cancel()
-            if (userHasScrolled && lastVisibleIdx >= 0) {
-                val nowMs = System.currentTimeMillis()
-                val startIdx = firstIdx.coerceIn(0, articles.lastIndex)
-                val endIdx = lastVisibleIdx.coerceIn(startIdx, articles.lastIndex)
-                val currentlyVisibleUnread = HashSet<String>()
-                for (i in startIdx..endIdx) {
-                    val art = articles[i]
-                    if (!art.isRead && art.id !in markedInSession) {
-                        currentlyVisibleUnread.add(art.id)
-                        visibleSinceMs.putIfAbsent(art.id, nowMs)
-                    }
+            val nowMs = System.currentTimeMillis()
+            val currentlyFullyVisibleUnread = HashSet<String>()
+            for (idx in fullyVisibleIndices) {
+                val art = articles.getOrNull(idx) ?: continue
+                if (!art.isRead && art.id !in markedInSession) {
+                    currentlyFullyVisibleUnread.add(art.id)
+                    visibleSinceMs.putIfAbsent(art.id, nowMs)
                 }
-                visibleSinceMs.keys.retainAll(currentlyVisibleUnread)
+            }
+            visibleSinceMs.keys.retainAll(currentlyFullyVisibleUnread)
 
-                if (visibleSinceMs.isNotEmpty()) {
-                    dwellJob = launch {
-                        while (visibleSinceMs.isNotEmpty()) {
-                            val currentNow = System.currentTimeMillis()
-                            val readyIds = ArrayList<String>()
-                            var nextWaitMs = dwellDurationMs
-                            val iter = visibleSinceMs.entries.iterator()
-                            while (iter.hasNext()) {
-                                val (id, sinceMs) = iter.next()
-                                val elapsed = currentNow - sinceMs
-                                if (elapsed >= dwellDurationMs) {
-                                    if (markedInSession.add(id)) {
-                                        readyIds.add(id)
-                                    }
-                                    iter.remove()
-                                } else {
-                                    val remaining = dwellDurationMs - elapsed
-                                    if (remaining < nextWaitMs) nextWaitMs = remaining
+            if (visibleSinceMs.isNotEmpty()) {
+                dwellJob = launch {
+                    while (visibleSinceMs.isNotEmpty()) {
+                        val currentNow = System.currentTimeMillis()
+                        val readyIds = ArrayList<String>()
+                        var nextWaitMs = dwellDurationMs
+                        val iter = visibleSinceMs.entries.iterator()
+                        while (iter.hasNext()) {
+                            val (id, sinceMs) = iter.next()
+                            val elapsed = currentNow - sinceMs
+                            if (elapsed >= dwellDurationMs) {
+                                if (markedInSession.add(id)) {
+                                    readyIds.add(id)
                                 }
+                                iter.remove()
+                            } else {
+                                val remaining = dwellDurationMs - elapsed
+                                if (remaining < nextWaitMs) nextWaitMs = remaining
                             }
-                            if (readyIds.isNotEmpty()) {
-                                viewModel.markVisibleArticlesAsRead(readyIds)
-                            }
-                            if (visibleSinceMs.isNotEmpty()) {
-                                delay(nextWaitMs.coerceAtLeast(50L))
-                            }
+                        }
+                        if (readyIds.isNotEmpty()) {
+                            viewModel.markVisibleArticlesAsRead(readyIds)
+                        }
+                        if (visibleSinceMs.isNotEmpty()) {
+                            delay(nextWaitMs.coerceAtLeast(50L))
                         }
                     }
                 }
-            } else {
-                visibleSinceMs.clear()
             }
         }
     }
@@ -1154,7 +1158,7 @@ fun MainShellScreen(
                 else -> uiState.isRefreshing
             },
             showMarkAllRead = when (uiState.activeSection) {
-                FlussoSection.INBOX -> uiState.inboxUnreadOnly
+                FlussoSection.INBOX -> true
                 // [PODCASTS-MODULE:BEGIN]
                 FlussoSection.PODCASTS -> true
                 // [PODCASTS-MODULE:END]
@@ -1343,7 +1347,6 @@ fun MainShellScreen(
             exit = fadeOut() + slideOutVertically { it / 8 }
         ) {
             SettingsSheet(
-                settings = uiState.settings,
                 feeds = uiState.feeds,
                 subreddits = uiState.subreddits,
                 articleCountByFeed = uiState.articleCountByFeed,
@@ -1357,7 +1360,6 @@ fun MainShellScreen(
                 xmlViewerError = uiState.xmlViewerError,
                 statusNotice = uiState.statusNotice,
                 onDismiss = viewModel::toggleSettingsOpen,
-                onUpdateSettings = viewModel::updateSettings,
                 onOpenAddFeed = { viewModel.setAddFeedDialogOpen(true) },
                 onOpenAddSubreddit = { viewModel.setAddSubredditDialogOpen(true) },
                 onUpdateFeed = viewModel::updateFeed,

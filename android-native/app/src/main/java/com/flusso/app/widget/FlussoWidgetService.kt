@@ -5,9 +5,9 @@ import android.content.Intent
 import android.view.View
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
+import com.flusso.app.MainActivity
 import com.flusso.app.R
 import com.flusso.app.data.db.FlussoDatabase
-import com.flusso.app.util.FeedNotificationManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import java.time.Instant
@@ -73,7 +73,7 @@ internal fun buildWidgetItemRemoteViews(
     row: WidgetArticleRow
 ): RemoteViews {
     val fillInIntent = Intent().apply {
-        putExtra(FeedNotificationManager.EXTRA_OPEN_ARTICLE_ID, row.id)
+        putExtra(MainActivity.EXTRA_OPEN_ARTICLE_ID, row.id)
     }
 
     return RemoteViews(context.packageName, R.layout.widget_flusso_item).apply {

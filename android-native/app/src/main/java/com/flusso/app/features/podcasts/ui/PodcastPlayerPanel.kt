@@ -66,8 +66,17 @@ fun PodcastPlayerPanel(
     onJumpToChapter: (Int) -> Unit,
     onCycleRate: () -> Unit,
     modifier: Modifier = Modifier,
-    playbackFlow: StateFlow<PodcastPlaybackState>? = null
+    playbackFlow: StateFlow<PodcastPlaybackState>? = null,
+    isSavedSection: Boolean = false
 ) {
+    val panelBg = if (isSavedSection) Color(0xFF1B1407).copy(alpha = 0.90f) else Color(0xFF061D13).copy(alpha = 0.90f)
+    val noAudioBg = if (isSavedSection) Color(0xFF20170A).copy(alpha = 0.65f) else PodcastColors.Bg.copy(alpha = 0.65f)
+    val accentPrimary = if (isSavedSection) FlussoColors.SavedAmber else PodcastColors.Primary
+    val accentLight = if (isSavedSection) FlussoColors.SavedAmberWarm else PodcastColors.Light
+    val accentSoft = if (isSavedSection) Color(0xFFFDE68A) else PodcastColors.Soft
+    val accentEnd = if (isSavedSection) Color(0xFFFACC15) else PodcastColors.Teal
+    val accentOnSolid = if (isSavedSection) Color(0xFF1B1204) else Color(0xFF051A11)
+
     LaunchedEffect(episode.id, episode.chaptersUrl) {
         onEnsureChapters()
     }
@@ -78,8 +87,8 @@ fun PodcastPlayerPanel(
             modifier = modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(PodcastColors.Bg.copy(alpha = 0.65f))
-                .border(1.dp, PodcastColors.Light.copy(alpha = 0.2f), RoundedCornerShape(16.dp))
+                .background(noAudioBg)
+                .border(1.dp, accentLight.copy(alpha = 0.2f), RoundedCornerShape(16.dp))
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -87,12 +96,12 @@ fun PodcastPlayerPanel(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
                 contentDescription = null,
-                tint = PodcastColors.Light.copy(alpha = 0.7f),
+                tint = accentLight.copy(alpha = 0.7f),
                 modifier = Modifier.size(16.dp)
             )
             Text(
                 text = "Nessun flusso audio allegato a questo episodio.",
-                color = PodcastColors.Soft.copy(alpha = 0.8f),
+                color = accentSoft.copy(alpha = 0.8f),
                 fontSize = 12.sp
             )
         }
@@ -136,8 +145,8 @@ fun PodcastPlayerPanel(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xFF061D13).copy(alpha = 0.90f))
-            .border(1.dp, PodcastColors.Light.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+            .background(panelBg)
+            .border(1.dp, accentLight.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -149,12 +158,12 @@ fun PodcastPlayerPanel(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
                     contentDescription = null,
-                    tint = PodcastColors.Light,
+                    tint = accentLight,
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
                     text = chapters[activeChapterIdx].title,
-                    color = PodcastColors.Soft,
+                    color = accentSoft,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
@@ -178,8 +187,8 @@ fun PodcastPlayerPanel(
                 valueRange = 0f..(if (effectiveDuration > 0) effectiveDuration.toFloat() else 1f),
                 enabled = effectiveDuration > 0,
                 colors = SliderDefaults.colors(
-                    thumbColor = PodcastColors.Soft,
-                    activeTrackColor = PodcastColors.Primary,
+                    thumbColor = accentSoft,
+                    activeTrackColor = accentPrimary,
                     inactiveTrackColor = Color.White.copy(alpha = 0.16f)
                 ),
                 modifier = Modifier
@@ -192,7 +201,7 @@ fun PodcastPlayerPanel(
             ) {
                 Text(
                     text = PodcastChaptersService.formatTimecode(displayPosSec),
-                    color = PodcastColors.Soft.copy(alpha = 0.9f),
+                    color = accentSoft.copy(alpha = 0.9f),
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace
                 )
@@ -200,7 +209,7 @@ fun PodcastPlayerPanel(
                     text = if (effectiveDuration > 0) {
                         "-${PodcastChaptersService.formatTimecode(remainingSec)}"
                     } else "--:--",
-                    color = PodcastColors.Soft.copy(alpha = 0.9f),
+                    color = accentSoft.copy(alpha = 0.9f),
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace
                 )
@@ -217,20 +226,20 @@ fun PodcastPlayerPanel(
                     modifier = Modifier
                         .size(42.dp)
                         .clip(CircleShape)
-                        .background(PodcastColors.Primary.copy(alpha = 0.14f))
-                        .border(1.dp, PodcastColors.Light.copy(alpha = 0.30f), CircleShape)
+                        .background(accentPrimary.copy(alpha = 0.14f))
+                        .border(1.dp, accentLight.copy(alpha = 0.30f), CircleShape)
                         .clickable { onSkip(-15) },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Replay,
                         contentDescription = "Indietro di 15 secondi",
-                        tint = PodcastColors.Soft,
+                        tint = accentSoft,
                         modifier = Modifier.size(22.dp)
                     )
                     Text(
                         text = "15",
-                        color = PodcastColors.Soft,
+                        color = accentSoft,
                         fontSize = 8.sp,
                         fontWeight = FontWeight.Black,
                         modifier = Modifier.padding(top = 2.dp)
@@ -243,7 +252,7 @@ fun PodcastPlayerPanel(
                         .clip(CircleShape)
                         .background(
                             Brush.linearGradient(
-                                listOf(PodcastColors.Light, PodcastColors.Teal)
+                                listOf(accentLight, accentEnd)
                             )
                         )
                         .clickable(onClick = onTogglePlay),
@@ -252,7 +261,7 @@ fun PodcastPlayerPanel(
                     when {
                         isCurrent && livePlayback.isBuffering -> {
                             CircularProgressIndicator(
-                                color = Color(0xFF051A11),
+                                color = accentOnSolid,
                                 strokeWidth = 2.5.dp,
                                 modifier = Modifier.size(24.dp)
                             )
@@ -261,7 +270,7 @@ fun PodcastPlayerPanel(
                             Icon(
                                 imageVector = Icons.Rounded.Pause,
                                 contentDescription = "Pausa",
-                                tint = Color(0xFF051A11),
+                                tint = accentOnSolid,
                                 modifier = Modifier.size(30.dp)
                             )
                         }
@@ -269,7 +278,7 @@ fun PodcastPlayerPanel(
                             Icon(
                                 imageVector = Icons.Rounded.PlayArrow,
                                 contentDescription = "Riproduci",
-                                tint = Color(0xFF051A11),
+                                tint = accentOnSolid,
                                 modifier = Modifier.size(32.dp)
                             )
                         }
@@ -280,20 +289,20 @@ fun PodcastPlayerPanel(
                     modifier = Modifier
                         .size(42.dp)
                         .clip(CircleShape)
-                        .background(PodcastColors.Primary.copy(alpha = 0.14f))
-                        .border(1.dp, PodcastColors.Light.copy(alpha = 0.30f), CircleShape)
+                        .background(accentPrimary.copy(alpha = 0.14f))
+                        .border(1.dp, accentLight.copy(alpha = 0.30f), CircleShape)
                         .clickable { onSkip(15) },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
                         contentDescription = "Avanti di 15 secondi",
-                        tint = PodcastColors.Soft,
+                        tint = accentSoft,
                         modifier = Modifier.size(22.dp)
                     )
                     Text(
                         text = "15",
-                        color = PodcastColors.Soft,
+                        color = accentSoft,
                         fontSize = 8.sp,
                         fontWeight = FontWeight.Black,
                         modifier = Modifier.padding(top = 2.dp)
@@ -308,14 +317,14 @@ fun PodcastPlayerPanel(
             }
             Text(
                 text = rateLabel,
-                color = PodcastColors.Soft,
+                color = accentSoft,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .clip(CircleShape)
-                    .background(PodcastColors.Primary.copy(alpha = 0.12f))
-                    .border(1.dp, PodcastColors.Light.copy(alpha = 0.30f), CircleShape)
+                    .background(accentPrimary.copy(alpha = 0.12f))
+                    .border(1.dp, accentLight.copy(alpha = 0.30f), CircleShape)
                     .clickable(onClick = onCycleRate)
                     .padding(horizontal = 9.dp, vertical = 4.dp)
             )
@@ -340,7 +349,7 @@ fun PodcastPlayerPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(1.dp)
-                    .background(PodcastColors.Light.copy(alpha = 0.2f))
+                    .background(accentLight.copy(alpha = 0.2f))
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -349,12 +358,12 @@ fun PodcastPlayerPanel(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
                     contentDescription = null,
-                    tint = PodcastColors.Light,
+                    tint = accentLight,
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
                     text = if (chapters.isNotEmpty()) "CAPITOLI (${chapters.size})" else "CAPITOLI",
-                    color = PodcastColors.Soft,
+                    color = accentSoft,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.8.sp
@@ -362,7 +371,7 @@ fun PodcastPlayerPanel(
                 if (isLoadingChapters) {
                     Spacer(modifier = Modifier.width(4.dp))
                     CircularProgressIndicator(
-                        color = PodcastColors.Light,
+                        color = accentLight,
                         strokeWidth = 1.5.dp,
                         modifier = Modifier.size(12.dp)
                     )
@@ -383,12 +392,12 @@ fun PodcastPlayerPanel(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(
-                                    if (isActive) PodcastColors.Primary.copy(alpha = 0.24f)
+                                    if (isActive) accentPrimary.copy(alpha = 0.24f)
                                     else Color.White.copy(alpha = 0.04f)
                                 )
                                 .border(
                                     1.dp,
-                                    if (isActive) PodcastColors.Light.copy(alpha = 0.55f)
+                                    if (isActive) accentLight.copy(alpha = 0.55f)
                                     else Color.White.copy(alpha = 0.08f),
                                     RoundedCornerShape(12.dp)
                                 )
@@ -399,7 +408,7 @@ fun PodcastPlayerPanel(
                         ) {
                             Text(
                                 text = PodcastChaptersService.formatTimecode(ch.startTimeSec),
-                                color = PodcastColors.Soft,
+                                color = accentSoft,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 fontFamily = FontFamily.Monospace

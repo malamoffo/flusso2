@@ -25,7 +25,6 @@ import com.flusso.app.ui.model.FlussoSection
 import com.flusso.app.ui.model.RedditSort
 import com.flusso.app.ui.model.RefreshProgress
 import com.flusso.app.widget.FlussoLatestWidgetProvider
-import com.flusso.app.worker.BackgroundSyncScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -320,14 +319,9 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         viewModelScope.launch {
-            val saved = db.settingsDao().getSettings() ?: SettingsEntity().also {
-                db.settingsDao().save(it)
+            if (db.settingsDao().getSettings() == null) {
+                db.settingsDao().save(SettingsEntity())
             }
-            BackgroundSyncScheduler.schedule(
-                context = getApplication(),
-                intervalMinutes = saved.refreshIntervalMinutes,
-                replaceExisting = false
-            )
         }
         refreshFeeds()
         refreshReddit(silentIfEmpty = true)
@@ -742,22 +736,11 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    fun triggerBackgroundSyncNow() {
-        BackgroundSyncScheduler.runNow(getApplication())
-    }
-
     fun updateSettings(transform: (SettingsEntity) -> SettingsEntity) {
         viewModelScope.launch {
             val current = normalizeSettings(db.settingsDao().getSettings() ?: SettingsEntity())
             val updated = normalizeSettings(transform(current))
             db.settingsDao().save(updated)
-            if (updated.refreshIntervalMinutes != current.refreshIntervalMinutes) {
-                BackgroundSyncScheduler.schedule(
-                    context = getApplication(),
-                    intervalMinutes = updated.refreshIntervalMinutes,
-                    replaceExisting = true
-                )
-            }
         }
     }
 
@@ -765,6 +748,7 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
         swipeLeftAction = SwipeAction.NONE,
         swipeRightAction = SwipeAction.NONE,
         fontSize = "large",
+        refreshIntervalMinutes = 0,
         themeColorHex = "#4F46E5",
         pureBlack = true,
         articleRetentionDays = 3,

@@ -22,19 +22,13 @@
 }
 -dontwarn coil3.**
 
-# WorkManager: keep workers instantiated via reflection
--keep public class * extends androidx.work.ListenableWorker {
-    public <init>(android.content.Context, androidx.work.WorkerParameters);
-}
-
 # Serialization / TypeConverters: keep enum constant names resolved via Enum.valueOf(...)
 -keepclassmembers enum com.flusso.app.data.model.EvidenzaLevel { *; }
 -keepclassmembers enum com.flusso.app.data.model.SwipeAction { *; }
 
-# AppWidget & BootReceiver entry points
+# AppWidget entry points
 -keep public class com.flusso.app.widget.FlussoLatestWidgetProvider { public <init>(); }
 -keep public class com.flusso.app.widget.FlussoWidgetService { public <init>(); }
--keep public class com.flusso.app.worker.BootReceiver { public <init>(); }
 # [PODCASTS-MODULE:BEGIN]
 -keep public class com.flusso.app.features.podcasts.playback.PodcastPlaybackService { public <init>(); }
 # [PODCASTS-MODULE:END]

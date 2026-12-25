@@ -14,13 +14,18 @@ import { PodcastEpisode, PodcastPlaybackClockSnapshot, PodcastPlayerController }
 interface PodcastPlayerPanelProps {
   episode: PodcastEpisode;
   player: PodcastPlayerController;
+  isSavedSection?: boolean;
 }
 
 const SKIP_SECONDS = 15;
 const FALLBACK_NOOP_UNSUB = () => () => {};
 const FALLBACK_CLOCK: PodcastPlaybackClockSnapshot = { currentTime: 0, duration: 0 };
 
-export const PodcastPlayerPanel: React.FC<PodcastPlayerPanelProps> = ({ episode, player }) => {
+export const PodcastPlayerPanel: React.FC<PodcastPlayerPanelProps> = ({
+  episode,
+  player,
+  isSavedSection = false,
+}) => {
   const isCurrent = player.activeEpisode?.id === episode.id;
   const hasAudio = Boolean(episode.audioUrl);
   const [dragSec, setDragSec] = useState<number | null>(null);
@@ -60,8 +65,18 @@ export const PodcastPlayerPanel: React.FC<PodcastPlayerPanelProps> = ({ episode,
 
   if (!hasAudio) {
     return (
-      <div className="rounded-2xl border border-emerald-400/20 bg-emerald-950/40 px-3.5 py-2.5 text-xs text-emerald-200/75 flex items-center gap-2">
-        <Volume2 className="w-4 h-4 text-emerald-400/70 flex-shrink-0" />
+      <div
+        className={`rounded-2xl border px-3.5 py-2.5 text-xs flex items-center gap-2 ${
+          isSavedSection
+            ? 'border-amber-400/20 bg-amber-950/40 text-amber-200/75'
+            : 'border-emerald-400/20 bg-emerald-950/40 text-emerald-200/75'
+        }`}
+      >
+        <Volume2
+          className={`w-4 h-4 flex-shrink-0 ${
+            isSavedSection ? 'text-amber-400/70' : 'text-emerald-400/70'
+          }`}
+        />
         <span>Nessun flusso audio allegato a questo episodio.</span>
       </div>
     );
@@ -69,13 +84,25 @@ export const PodcastPlayerPanel: React.FC<PodcastPlayerPanelProps> = ({ episode,
 
   return (
     <div
-      className="rounded-2xl border border-emerald-400/35 bg-[#061d13]/85 p-3.5 space-y-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+      className={`rounded-2xl border p-3.5 space-y-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] ${
+        isSavedSection
+          ? 'border-amber-400/35 bg-[#1b1407]/85'
+          : 'border-emerald-400/35 bg-[#061d13]/85'
+      }`}
       onClick={(e) => e.stopPropagation()}
     >
       {/* Active chapter badge if available */}
       {activeChapterIndex >= 0 && chapters[activeChapterIndex] && (
-        <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-300/95 min-w-0">
-          <ListMusic className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
+        <div
+          className={`flex items-center gap-1.5 text-[11px] font-medium min-w-0 ${
+            isSavedSection ? 'text-amber-300/95' : 'text-emerald-300/95'
+          }`}
+        >
+          <ListMusic
+            className={`w-3.5 h-3.5 flex-shrink-0 ${
+              isSavedSection ? 'text-amber-400' : 'text-emerald-400'
+            }`}
+          />
           <span className="truncate">{chapters[activeChapterIndex].title}</span>
         </div>
       )}
@@ -85,7 +112,9 @@ export const PodcastPlayerPanel: React.FC<PodcastPlayerPanelProps> = ({ episode,
         <div className="relative h-5 flex items-center">
           <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-300 transition-[width] duration-100"
+              className={`h-full rounded-full bg-gradient-to-r transition-[width] duration-100 ${
+                isSavedSection ? 'from-amber-500 to-yellow-300' : 'from-emerald-500 to-teal-300'
+              }`}
               style={{ width: `${Math.min(100, Math.max(0, progressPct))}%` }}
             />
           </div>
@@ -123,12 +152,20 @@ export const PodcastPlayerPanel: React.FC<PodcastPlayerPanelProps> = ({ episode,
           />
           {effectiveDuration > 0 && (
             <div
-              className="pointer-events-none w-3.5 h-3.5 rounded-full bg-emerald-300 border-2 border-[#061d13] shadow-[0_0_8px_rgba(16,185,129,0.85)] absolute -translate-x-1/2"
+              className={`pointer-events-none w-3.5 h-3.5 rounded-full border-2 absolute -translate-x-1/2 ${
+                isSavedSection
+                  ? 'bg-amber-300 border-[#1b1407] shadow-[0_0_8px_rgba(245,158,11,0.85)]'
+                  : 'bg-emerald-300 border-[#061d13] shadow-[0_0_8px_rgba(16,185,129,0.85)]'
+              }`}
               style={{ left: `${Math.min(100, Math.max(0, progressPct))}%` }}
             />
           )}
         </div>
-        <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-emerald-200/85">
+        <div
+          className={`flex items-center justify-between text-[11px] font-mono tabular-nums ${
+            isSavedSection ? 'text-amber-200/85' : 'text-emerald-200/85'
+          }`}
+        >
           <span>{formatTimecode(clampedTime)}</span>
           <span>{effectiveDuration > 0 ? `-${formatTimecode(remainingSec)}` : '--:--'}</span>
         </div>
@@ -139,7 +176,11 @@ export const PodcastPlayerPanel: React.FC<PodcastPlayerPanelProps> = ({ episode,
         <button
           type="button"
           onClick={() => player.skipBy(-SKIP_SECONDS, episode)}
-          className="relative w-10 h-10 rounded-full border border-emerald-400/30 bg-emerald-500/12 text-emerald-100 flex items-center justify-center hover:bg-emerald-500/22 active:scale-95 transition-[background-color,transform] cursor-pointer"
+          className={`relative w-10 h-10 rounded-full border flex items-center justify-center active:scale-95 transition-[background-color,transform] cursor-pointer ${
+            isSavedSection
+              ? 'border-amber-400/30 bg-amber-500/12 text-amber-100 hover:bg-amber-500/22'
+              : 'border-emerald-400/30 bg-emerald-500/12 text-emerald-100 hover:bg-emerald-500/22'
+          }`}
           aria-label="Indietro di 15 secondi"
           title="-15s"
         >
@@ -150,7 +191,11 @@ export const PodcastPlayerPanel: React.FC<PodcastPlayerPanelProps> = ({ episode,
         <button
           type="button"
           onClick={() => player.togglePlayEpisode(episode)}
-          className="w-13 h-13 rounded-full bg-gradient-to-br from-emerald-400 to-teal-500 text-[#051a11] shadow-[0_6px_22px_rgba(16,185,129,0.45)] flex items-center justify-center hover:brightness-110 active:scale-95 transition-[filter,transform] cursor-pointer"
+          className={`w-13 h-13 rounded-full bg-gradient-to-br flex items-center justify-center hover:brightness-110 active:scale-95 transition-[filter,transform] cursor-pointer ${
+            isSavedSection
+              ? 'from-amber-400 to-yellow-500 text-[#1b1204] shadow-[0_6px_22px_rgba(245,158,11,0.45)]'
+              : 'from-emerald-400 to-teal-500 text-[#051a11] shadow-[0_6px_22px_rgba(16,185,129,0.45)]'
+          }`}
           aria-label={isCurrent && player.isPlaying ? 'Pausa' : 'Riproduci'}
         >
           {isCurrent && player.isBuffering ? (
@@ -165,7 +210,11 @@ export const PodcastPlayerPanel: React.FC<PodcastPlayerPanelProps> = ({ episode,
         <button
           type="button"
           onClick={() => player.skipBy(SKIP_SECONDS, episode)}
-          className="relative w-10 h-10 rounded-full border border-emerald-400/30 bg-emerald-500/12 text-emerald-100 flex items-center justify-center hover:bg-emerald-500/22 active:scale-95 transition-[background-color,transform] cursor-pointer"
+          className={`relative w-10 h-10 rounded-full border flex items-center justify-center active:scale-95 transition-[background-color,transform] cursor-pointer ${
+            isSavedSection
+              ? 'border-amber-400/30 bg-amber-500/12 text-amber-100 hover:bg-amber-500/22'
+              : 'border-emerald-400/30 bg-emerald-500/12 text-emerald-100 hover:bg-emerald-500/22'
+          }`}
           aria-label="Avanti di 15 secondi"
           title="+15s"
         >
@@ -176,7 +225,11 @@ export const PodcastPlayerPanel: React.FC<PodcastPlayerPanelProps> = ({ episode,
         <button
           type="button"
           onClick={player.cyclePlaybackRate}
-          className="absolute right-0 px-2.5 py-1 rounded-full border border-emerald-400/30 bg-emerald-500/10 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/20 cursor-pointer tabular-nums"
+          className={`absolute right-0 px-2.5 py-1 rounded-full border text-[11px] font-bold cursor-pointer tabular-nums ${
+            isSavedSection
+              ? 'border-amber-400/30 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+              : 'border-emerald-400/30 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
+          }`}
           aria-label="Velocità di riproduzione"
           title="Cambia velocità"
         >
@@ -192,11 +245,25 @@ export const PodcastPlayerPanel: React.FC<PodcastPlayerPanelProps> = ({ episode,
 
       {/* Chapters list */}
       {(isLoadingChapters || chapters.length > 0) && (
-        <div className="pt-2.5 border-t border-emerald-400/20 space-y-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+        <div
+          className={`pt-2.5 border-t space-y-2 ${
+            isSavedSection ? 'border-amber-400/20' : 'border-emerald-400/20'
+          }`}
+        >
+          <div
+            className={`flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider ${
+              isSavedSection ? 'text-amber-300' : 'text-emerald-300'
+            }`}
+          >
             <ListMusic className="w-3.5 h-3.5" />
             <span>Capitoli{chapters.length > 0 ? ` (${chapters.length})` : ''}</span>
-            {isLoadingChapters && <Loader2 className="w-3 h-3 animate-spin ml-1 text-emerald-400" />}
+            {isLoadingChapters && (
+              <Loader2
+                className={`w-3 h-3 animate-spin ml-1 ${
+                  isSavedSection ? 'text-amber-400' : 'text-emerald-400'
+                }`}
+              />
+            )}
           </div>
           {chapters.length > 0 && (
             <div className="max-h-52 overflow-y-auto pr-0.5 space-y-1">
@@ -209,11 +276,19 @@ export const PodcastPlayerPanel: React.FC<PodcastPlayerPanelProps> = ({ episode,
                     onClick={() => player.jumpToChapter(episode, ch.startTime)}
                     className={`w-full text-left px-2.5 py-2 rounded-xl border flex items-center gap-2.5 transition-colors cursor-pointer ${
                       isActiveChapter
-                        ? 'bg-emerald-500/22 border-emerald-400/55 text-white'
-                        : 'bg-white/[0.03] border-white/[0.07] text-gray-200 hover:bg-emerald-500/12 hover:border-emerald-400/30'
+                        ? isSavedSection
+                          ? 'bg-amber-500/22 border-amber-400/55 text-white'
+                          : 'bg-emerald-500/22 border-emerald-400/55 text-white'
+                        : isSavedSection
+                          ? 'bg-white/[0.03] border-white/[0.07] text-gray-200 hover:bg-amber-500/12 hover:border-amber-400/30'
+                          : 'bg-white/[0.03] border-white/[0.07] text-gray-200 hover:bg-emerald-500/12 hover:border-emerald-400/30'
                     }`}
                   >
-                    <span className="font-mono text-[11px] font-semibold tabular-nums text-emerald-300 flex-shrink-0 w-12">
+                    <span
+                      className={`font-mono text-[11px] font-semibold tabular-nums flex-shrink-0 w-12 ${
+                        isSavedSection ? 'text-amber-300' : 'text-emerald-300'
+                      }`}
+                    >
                       {formatTimecode(ch.startTime)}
                     </span>
                     <span className="text-xs font-medium leading-snug truncate flex-1">{ch.title}</span>

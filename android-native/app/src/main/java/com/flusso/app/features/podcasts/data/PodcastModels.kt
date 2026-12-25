@@ -92,6 +92,68 @@ data class DismissedPodcastEpisodeEntity(
     val dismissedAt: Long = System.currentTimeMillis()
 )
 
+@Entity(
+    tableName = "podcast_recent_cache",
+    indices = [
+        Index("podcastId"),
+        Index("pubDate"),
+        Index(value = ["podcastId", "pubDate"])
+    ]
+)
+data class CachedPodcastEpisodeEntity(
+    @PrimaryKey val id: String,
+    val podcastId: String,
+    val podcastTitle: String,
+    val title: String,
+    val description: String = "",
+    val showNotesHtml: String? = null,
+    val pubDate: Long,
+    val audioUrl: String? = null,
+    val durationSec: Int? = null,
+    val artworkUrl: String? = null,
+    val episodeUrl: String? = null,
+    val episodeNumber: Int? = null,
+    val seasonNumber: Int? = null,
+    val chaptersUrl: String? = null,
+    val cachedAt: Long = System.currentTimeMillis()
+)
+
+fun CachedPodcastEpisodeEntity.toEpisodeEntity(): PodcastEpisodeEntity = PodcastEpisodeEntity(
+    id = id,
+    podcastId = podcastId,
+    podcastTitle = podcastTitle,
+    title = title,
+    description = description,
+    showNotesHtml = showNotesHtml,
+    pubDate = pubDate,
+    audioUrl = audioUrl,
+    durationSec = durationSec,
+    artworkUrl = artworkUrl,
+    episodeUrl = episodeUrl,
+    episodeNumber = episodeNumber,
+    seasonNumber = seasonNumber,
+    chaptersUrl = chaptersUrl
+)
+
+fun PodcastEpisodeEntity.toCachedRecentEntity(nowMs: Long = System.currentTimeMillis()): CachedPodcastEpisodeEntity =
+    CachedPodcastEpisodeEntity(
+        id = id,
+        podcastId = podcastId,
+        podcastTitle = podcastTitle,
+        title = title,
+        description = description,
+        showNotesHtml = showNotesHtml,
+        pubDate = pubDate,
+        audioUrl = audioUrl,
+        durationSec = durationSec,
+        artworkUrl = artworkUrl,
+        episodeUrl = episodeUrl,
+        episodeNumber = episodeNumber,
+        seasonNumber = seasonNumber,
+        chaptersUrl = chaptersUrl,
+        cachedAt = nowMs
+    )
+
 fun isEpisodeNearlyCompleted(positionSec: Int, durationSec: Int?): Boolean {
     if (durationSec == null || durationSec <= 0 || positionSec <= 0) return false
     val remaining = durationSec - positionSec

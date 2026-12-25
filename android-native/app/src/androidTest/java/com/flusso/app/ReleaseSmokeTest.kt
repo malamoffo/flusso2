@@ -15,8 +15,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.work.WorkInfo
-import androidx.work.WorkManager
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -33,11 +31,9 @@ import com.flusso.app.data.parser.FeedDiscovery
 import com.flusso.app.data.parser.RssAtomParser
 import com.flusso.app.data.repository.BackupRepository
 import com.flusso.app.data.repository.RedditRepository
-import com.flusso.app.worker.BackgroundSyncScheduler
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -72,7 +68,6 @@ class ReleaseSmokeTest {
     @After
     fun tearDown() {
         runBlocking {
-            BackgroundSyncScheduler.schedule(appContext, 0)
             resetDatabase()
         }
         if (::localImageFile.isInitialized) {
@@ -146,7 +141,6 @@ class ReleaseSmokeTest {
                     swipeLeftAction = SwipeAction.TOGGLE_FAVORITE,
                     swipeRightAction = SwipeAction.NONE,
                     fontSize = "large",
-                    refreshIntervalMinutes = 60,
                     pureBlack = true,
                     redditRetentionDays = 5,
                     articleRetentionDays = 7
@@ -284,15 +278,15 @@ class ReleaseSmokeTest {
         }
         composeRule.onNodeWithText("Reddit Smoke Post R8").assertIsDisplayed()
 
-        // 7. Settings UI + OPML Backup Serialization + WorkManager Verification
+        // 7. Settings UI + OPML Backup Serialization Verification
         composeRule.onNodeWithContentDescription("Settings").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithText("General").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Subscriptions").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("Settings").assertIsDisplayed()
-        composeRule.onNodeWithText("General").performClick()
+        composeRule.onNodeWithText("Subscriptions").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithText("General").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Subscriptions").fetchSemanticsNodes().isNotEmpty()
         }
 
         val backupRepo = BackupRepository(db)
@@ -306,14 +300,6 @@ class ReleaseSmokeTest {
             assertEquals(1, restoredFeeds.size)
             assertEquals("Smoke Feed", restoredFeeds.first().title)
         }
-
-        // Verify WorkManager worker instantiation & scheduling survives R8
-        BackgroundSyncScheduler.schedule(appContext, 30)
-        val infos = WorkManager.getInstance(appContext)
-            .getWorkInfosForUniqueWork("flusso2_periodic_sync")
-            .get()
-        assertFalse("Expected scheduled WorkManager job under R8", infos.isEmpty())
-        assertTrue(infos.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING })
 
         // 8. Verify Non-Destructive Cascade & Favorite Article Preservation under R8
         runBlocking {

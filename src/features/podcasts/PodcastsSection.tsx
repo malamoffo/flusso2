@@ -9,7 +9,6 @@ interface PodcastsSectionProps {
   podcasts: Podcast[];
   episodes: PodcastEpisode[];
   isRefreshing: boolean;
-  refreshError: string | null;
   selectedEpisodeId: string | null;
   scrollRef: React.RefObject<HTMLDivElement | null>;
   onScroll: (e: React.UIEvent<HTMLDivElement>) => void;
@@ -63,7 +62,6 @@ export const PodcastsSection: React.FC<PodcastsSectionProps> = ({
   podcasts,
   episodes,
   isRefreshing,
-  refreshError,
   selectedEpisodeId,
   scrollRef,
   onScroll,
@@ -206,9 +204,7 @@ export const PodcastsSection: React.FC<PodcastsSectionProps> = ({
             <p className="text-sm text-gray-500 leading-relaxed mb-5">
               {podcasts.length === 0
                 ? 'Cerca su Apple Podcasts o Spreaker per seguire i tuoi podcast preferiti.'
-                : refreshError
-                  ? refreshError
-                  : 'Trascina verso il basso o premi aggiorna per cercare nuovi episodi.'}
+                : 'Trascina verso il basso o premi aggiorna per cercare nuovi episodi.'}
             </p>
             {podcasts.length === 0 && (
               <button

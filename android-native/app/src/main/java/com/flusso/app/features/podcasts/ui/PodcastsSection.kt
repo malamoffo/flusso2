@@ -108,10 +108,10 @@ fun PodcastsSection(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = when {
-                                uiState.podcasts.isEmpty() -> "Cerca su Apple Podcasts o Spreaker per seguire i tuoi podcast preferiti."
-                                !uiState.refreshError.isNullOrBlank() -> uiState.refreshError
-                                else -> "Trascina verso il basso o premi aggiorna per cercare nuovi episodi."
+                            text = if (uiState.podcasts.isEmpty()) {
+                                "Cerca su Apple Podcasts o Spreaker per seguire i tuoi podcast preferiti."
+                            } else {
+                                "Trascina verso il basso o premi aggiorna per cercare nuovi episodi."
                             },
                             color = FlussoColors.TextMuted,
                             fontSize = 14.sp,

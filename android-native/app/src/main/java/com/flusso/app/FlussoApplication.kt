@@ -11,10 +11,7 @@ import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.flusso.app.data.db.FlussoDatabase
-import com.flusso.app.data.model.SettingsEntity
 import com.flusso.app.data.network.FlussoHttpClient
-import com.flusso.app.util.FeedNotificationManager
-import com.flusso.app.worker.BackgroundSyncScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,19 +25,7 @@ class FlussoApplication : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
-        FeedNotificationManager.ensureChannel(this)
         clearCachesOnApkUpdate()
-        appScope.launch {
-            runCatching {
-                val settings = FlussoDatabase.getInstance(applicationContext).settingsDao().getSettings()
-                    ?: SettingsEntity()
-                BackgroundSyncScheduler.schedule(
-                    context = applicationContext,
-                    intervalMinutes = settings.refreshIntervalMinutes,
-                    replaceExisting = false
-                )
-            }
-        }
     }
 
     private fun clearCachesOnApkUpdate() {

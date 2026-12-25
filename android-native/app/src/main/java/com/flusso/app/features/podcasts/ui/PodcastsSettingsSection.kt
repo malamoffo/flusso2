@@ -611,25 +611,51 @@ fun PodcastInfoDialog(
         subscribedPodcasts.map { PodcastSearchService.normalizeUrlKey(it.feedUrl) }.toSet()
     }
 
-    LaunchedEffect(podcast.feedUrl, isSubscribedMode, remoteReloadKey) {
+    val appContext = context.applicationContext
+    val db = remember(appContext) {
+        com.flusso.app.features.podcasts.data.PodcastDatabase.getInstance(appContext)
+    }
+
+    LaunchedEffect(podcast.id, podcast.feedUrl, isSubscribedMode, remoteReloadKey) {
         if (!isSubscribedMode || podcast.feedUrl.isBlank()) {
             remoteEpisodes = emptyList()
             isLoadingRemote = false
             remoteError = null
             return@LaunchedEffect
         }
-        remoteEpisodes = emptyList()
         remoteError = null
-        isLoadingRemote = true
+        // 1. Show cached latest-10 episodes immediately (instant + offline-ready)
+        val cached = runCatching {
+            PodcastRepository.getCachedEpisodesForPodcast(db = db, podcastId = podcast.id, limit = 10)
+        }.getOrDefault(emptyList())
+        if (cached.isNotEmpty() && remoteEpisodes.isEmpty()) {
+            remoteEpisodes = cached
+        }
+        isLoadingRemote = remoteEpisodes.isEmpty()
+
+        // 2. Refresh metadata from source in background and persist to cache on success
         val fetchedResult = runCatching {
-            PodcastRepository.fetchLatestEpisodesFromFeed(podcast = podcast, limit = 10)
+            PodcastRepository.refreshPodcastRecentCache(
+                db = db,
+                podcast = podcast,
+                limit = 10,
+                appContext = appContext
+            )
         }
         fetchedResult.onSuccess { eps ->
-            remoteEpisodes = eps
-            remoteError = null
+            if (eps.isNotEmpty()) {
+                remoteEpisodes = eps
+                remoteError = null
+            } else if (remoteEpisodes.isEmpty()) {
+                remoteEpisodes = emptyList()
+            }
         }.onFailure {
-            remoteEpisodes = emptyList()
-            remoteError = "Impossibile caricare gli episodi dalla fonte."
+            if (remoteEpisodes.isEmpty()) {
+                remoteError = "Impossibile caricare gli episodi dalla fonte."
+            } else {
+                // Keep cached episodes visible silently when offline or source fails
+                remoteError = "offline_cached"
+            }
         }
         isLoadingRemote = false
     }
@@ -891,13 +917,33 @@ fun PodcastInfoDialog(
                         .background(Color.White.copy(alpha = 0.08f))
                 )
 
-                Text(
-                    text = "ULTIMI 10 EPISODI (${displayedEpisodes.size})",
-                    color = PodcastColors.Soft,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.7.sp
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "ULTIMI 10 EPISODI (${displayedEpisodes.size})",
+                        color = PodcastColors.Soft,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.7.sp
+                    )
+                    if (isSubscribedMode && remoteError == "offline_cached") {
+                        Text(
+                            text = "RIPROVA",
+                            color = PodcastColors.Soft,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(PodcastColors.Primary.copy(alpha = 0.18f))
+                                .border(1.dp, PodcastColors.Light.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                                .clickable { remoteReloadKey++ }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
 
                 if (effectiveLoadingEpisodes && displayedEpisodes.isEmpty()) {
                     Row(
@@ -919,7 +965,7 @@ fun PodcastInfoDialog(
                             fontSize = 12.sp
                         )
                     }
-                } else if (isSubscribedMode && remoteError != null) {
+                } else if (isSubscribedMode && remoteError != null && remoteError != "offline_cached" && displayedEpisodes.isEmpty()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
