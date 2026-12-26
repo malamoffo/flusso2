@@ -78,9 +78,12 @@ import kotlin.math.abs
  *     - `NODE_RECENT` (`"auto_recent"`): latest 10 published episodes across subscribed shows,
  *       served **cache-first** from `podcast_recent_cache` (offline safe) and refreshed silently
  *       in the background when older than 5 minutes (guarded by an `AtomicBoolean`).
- * - **Artwork URIs**: Every browsable/playable `MediaItem` maps artwork through
+ * - **Artwork URIs**: Every playable episode `MediaItem` maps artwork through
  *   [PodcastArtworkProvider] (`content://com.flusso.app.podcast.artwork/...`) with fallback to
  *   the parent podcast cover. Blank `artworkUrl` values must use `takeIf { it.isNotBlank() }`.
+ *   Do **NOT** set `artworkUri` on root-level browsable tabs (`NODE_QUEUE`, `NODE_RECENT`): Android
+ *   Auto tints tab icons as monochrome alpha masks, so opaque podcast covers render as solid white
+ *   rounded squares above the tab text.
  * - **Progress extras**: Android Auto playback bars use both `android.media.extra.PLAYBACK_STATUS`
  *   and `androidx.media.MediaItem.Extras.COMPLETION_PERCENTAGE` (Double in `0.0..1.0`).
  * - **Voice search & playback resumption**:
@@ -1100,14 +1103,12 @@ class PodcastPlaybackService : MediaLibraryService() {
                                 buildFolderItem(
                                     id = PodcastPlaybackManager.NODE_QUEUE,
                                     title = "Coda",
-                                    subtitle = if (favCount == 1) "1 preferito" else "$favCount preferiti",
-                                    artworkUrl = queueArt
+                                    subtitle = if (favCount == 1) "1 preferito" else "$favCount preferiti"
                                 ),
                                 buildFolderItem(
                                     id = PodcastPlaybackManager.NODE_RECENT,
                                     title = "Recenti",
-                                    subtitle = recentSubtitle,
-                                    artworkUrl = recentArt
+                                    subtitle = recentSubtitle
                                 )
                             )
                         }
@@ -1199,13 +1200,11 @@ class PodcastPlaybackService : MediaLibraryService() {
                         PodcastPlaybackManager.NODE_QUEUE -> {
                             val favorites = dao.getFavoriteEpisodes()
                             val favCount = favorites.size
-                            val queueArt = favorites.firstOrNull()?.let { resolveArtworkUrl(it, podcastArtMap) }
                             LibraryResult.ofItem(
                                 buildFolderItem(
                                     PodcastPlaybackManager.NODE_QUEUE,
                                     "Coda",
-                                    if (favCount == 1) "1 preferito" else "$favCount preferiti",
-                                    artworkUrl = queueArt
+                                    if (favCount == 1) "1 preferito" else "$favCount preferiti"
                                 ),
                                 null
                             )
@@ -1214,13 +1213,11 @@ class PodcastPlaybackService : MediaLibraryService() {
                             val cachedRecents = PodcastRepository.getCachedRecentEpisodesAcrossSubscriptions(db, limit = 10)
                             val recentCount = cachedRecents.size
                             val recentSubtitle = if (recentCount > 0) "Ultimi $recentCount episodi" else "Ultimi 10 episodi"
-                            val recentArt = cachedRecents.firstOrNull()?.let { resolveArtworkUrl(it, podcastArtMap) }
                             LibraryResult.ofItem(
                                 buildFolderItem(
                                     PodcastPlaybackManager.NODE_RECENT,
                                     "Recenti",
-                                    recentSubtitle,
-                                    artworkUrl = recentArt
+                                    recentSubtitle
                                 ),
                                 null
                             )
@@ -1662,7 +1659,7 @@ class PodcastPlaybackService : MediaLibraryService() {
         val meta = MediaMetadata.Builder()
             .setTitle(title)
             .setSubtitle(subtitle)
-            .setArtworkUri(contentArtUri)
+            .apply { if (contentArtUri != null) setArtworkUri(contentArtUri) }
             .setIsBrowsable(true)
             .setIsPlayable(false)
             .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_PODCASTS)

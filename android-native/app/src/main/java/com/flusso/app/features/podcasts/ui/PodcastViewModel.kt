@@ -129,9 +129,13 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
                     runCatching { repository.syncPinnedArtworks() }
                 }
                 runCatching { repository.syncRssPodcastsWithDirectories() }
-                startRefresh()
+                startRefresh(isManual = false)
+                // Wait for refreshAll() to populate caches before checking if any podcast is still missing rows
                 launch {
-                    runCatching { repository.refreshAllRecentCachesInBackground(limit = 10) }
+                    refreshJob?.join()
+                    runCatching {
+                        repository.refreshAllRecentCachesInBackground(limit = 10, onlyMissing = true)
+                    }
                 }
             }
         }
@@ -347,7 +351,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun startRefresh() {
+    private fun startRefresh(isManual: Boolean) {
         if (inputs.value.isRefreshing) return
         refreshJob = viewModelScope.launch {
             try {
@@ -361,7 +365,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
                         bytesDownloaded = 0L
                     )
                 )
-                val err = repository.refreshAll { p ->
+                val err = repository.refreshAll(isManual = isManual) { p ->
                     inputs.value = inputs.value.copy(refreshProgress = p)
                 }
                 inputs.value = inputs.value.copy(refreshError = err)
@@ -380,7 +384,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             if (!repository.hasPodcasts()) return@launch
-            startRefresh()
+            startRefresh(isManual = true)
         }
     }
 

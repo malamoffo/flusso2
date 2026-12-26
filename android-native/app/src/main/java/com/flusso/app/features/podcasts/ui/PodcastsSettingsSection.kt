@@ -654,7 +654,8 @@ fun PodcastInfoDialog(
                 db = db,
                 podcast = podcast,
                 limit = 10,
-                appContext = appContext
+                appContext = appContext,
+                force = remoteReloadKey > 0
             )
         }
         fetchedResult.onSuccess { eps ->

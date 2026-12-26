@@ -237,23 +237,36 @@ export async function proxyFetch(
   etag?: string,
   lastModified?: string,
   signal?: AbortSignal,
-  bypassCache = false
+  bypassCache = false,
+  streamOpts?: { sincePubDateMs?: number; maxItems?: number }
 ): Promise<{ body: string; bytes: number; etag?: string; lastModified?: string; notModified?: boolean }> {
   const headers: Record<string, string> = {};
   if (etag) headers['X-If-None-Match'] = etag;
   if (lastModified) headers['X-If-Modified-Since'] = lastModified;
   if (bypassCache) headers['Cache-Control'] = 'no-cache';
 
-  const res = await fetch(`/api/proxy?url=${encodeURIComponent(url)}`, {
+  const params = new URLSearchParams({ url });
+  if (streamOpts?.sincePubDateMs && streamOpts.sincePubDateMs > 0) {
+    params.set('since', String(Math.floor(streamOpts.sincePubDateMs)));
+  }
+  if (streamOpts?.maxItems && streamOpts.maxItems > 0) {
+    params.set('maxItems', String(Math.floor(streamOpts.maxItems)));
+  }
+
+  const res = await fetch(`/api/proxy?${params.toString()}`, {
     headers,
     signal,
     ...(bypassCache ? { cache: 'no-store' as RequestCache } : {}),
   });
 
+  const wireBytesHeader = Number(res.headers.get('X-Upstream-Wire-Bytes'));
+  const reportedWireBytes =
+    Number.isFinite(wireBytesHeader) && wireBytesHeader >= 0 ? wireBytesHeader : undefined;
+
   if (res.status === 304) {
     return {
       body: '',
-      bytes: 0,
+      bytes: reportedWireBytes ?? 0,
       etag: res.headers.get('X-Upstream-Etag') || etag,
       lastModified: res.headers.get('X-Upstream-Last-Modified') || lastModified,
       notModified: true,
@@ -273,7 +286,7 @@ export async function proxyFetch(
   const body = await res.text();
   return {
     body,
-    bytes: new TextEncoder().encode(body).length,
+    bytes: reportedWireBytes ?? new TextEncoder().encode(body).length,
     etag: res.headers.get('X-Upstream-Etag') || undefined,
     lastModified: res.headers.get('X-Upstream-Last-Modified') || undefined,
   };
@@ -524,7 +537,17 @@ export async function refreshAllFeedsClient(
       const { feed, index } = next;
 
       try {
-        const res = await proxyFetch(feed.feedUrl, feed.etag, feed.lastModified, signal);
+        const res = await proxyFetch(
+          feed.feedUrl,
+          feed.etag,
+          feed.lastModified,
+          signal,
+          false,
+          {
+            sincePubDateMs: feed.lastArticleDate && feed.lastArticleDate > 0 ? feed.lastArticleDate : undefined,
+            maxItems: 60,
+          }
+        );
         totalBytes += res.bytes;
 
         if (!res.notModified && res.body) {
@@ -558,6 +581,8 @@ export async function refreshAllFeedsClient(
             lastFetched: Date.now(),
             lastRefreshStatus: 'success',
             error: undefined,
+            etag: res.etag ?? feed.etag,
+            lastModified: res.lastModified ?? feed.lastModified,
           };
         }
       } catch (err: any) {

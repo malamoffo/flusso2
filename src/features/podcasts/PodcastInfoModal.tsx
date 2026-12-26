@@ -18,6 +18,9 @@ import {
   formatDuration,
   formatEpisodeDate,
   getCachedRecentEpisodesForPodcast,
+  isPodcastDetailInCooldown,
+  recordPodcastRefreshFailure,
+  recordPodcastRefreshSuccess,
   setCachedRecentEpisodesForPodcast,
 } from './podcastEngine';
 import { Podcast, PodcastEpisode, PodcastSearchResult } from './types';
@@ -135,18 +138,30 @@ export const PodcastInfoModal: React.FC<PodcastInfoModalProps> = ({
     setRemoteError(null);
     setIsLoadingRemote(cached.length === 0);
 
+    const hasCache = cached.length > 0;
+    const isForcedRetry = remoteReloadKey > 0;
+    if (!isForcedRetry && hasCache && isPodcastDetailInCooldown(podcast.id)) {
+      setIsLoadingRemote(false);
+      return () => controller.abort();
+    }
+
     fetchPodcastFeed(
       podcast.feedUrl,
-      {
-        ...podcast,
-        etag: undefined,
-        lastModified: undefined,
-      },
+      hasCache ? podcast : { ...podcast, etag: undefined, lastModified: undefined },
       controller.signal,
-      true
+      false,
+      {
+        sincePubDateMs: hasCache ? podcast.lastEpisodePubDate : undefined,
+        maxItems: 10,
+      }
     )
       .then((parsed) => {
         if (controller.signal.aborted) return;
+        recordPodcastRefreshSuccess(podcast.id);
+        if (parsed.notModified) {
+          setRemoteError(null);
+          return;
+        }
         const fresh = parsed.episodes
           .slice()
           .sort((a, b) => b.pubDate - a.pubDate)
@@ -159,6 +174,7 @@ export const PodcastInfoModal: React.FC<PodcastInfoModalProps> = ({
       })
       .catch(() => {
         if (controller.signal.aborted) return;
+        recordPodcastRefreshFailure(podcast.id);
         setRemoteError(cached.length > 0 ? 'offline_cached' : 'Impossibile caricare gli episodi dalla fonte.');
       })
       .finally(() => {

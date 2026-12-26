@@ -543,6 +543,26 @@ object PodcastParser {
         runCatching {
             return Instant.parse(trimmed).toEpochMilli()
         }
+        runCatching {
+            return ZonedDateTime.parse(trimmed, DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+                .toInstant().toEpochMilli()
+        }
+        val patterns = arrayOf(
+            "EEE, d MMM yyyy HH:mm:ss Z",
+            "EEE, dd MMM yyyy HH:mm:ss Z",
+            "EEE, d MMM yyyy HH:mm:ss z",
+            "EEE, dd MMM yyyy HH:mm:ss z",
+            "d MMM yyyy HH:mm:ss Z"
+        )
+        for (pattern in patterns) {
+            val parsed = runCatching {
+                java.text.SimpleDateFormat(pattern, Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("UTC")
+                    isLenient = true
+                }.parse(trimmed)?.time
+            }.getOrNull()
+            if (parsed != null && parsed > 0L) return parsed
+        }
         return System.currentTimeMillis()
     }
 

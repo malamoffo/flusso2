@@ -1,11 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDebouncedStorage } from '../../utils/useDebouncedStorage';
 import {
+  clearPodcastDirectoryMiss,
   fetchPodcastFeed,
+  getCachedRecentEpisodesForPodcast,
   isEpisodeNearlyCompleted,
+  recordPodcastDirectoryMiss,
+  recordPodcastRefreshFailure,
+  recordPodcastRefreshSuccess,
   removePodcastRecentCache,
+  removePodcastSyncMeta,
   resolveRssPodcastFromDirectories,
   setCachedRecentEpisodesForPodcast,
+  shouldSkipPodcastAutoRefresh,
+  shouldSkipPodcastDirectoryLookup,
   STORAGE_PODCAST_DISMISSED_KEY,
   STORAGE_PODCAST_EPISODES_KEY,
   STORAGE_PODCASTS_KEY,
@@ -386,6 +394,7 @@ export function usePodcastsFeature(searchQuery: string) {
       player.stopAndClose();
     }
     removePodcastRecentCache(podcastId);
+    removePodcastSyncMeta(podcastId);
     setPodcasts((prev) => prev.filter((p) => p.id !== podcastId));
     setEpisodes((prev) => prev.filter((ep) => ep.podcastId !== podcastId));
     setPodcastFilter((prev) => (prev === podcastId ? 'all' : prev));
@@ -393,7 +402,7 @@ export function usePodcastsFeature(searchQuery: string) {
     setInspectedEpisode(null);
   }, [player]);
 
-  const refreshPodcasts = useCallback(async (podcastsOverride?: Podcast[]) => {
+  const refreshPodcasts = useCallback(async (podcastsOverride?: Podcast[], isManual = true) => {
     const activePodcasts = podcastsOverride ?? podcasts;
     if (isRefreshing) {
       refreshAbortRef.current?.abort();
@@ -424,9 +433,6 @@ export function usePodcastsFeature(searchQuery: string) {
       let lastErr: string | null = null;
       let cursor = 0;
 
-      const episodesMissingArtByPodcast = new Set(
-        episodes.filter((ep) => !ep.artworkUrl).map((ep) => ep.podcastId)
-      );
       const workerCount = Math.min(4, total);
       await Promise.all(
         Array.from({ length: workerCount }, async () => {
@@ -434,13 +440,36 @@ export function usePodcastsFeature(searchQuery: string) {
             if (controller.signal.aborted) break;
             const idx = cursor++;
             const pod = activePodcasts[idx];
-            const needsArtRepair = !pod.artworkUrl || episodesMissingArtByPodcast.has(pod.id);
-            const fetchMeta = needsArtRepair
+            const hasRecentCache = getCachedRecentEpisodesForPodcast(pod.id).length > 0;
+            const needsFullFetch = !pod.artworkUrl || !hasRecentCache;
+            if (!isManual && !needsFullFetch && shouldSkipPodcastAutoRefresh(pod.id)) {
+              updatedPodcasts[idx] = pod;
+              completed += 1;
+              setRefreshProgress({
+                current: completed,
+                total,
+                status: 'Aggiornamento podcast...',
+                bytesDownloaded,
+              });
+              continue;
+            }
+            const fetchMeta = needsFullFetch
               ? { ...pod, etag: undefined, lastModified: undefined }
               : pod;
+            const streamOpts =
+              !needsFullFetch && pod.lastEpisodePubDate && pod.lastEpisodePubDate > 0
+                ? { sincePubDateMs: pod.lastEpisodePubDate }
+                : undefined;
             try {
-              const res = await fetchPodcastFeed(pod.feedUrl, fetchMeta, controller.signal);
+              const res = await fetchPodcastFeed(
+                pod.feedUrl,
+                fetchMeta,
+                controller.signal,
+                false,
+                streamOpts
+              );
               bytesDownloaded += res.bytesDownloaded || 0;
+              recordPodcastRefreshSuccess(pod.id);
               const maxPub = res.episodes.reduce((max, ep) => (ep.pubDate > max ? ep.pubDate : max), 0);
               const resolvedLastPub = Math.max(pod.lastEpisodePubDate || 0, maxPub);
               updatedPodcasts[idx] =
@@ -453,6 +482,7 @@ export function usePodcastsFeature(searchQuery: string) {
               }
             } catch (err: any) {
               if (controller.signal.aborted) return;
+              recordPodcastRefreshFailure(pod.id);
               const errMsg: string = err?.message || `Errore su ${pod.title}`;
               lastErr = errMsg;
               updatedPodcasts[idx] = {
@@ -533,9 +563,14 @@ export function usePodcastsFeature(searchQuery: string) {
           while (cursor < rssIndices.length) {
             const idx = rssIndices[cursor++];
             const pod = podcasts[idx];
+            if (shouldSkipPodcastDirectoryLookup(pod.id)) continue;
             try {
               const match = await resolveRssPodcastFromDirectories(pod);
-              if (!match) continue;
+              if (!match) {
+                recordPodcastDirectoryMiss(pod.id);
+                continue;
+              }
+              clearPodcastDirectoryMiss(pod.id);
               const newSource: 'apple' | 'spreaker' = match.sources.includes('apple') ? 'apple' : 'spreaker';
               const currentFeedKey = normalizeUrlKey(pod.feedUrl);
               const matchFeedKey = normalizeUrlKey(match.feedUrl);
@@ -571,35 +606,42 @@ export function usePodcastsFeature(searchQuery: string) {
       }
     }
 
-    await refreshPodcasts(effectiveList);
+    await refreshPodcasts(effectiveList, false);
 
-    // Refresh latest-10 metadata cache in background for all subscribed podcasts (covers 304 responses too)
-    void (async () => {
-      let cursor = 0;
-      const total = effectiveList.length;
-      const workerCount = Math.min(4, total);
-      await Promise.all(
-        Array.from({ length: workerCount }, async () => {
-          while (cursor < total) {
-            const pod = effectiveList[cursor++];
-            if (!pod?.feedUrl) continue;
-            try {
-              const parsed = await fetchPodcastFeed(
-                pod.feedUrl,
-                { ...pod, etag: undefined, lastModified: undefined },
-                undefined,
-                true
-              );
-              if (parsed.episodes.length > 0) {
-                setCachedRecentEpisodesForPodcast(pod.id, parsed.episodes);
+    // Only backfill latest-10 metadata cache for podcasts that don't have cached entries yet
+    // (avoiding a redundant full download of every unchanged feed at startup).
+    const missingCacheList = effectiveList.filter(
+      (pod) => pod?.feedUrl && getCachedRecentEpisodesForPodcast(pod.id).length === 0
+    );
+    if (missingCacheList.length > 0) {
+      void (async () => {
+        let cursor = 0;
+        const total = missingCacheList.length;
+        const workerCount = Math.min(4, total);
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (cursor < total) {
+              const pod = missingCacheList[cursor++];
+              if (!pod?.feedUrl) continue;
+              try {
+                const parsed = await fetchPodcastFeed(
+                  pod.feedUrl,
+                  { ...pod, etag: undefined, lastModified: undefined },
+                  undefined,
+                  false,
+                  { maxItems: 10 }
+                );
+                if (parsed.episodes.length > 0) {
+                  setCachedRecentEpisodesForPodcast(pod.id, parsed.episodes);
+                }
+              } catch {
+                // preserve existing cache on error
               }
-            } catch {
-              // preserve existing cache on error
             }
-          }
-        })
-      );
-    })();
+          })
+        );
+      })();
+    }
   }, [podcasts, refreshPodcasts]);
 
   const importPodcastsOpml = useCallback(async (

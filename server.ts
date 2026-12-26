@@ -6,6 +6,7 @@ import https from 'https';
 import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import zlib from 'zlib';
 import { createServer as createViteServer } from 'vite';
 // [PODCASTS-MODULE:BEGIN]
 import { registerPodcastRoutes } from './server/podcastsRoutes';
@@ -93,15 +94,51 @@ async function assertSafeExternalUrl(rawUrl: string): Promise<VerifiedTarget> {
   return { url: parsed, address: primary.address, family };
 }
 
+interface PodcastStreamOptions {
+  sincePubDateMs?: number;
+  maxItems?: number;
+}
+
+const RSS_ITEM_OPEN_RE = /<item(?:\s|>)/gi;
+const RSS_ITEM_CLOSE_RE = /<\/item\s*>/gi;
+const ATOM_ENTRY_OPEN_RE = /<entry(?:\s|>)/gi;
+const ATOM_ENTRY_CLOSE_RE = /<\/entry\s*>/gi;
+const RSS_PUB_DATE_RE =
+  /<(?:pubDate|dc:date|published|updated)\b[^>]*>\s*(?:<!\[CDATA\[)?([^<\]]+?)(?:\]\]>)?\s*<\/(?:pubDate|dc:date|published|updated)\s*>/i;
+const ATOM_FEED_HEAD_RE = /<feed(?:\s|>)/i;
+const EARLY_STOP_PROBE_ITEMS = 3;
+const EARLY_STOP_MAX_SCAN_BYTES = 512 * 1024;
+
+function extractFirstRssDateMs(itemXml: string): number {
+  const m = itemXml.match(RSS_PUB_DATE_RE);
+  if (!m?.[1]) return 0;
+  const ts = Date.parse(m[1].trim());
+  return Number.isFinite(ts) && ts > 0 ? ts : 0;
+}
+
+function createDecompressStream(
+  encodingHeader: string | string[] | undefined
+): zlib.Gunzip | zlib.BrotliDecompress | zlib.Inflate | null {
+  const raw = Array.isArray(encodingHeader) ? encodingHeader.join(',') : encodingHeader || '';
+  const enc = raw.trim().toLowerCase();
+  if (!enc || enc === 'identity') return null;
+  if (enc.includes('gzip')) return zlib.createGunzip();
+  if (enc.includes('br')) return zlib.createBrotliDecompress();
+  if (enc.includes('deflate')) return zlib.createInflate();
+  return null;
+}
+
 async function fetchVerifiedExternal(
   initialRawUrl: string,
   extraHeaders: Record<string, string>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  streamOpts?: PodcastStreamOptions
 ): Promise<{
   status: number;
   body: string;
   etag?: string;
   lastModified?: string;
+  wireBytes?: number;
 }> {
   let currentUrl = initialRawUrl;
 
@@ -124,11 +161,34 @@ async function fetchVerifiedExternal(
       }
     };
 
+    const reqHeaders: Record<string, string> = {
+      'Accept-Encoding': 'gzip, deflate, br',
+      ...extraHeaders,
+    };
+
     const result = await new Promise<{
       status: number;
       headers: http.IncomingHttpHeaders;
       body: string;
+      wireBytes: number;
     }>((resolve, reject) => {
+      let settled = false;
+      const safeResolve = (value: {
+        status: number;
+        headers: http.IncomingHttpHeaders;
+        body: string;
+        wireBytes: number;
+      }) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      const safeReject = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+
       const req = transport.request(
         {
           protocol: target.url.protocol,
@@ -136,37 +196,239 @@ async function fetchVerifiedExternal(
           port,
           path: requestPath,
           method: 'GET',
-          headers: extraHeaders,
+          headers: reqHeaders,
           lookup: pinnedLookup as any,
           signal,
         },
         (upstreamRes) => {
           const status = upstreamRes.statusCode || 502;
+          let wireBytes = 0;
+          upstreamRes.on('data', (chunk: Buffer) => {
+            wireBytes += chunk.length;
+          });
+
+          const isRedirect =
+            status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+          if (status === 304 || isRedirect) {
+            upstreamRes.resume();
+            safeResolve({ status, headers: upstreamRes.headers, body: '', wireBytes });
+            return;
+          }
+
+          const decoder = status >= 200 && status < 300
+            ? createDecompressStream(upstreamRes.headers['content-encoding'])
+            : null;
+          const stream: NodeJS.ReadableStream = decoder ? upstreamRes.pipe(decoder) : upstreamRes;
+
+          const hasStreamOpts =
+            status >= 200 &&
+            status < 300 &&
+            Boolean(
+              (streamOpts?.sincePubDateMs && streamOpts.sincePubDateMs > 0) ||
+                (streamOpts?.maxItems && streamOpts.maxItems > 0)
+            );
+          const safeSinceMs =
+            streamOpts?.sincePubDateMs &&
+            streamOpts.sincePubDateMs > 0 &&
+            streamOpts.sincePubDateMs <= Date.now()
+              ? streamOpts.sincePubDateMs
+              : 0;
+          const maxItems =
+            streamOpts?.maxItems && streamOpts.maxItems > 0 ? streamOpts.maxItems : 0;
+
           const chunks: Buffer[] = [];
           let totalBytes = 0;
 
-          upstreamRes.on('data', (chunk: Buffer) => {
+          // Incremental UTF-8 decoder state for optional podcast RSS early-stop & maxItems cap
+          let accumulated = '';
+          let rssHeaderChecked = false;
+          let isAtom = false;
+          let scanCursor = 0;
+          let inCdata = false;
+          let currentItemStart = -1;
+          let closedItems = 0;
+          const probeDates: number[] = [];
+          let earlyStopDisabled = !hasStreamOpts || safeSinceMs <= 0;
+          let truncateDisabled = !hasStreamOpts || maxItems <= 0;
+          const utf8Decoder = hasStreamOpts ? new TextDecoder('utf-8') : null;
+
+          const finishCutoff = (cutoffStatus: number, cutoffBody: string) => {
+            if (decoder) {
+              try {
+                decoder.destroy();
+              } catch {
+                // ignore
+              }
+            }
+            req.destroy();
+            safeResolve({
+              status: cutoffStatus,
+              headers: upstreamRes.headers,
+              body: cutoffBody,
+              wireBytes,
+            });
+          };
+
+          const handleStreamError = (err: Error) => {
+            if (!settled) {
+              req.destroy();
+              safeReject(err);
+            }
+          };
+
+          upstreamRes.on('error', handleStreamError);
+          if (decoder) decoder.on('error', handleStreamError);
+
+          stream.on('data', (chunk: Buffer) => {
+            if (settled) return;
             totalBytes += chunk.length;
             if (totalBytes > MAX_PROXY_BYTES) {
               req.destroy(new Error('Response exceeded maximum size limit'));
+              safeReject(new Error('Response exceeded maximum size limit'));
               return;
             }
             chunks.push(chunk);
+
+            if (!hasStreamOpts || !utf8Decoder || (earlyStopDisabled && truncateDisabled)) {
+              return;
+            }
+
+            accumulated += utf8Decoder.decode(chunk, { stream: true });
+
+            if (!rssHeaderChecked && accumulated.length >= 128) {
+              const head = accumulated.slice(0, 2048);
+              if (ATOM_FEED_HEAD_RE.test(head) && !/<item(?:\s|>)/i.test(head)) {
+                isAtom = true;
+              }
+              rssHeaderChecked = true;
+            }
+
+            const activeOpenRe = isAtom ? ATOM_ENTRY_OPEN_RE : RSS_ITEM_OPEN_RE;
+            const activeCloseRe = isAtom ? ATOM_ENTRY_CLOSE_RE : RSS_ITEM_CLOSE_RE;
+
+            if (totalBytes > EARLY_STOP_MAX_SCAN_BYTES && closedItems < EARLY_STOP_PROBE_ITEMS) {
+              earlyStopDisabled = true;
+            }
+
+            const safeLimit = Math.max(scanCursor, accumulated.length - 16);
+            while (scanCursor < safeLimit) {
+              if (inCdata) {
+                const endIdx = accumulated.indexOf(']]>', scanCursor);
+                if (endIdx === -1) {
+                  scanCursor = Math.max(scanCursor, accumulated.length - 2);
+                  break;
+                }
+                inCdata = false;
+                scanCursor = endIdx + 3;
+                continue;
+              }
+
+              const cdataIdx = accumulated.indexOf('<![CDATA[', scanCursor);
+              activeOpenRe.lastIndex = scanCursor;
+              const openMatch = activeOpenRe.exec(accumulated);
+              activeCloseRe.lastIndex = scanCursor;
+              const closeMatch = activeCloseRe.exec(accumulated);
+
+              const nextCdata = cdataIdx >= 0 ? cdataIdx : Number.MAX_SAFE_INTEGER;
+              const nextOpen = openMatch ? openMatch.index : Number.MAX_SAFE_INTEGER;
+              const nextClose = closeMatch ? closeMatch.index : Number.MAX_SAFE_INTEGER;
+              const nextMin = Math.min(nextCdata, nextOpen, nextClose);
+
+              if (nextMin === Number.MAX_SAFE_INTEGER) {
+                const lastLt = accumulated.lastIndexOf('<');
+                scanCursor =
+                  lastLt >= scanCursor && accumulated.length - lastLt <= 16 ? lastLt : safeLimit;
+                break;
+              }
+
+              if (nextMin === nextCdata) {
+                inCdata = true;
+                scanCursor = cdataIdx + 9;
+              } else if (nextMin === nextOpen && openMatch) {
+                if (currentItemStart === -1) currentItemStart = nextOpen;
+                scanCursor = nextOpen + openMatch[0].length;
+              } else if (closeMatch) {
+                const endPos = closeMatch.index + closeMatch[0].length;
+                if (currentItemStart >= 0) {
+                  closedItems += 1;
+                  if (closedItems <= EARLY_STOP_PROBE_ITEMS) {
+                    const itemXml = accumulated.slice(currentItemStart, endPos);
+                    const parsedDate = extractFirstRssDateMs(itemXml);
+                    if (parsedDate > 0) {
+                      probeDates.push(parsedDate);
+                    } else {
+                      earlyStopDisabled = true;
+                    }
+                    if (probeDates.length >= 2 && probeDates[0] < probeDates[1]) {
+                      earlyStopDisabled = true;
+                      truncateDisabled = true;
+                    }
+                    if (
+                      !earlyStopDisabled &&
+                      safeSinceMs > 0 &&
+                      closedItems === EARLY_STOP_PROBE_ITEMS &&
+                      probeDates.length === EARLY_STOP_PROBE_ITEMS &&
+                      probeDates.every((d) => d <= safeSinceMs) &&
+                      probeDates[0] >= probeDates[1] &&
+                      probeDates[1] >= probeDates[2]
+                    ) {
+                      finishCutoff(304, '');
+                      return;
+                    }
+                  }
+
+                  if (
+                    !truncateDisabled &&
+                    closedItems >= maxItems &&
+                    probeDates.length >= 2 &&
+                    probeDates[0] >= probeDates[1]
+                  ) {
+                    let cut = accumulated.slice(0, endPos);
+                    const lower = cut.toLowerCase();
+                    if (isAtom) {
+                      if (!lower.includes('</feed>')) cut += '\n</feed>';
+                    } else {
+                      if (!lower.includes('</channel>')) cut += '\n</channel>';
+                      if (!lower.includes('</rss>')) cut += '\n</rss>';
+                    }
+                    finishCutoff(status, cut);
+                    return;
+                  }
+                  currentItemStart = -1;
+                }
+                scanCursor = endPos;
+              }
+            }
           });
 
-          upstreamRes.on('end', () => {
-            resolve({
+          stream.on('end', () => {
+            if (settled) return;
+            if (
+              hasStreamOpts &&
+              !earlyStopDisabled &&
+              safeSinceMs > 0 &&
+              closedItems >= 1 &&
+              closedItems < EARLY_STOP_PROBE_ITEMS &&
+              probeDates.length === closedItems &&
+              probeDates.every((d) => d <= safeSinceMs) &&
+              (probeDates.length < 2 || probeDates[0] >= probeDates[1])
+            ) {
+              safeResolve({ status: 304, headers: upstreamRes.headers, body: '', wireBytes });
+              return;
+            }
+            safeResolve({
               status,
               headers: upstreamRes.headers,
               body: Buffer.concat(chunks).toString('utf8'),
+              wireBytes,
             });
           });
 
-          upstreamRes.on('error', reject);
+          stream.on('error', handleStreamError);
         }
       );
 
-      req.on('error', reject);
+      req.on('error', safeReject);
       req.end();
     });
 
@@ -194,6 +456,7 @@ async function fetchVerifiedExternal(
         typeof result.headers['last-modified'] === 'string'
           ? result.headers['last-modified']
           : undefined,
+      wireBytes: result.wireBytes,
     };
   }
 
@@ -256,7 +519,20 @@ async function startServer() {
         headers['If-Modified-Since'] = ifModifiedSince;
       }
 
-      let upstream = await fetchVerifiedExternal(targetTrimmed, headers, controller.signal);
+      const rawSince = typeof req.query.since === 'string' ? Number(req.query.since) : 0;
+      const rawMaxItems = typeof req.query.maxItems === 'string' ? Number(req.query.maxItems) : 0;
+      const streamOpts: PodcastStreamOptions | undefined =
+        (Number.isFinite(rawSince) && rawSince > 0) || (Number.isFinite(rawMaxItems) && rawMaxItems > 0)
+          ? {
+              sincePubDateMs: Number.isFinite(rawSince) && rawSince > 0 ? Math.floor(rawSince) : undefined,
+              maxItems:
+                Number.isFinite(rawMaxItems) && rawMaxItems > 0
+                  ? Math.min(Math.max(Math.floor(rawMaxItems), 1), 200)
+                  : undefined,
+            }
+          : undefined;
+
+      let upstream = await fetchVerifiedExternal(targetTrimmed, headers, controller.signal, streamOpts);
       if (isRedditRss && (upstream.status === 403 || upstream.status === 429)) {
         upstream = await fetchVerifiedExternal(
           targetTrimmed,
@@ -268,13 +544,16 @@ async function startServer() {
         );
       }
 
+      if (upstream.etag) res.setHeader('X-Upstream-Etag', upstream.etag);
+      if (upstream.lastModified) res.setHeader('X-Upstream-Last-Modified', upstream.lastModified);
+      if (typeof upstream.wireBytes === 'number') {
+        res.setHeader('X-Upstream-Wire-Bytes', String(upstream.wireBytes));
+      }
+
       if (upstream.status === 304) {
         res.status(304).end();
         return;
       }
-
-      if (upstream.etag) res.setHeader('X-Upstream-Etag', upstream.etag);
-      if (upstream.lastModified) res.setHeader('X-Upstream-Last-Modified', upstream.lastModified);
 
       res.status(upstream.status).type('text/plain; charset=utf-8').send(upstream.body);
     } catch (err: any) {

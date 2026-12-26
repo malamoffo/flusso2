@@ -5,8 +5,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.Interceptor
+import okhttp3.MediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody
+import okio.Buffer
+import okio.BufferedSource
+import okio.ForwardingSource
+import okio.buffer
 import java.io.IOException
 import java.net.URI
 import java.time.Instant
@@ -14,6 +21,36 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Per-request tag used by the network-level OkHttp interceptor to count actual wire bytes
+ * transferred BEFORE transparent gzip decompression occurs.
+ */
+class WireBytesCounter(val bytes: AtomicLong = AtomicLong(0L))
+
+private class CountingResponseBody(
+    private val delegate: ResponseBody,
+    private val counter: AtomicLong
+) : ResponseBody() {
+    private var bufferedSource: BufferedSource? = null
+
+    override fun contentType(): MediaType? = delegate.contentType()
+
+    override fun contentLength(): Long = delegate.contentLength()
+
+    override fun source(): BufferedSource {
+        return bufferedSource ?: object : ForwardingSource(delegate.source()) {
+            override fun read(sink: Buffer, byteCount: Long): Long {
+                val read = super.read(sink, byteCount)
+                if (read > 0L) {
+                    counter.addAndGet(read)
+                }
+                return read
+            }
+        }.buffer().also { bufferedSource = it }
+    }
+}
 
 data class FetchResult(
     val body: String,
@@ -24,6 +61,24 @@ data class FetchResult(
 )
 
 object FlussoHttpClient {
+    private val wireByteInterceptor = Interceptor { chain ->
+        val request = chain.request()
+        val counter = request.tag(WireBytesCounter::class.java)
+        val response = chain.proceed(request)
+        if (counter == null) {
+            response
+        } else {
+            val body = response.body
+            if (body == null) {
+                response
+            } else {
+                response.newBuilder()
+                    .body(CountingResponseBody(body, counter.bytes))
+                    .build()
+            }
+        }
+    }
+
     val okHttp: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
             maxRequests = 32
@@ -35,6 +90,7 @@ object FlussoHttpClient {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
+            .addNetworkInterceptor(wireByteInterceptor)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -90,8 +146,10 @@ object FlussoHttpClient {
         var lastException: Exception? = null
 
         for ((attempt, ua) in userAgents.withIndex()) {
+            val wireCounter = WireBytesCounter()
             val builder = Request.Builder()
                 .url(safeUrl)
+                .tag(WireBytesCounter::class.java, wireCounter)
                 .header("User-Agent", ua)
                 .header("Accept", acceptHeader)
 
@@ -119,17 +177,19 @@ object FlussoHttpClient {
                             body = "",
                             etag = respEtag,
                             lastModified = respLastMod,
+                            bytesRead = wireCounter.bytes.get(),
                             notModified = true
                         )
                     }
 
                     if (response.isSuccessful) {
                         val bodyStr = response.body?.string() ?: ""
+                        val measured = wireCounter.bytes.get().takeIf { it > 0L } ?: bodyStr.length.toLong()
                         return@withContext FetchResult(
                             body = bodyStr,
                             etag = respEtag,
                             lastModified = respLastMod,
-                            bytesRead = bodyStr.length.toLong()
+                            bytesRead = measured
                         )
                     }
 

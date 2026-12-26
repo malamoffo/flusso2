@@ -74,6 +74,129 @@ export function removePodcastRecentCache(podcastId: string): void {
   }
 }
 
+export const STORAGE_PODCAST_SYNC_META_KEY = 'flusso2_podcast_sync_meta_v1';
+export const PODCAST_COOLDOWN_MS = 15 * 60 * 1000;
+export const PODCAST_DIR_MISS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const PODCAST_BACKOFF_STEPS_MS = [
+  15 * 60 * 1000,
+  60 * 60 * 1000,
+  4 * 60 * 60 * 1000,
+  12 * 60 * 60 * 1000,
+  24 * 60 * 60 * 1000,
+];
+
+interface PodcastSyncMetaEntry {
+  lastSuccessAt: number;
+  lastDirMissAt: number;
+  consecutiveFailures: number;
+  nextRetryAt: number;
+}
+
+type PodcastSyncMetaMap = Record<string, PodcastSyncMetaEntry>;
+
+function loadPodcastSyncMeta(): PodcastSyncMetaMap {
+  try {
+    const raw = localStorage.getItem(STORAGE_PODCAST_SYNC_META_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as PodcastSyncMetaMap)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePodcastSyncMeta(map: PodcastSyncMetaMap): void {
+  try {
+    localStorage.setItem(STORAGE_PODCAST_SYNC_META_KEY, JSON.stringify(map));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function shouldSkipPodcastAutoRefresh(podcastId: string, nowMs = Date.now()): boolean {
+  const entry = loadPodcastSyncMeta()[podcastId];
+  if (!entry) return false;
+  if (entry.nextRetryAt > nowMs) return true;
+  if (entry.lastSuccessAt > 0 && nowMs - entry.lastSuccessAt >= 0 && nowMs - entry.lastSuccessAt < PODCAST_COOLDOWN_MS) {
+    return true;
+  }
+  return false;
+}
+
+export function isPodcastDetailInCooldown(podcastId: string, nowMs = Date.now()): boolean {
+  const entry = loadPodcastSyncMeta()[podcastId];
+  if (!entry || entry.lastSuccessAt <= 0) return false;
+  const age = nowMs - entry.lastSuccessAt;
+  return age >= 0 && age < PODCAST_COOLDOWN_MS;
+}
+
+export function shouldSkipPodcastDirectoryLookup(podcastId: string, nowMs = Date.now()): boolean {
+  const entry = loadPodcastSyncMeta()[podcastId];
+  if (!entry || entry.lastDirMissAt <= 0) return false;
+  const age = nowMs - entry.lastDirMissAt;
+  return age >= 0 && age < PODCAST_DIR_MISS_TTL_MS;
+}
+
+export function recordPodcastRefreshSuccess(podcastId: string, nowMs = Date.now()): void {
+  if (!podcastId) return;
+  const map = loadPodcastSyncMeta();
+  const prev = map[podcastId];
+  map[podcastId] = {
+    lastSuccessAt: nowMs,
+    lastDirMissAt: prev?.lastDirMissAt || 0,
+    consecutiveFailures: 0,
+    nextRetryAt: 0,
+  };
+  savePodcastSyncMeta(map);
+}
+
+export function recordPodcastRefreshFailure(podcastId: string, nowMs = Date.now()): void {
+  if (!podcastId) return;
+  const map = loadPodcastSyncMeta();
+  const prev = map[podcastId];
+  const failures = (prev?.consecutiveFailures || 0) + 1;
+  const delayMs = PODCAST_BACKOFF_STEPS_MS[Math.min(failures - 1, PODCAST_BACKOFF_STEPS_MS.length - 1)];
+  map[podcastId] = {
+    lastSuccessAt: prev?.lastSuccessAt || 0,
+    lastDirMissAt: prev?.lastDirMissAt || 0,
+    consecutiveFailures: failures,
+    nextRetryAt: nowMs + delayMs,
+  };
+  savePodcastSyncMeta(map);
+}
+
+export function recordPodcastDirectoryMiss(podcastId: string, nowMs = Date.now()): void {
+  if (!podcastId) return;
+  const map = loadPodcastSyncMeta();
+  const prev = map[podcastId];
+  map[podcastId] = {
+    lastSuccessAt: prev?.lastSuccessAt || 0,
+    lastDirMissAt: nowMs,
+    consecutiveFailures: prev?.consecutiveFailures || 0,
+    nextRetryAt: prev?.nextRetryAt || 0,
+  };
+  savePodcastSyncMeta(map);
+}
+
+export function clearPodcastDirectoryMiss(podcastId: string): void {
+  if (!podcastId) return;
+  const map = loadPodcastSyncMeta();
+  if (!map[podcastId]) return;
+  map[podcastId] = { ...map[podcastId], lastDirMissAt: 0 };
+  savePodcastSyncMeta(map);
+}
+
+export function removePodcastSyncMeta(podcastId: string): void {
+  if (!podcastId) return;
+  const map = loadPodcastSyncMeta();
+  if (podcastId in map) {
+    delete map[podcastId];
+    savePodcastSyncMeta(map);
+  }
+}
+
 export function isEpisodeNearlyCompleted(positionSec?: number, durationSec?: number): boolean {
   if (!durationSec || !Number.isFinite(durationSec) || durationSec <= 0) return false;
   if (!positionSec || !Number.isFinite(positionSec) || positionSec <= 0) return false;
@@ -701,14 +824,20 @@ export async function fetchPodcastFeed(
   feedUrl: string,
   meta?: Partial<Podcast>,
   signal?: AbortSignal,
-  bypassCache = false
+  bypassCache = false,
+  streamOpts?: { sincePubDateMs?: number; maxItems?: number }
 ): Promise<{ podcast: Podcast; episodes: PodcastEpisode[]; notModified?: boolean; bytesDownloaded?: number }> {
+  const effectiveMaxItems = streamOpts?.maxItems ?? MAX_EPISODES_PER_PODCAST;
   const res = await proxyFetch(
     feedUrl,
     meta?.etag,
     meta?.lastModified,
     signal,
-    bypassCache
+    bypassCache,
+    {
+      sincePubDateMs: streamOpts?.sincePubDateMs,
+      maxItems: effectiveMaxItems,
+    }
   );
   if (res.notModified) {
     return {
@@ -718,10 +847,12 @@ export async function fetchPodcastFeed(
         lastFetched: Date.now(),
         lastRefreshStatus: 'success',
         error: undefined,
+        etag: res.etag ?? meta?.etag,
+        lastModified: res.lastModified ?? meta?.lastModified,
       },
       episodes: [],
       notModified: true,
-      bytesDownloaded: 0,
+      bytesDownloaded: res.bytes,
     };
   }
   const parsed = parsePodcastRss(res.body, feedUrl, {
@@ -729,5 +860,5 @@ export async function fetchPodcastFeed(
     etag: res.etag,
     lastModified: res.lastModified,
   });
-  return { ...parsed, bytesDownloaded: res.body.length };
+  return { ...parsed, bytesDownloaded: res.bytes };
 }

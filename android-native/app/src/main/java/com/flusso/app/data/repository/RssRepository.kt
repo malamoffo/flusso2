@@ -5,6 +5,7 @@ import com.flusso.app.data.model.ArticleEntity
 import com.flusso.app.data.model.FeedEntity
 import com.flusso.app.data.model.RefreshLogEntity
 import com.flusso.app.data.network.FlussoHttpClient
+import com.flusso.app.data.network.PodcastFeedFetcher
 import com.flusso.app.data.parser.FeedDiscovery
 import com.flusso.app.data.parser.RssAtomParser
 import com.flusso.app.ui.model.RefreshProgress
@@ -65,16 +66,18 @@ class RssRepository(private val db: FlussoDatabase) {
                     async {
                         semaphore.withPermit {
                             try {
+                                val hasLastDate = feed.lastArticleDate != null && feed.lastArticleDate > 0L
                                 val sinceDate = maxOf(
                                     feed.lastArticleDate ?: 0L,
                                     System.currentTimeMillis() - threeDaysMs
                                 )
-                                val result = FlussoHttpClient.fetchText(
+                                val result = PodcastFeedFetcher.fetchRssFeedSmart(
                                     url = feed.feedUrl,
-                                    isRss = true,
-                                    sinceDate = sinceDate,
                                     etag = feed.etag,
-                                    lastModified = feed.lastModified
+                                    lastModified = feed.lastModified,
+                                    sinceDate = sinceDate,
+                                    allowEarlyStop = hasLastDate,
+                                    maxItems = 60
                                 )
 
                                 bytesDownloaded.addAndGet(result.bytesRead)
@@ -104,6 +107,8 @@ class RssRepository(private val db: FlussoDatabase) {
                                 } else {
                                     db.feedDao().upsert(
                                         feed.copy(
+                                            etag = result.etag ?: feed.etag,
+                                            lastModified = result.lastModified ?: feed.lastModified,
                                             lastFetched = System.currentTimeMillis(),
                                             lastRefreshStatus = "success",
                                             error = null
