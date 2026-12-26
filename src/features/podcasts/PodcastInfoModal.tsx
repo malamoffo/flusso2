@@ -81,6 +81,18 @@ const RelatedThumbnail: React.FC<{
   );
 };
 
+/**
+ * Detail modal for both subscribed podcasts (`mode === 'subscribed'`) and search/related previews
+ * (`mode === 'discover'`).
+ *
+ * Key invariants for future maintainers / AI agents:
+ * - In `'subscribed'` mode, the "Ultimi 10 episodi" list hydrates immediately from the persistent
+ *   recent cache (`getCachedRecentEpisodesForPodcast`), refreshes silently in the background, and
+ *   retains cached data on network errors (setting `remoteError = 'offline_cached'` with a retry pill).
+ * - Clicking ANY episode in `'subscribed'` mode MUST invoke `onSelectEpisode` so the episode opens
+ *   inside the in-app Podcasts section card — never fall through to `onOpenWebUrl`. Only `'discover'`
+ *   mode falls back to opening the episode URL in the in-app browser.
+ */
 export const PodcastInfoModal: React.FC<PodcastInfoModalProps> = ({
   podcast,
   episodes,
@@ -400,8 +412,14 @@ export const PodcastInfoModal: React.FC<PodcastInfoModalProps> = ({
                           key={ep.id}
                           type="button"
                           onClick={() => {
-                            if (mode === 'subscribed' && localMatch && onSelectEpisode) {
-                              onSelectEpisode(localMatch);
+                            if (mode === 'subscribed' && onSelectEpisode) {
+                              const targetEpisode = localMatch || {
+                                ...ep,
+                                podcastId: podcast.id,
+                                podcastTitle: ep.podcastTitle || podcast.title,
+                                artworkUrl: ep.artworkUrl || podcast.artworkUrl,
+                              };
+                              onSelectEpisode(targetEpisode);
                               onClose();
                             } else if (epUrl) {
                               onOpenWebUrl(epUrl);

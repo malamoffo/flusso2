@@ -18,6 +18,26 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
+/**
+ * Single source of truth for podcast subscriptions, episodes, dismissed IDs, and the persistent
+ * latest-10 episode metadata cache (`podcast_recent_cache`).
+ *
+ * Key invariants for future maintainers / AI agents:
+ * - **Read / favorite lifecycle**:
+ *   - Unread queue lives in `podcast_episodes` (`isRead = 0`). Read/completed non-favorites are
+ *     pruned and recorded in `podcast_dismissed_ids` so feed refreshes never re-add them.
+ *   - Favoriting is the ONLY per-episode action (besides bulk Mark All) that marks an episode read.
+ *   - `toggleFavorite(episode: PodcastEpisodeEntity)` supports episodes opened from the latest-10
+ *     cache that are not yet in `podcast_episodes` by inserting them directly as `isFavorite = true,
+ *     isRead = true` and pinning their artwork for offline Android Auto display.
+ * - **Latest-10 recent cache**: Stored separately in `podcast_recent_cache` so the Subscriptions
+ *   detail dialog and Android Auto `Recenti` folder open instantaneously offline. Errors during
+ *   background refresh NEVER wipe existing cached rows.
+ * - **Startup directory upgrade**: `syncRssPodcastsWithDirectories()` tries to match raw RSS
+ *   subscriptions against Apple Podcasts / Spreaker and enriches metadata/source.
+ * - **Artwork pinning**: Call `syncPinnedArtworks()` whenever subscriptions, favorites, or recent
+ *   caches change so [PodcastArtworkProvider] keeps required covers outside OS-purgeable cache.
+ */
 class PodcastRepository(
     private val db: PodcastDatabase,
     private val appContext: Context? = null
@@ -310,12 +330,40 @@ class PodcastRepository(
 
     suspend fun toggleFavorite(episodeId: String) = withContext(Dispatchers.IO) {
         val current = db.episodeDao().getById(episodeId) ?: return@withContext
+        toggleFavoriteInternal(current)
+    }
+
+    suspend fun toggleFavorite(episode: PodcastEpisodeEntity) = withContext(Dispatchers.IO) {
+        val current = db.episodeDao().getById(episode.id)
+        if (current != null) {
+            toggleFavoriteInternal(current)
+        } else {
+            val now = System.currentTimeMillis()
+            val toInsert = episode.copy(
+                isFavorite = true,
+                isRead = true,
+                readAt = now
+            )
+            db.episodeDao().insertMissing(listOf(toInsert))
+            appContext?.let { ctx ->
+                val fallbackArt = db.podcastDao().getById(toInsert.podcastId)?.artworkUrl
+                val urls = listOfNotNull(
+                    toInsert.artworkUrl?.takeIf { it.isNotBlank() },
+                    fallbackArt?.takeIf { it.isNotBlank() }
+                ).distinct()
+                PodcastArtworkProvider.prefetchArtworks(ctx, urls, pinned = true)
+            }
+            PodcastPlaybackManager.notifyLibraryChanged()
+        }
+    }
+
+    private suspend fun toggleFavoriteInternal(current: PodcastEpisodeEntity) {
         val nextFav = !current.isFavorite
         if (!nextFav && current.isRead) {
-            dismissAndDelete(listOf(episodeId))
+            dismissAndDelete(listOf(current.id))
         } else {
             db.episodeDao().setFavorite(
-                id = episodeId,
+                id = current.id,
                 isFavorite = nextFav,
                 readAt = System.currentTimeMillis()
             )

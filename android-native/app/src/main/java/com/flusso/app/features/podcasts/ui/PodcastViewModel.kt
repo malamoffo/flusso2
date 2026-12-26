@@ -79,13 +79,25 @@ private data class PodcastLocalInputs(
     val isAdding: Boolean = false,
     val addError: String? = null,
     val searchQuery: String = "",
-    val loadingChaptersId: String? = null
+    val loadingChaptersId: String? = null,
+    val inspectedEpisode: PodcastEpisodeEntity? = null
 )
 
 /**
- * Fully self-contained ViewModel for Podcast Phase 1 & 2.
- * - NO scroll, open/view, or play auto-read.
- * - Read/Unread changes ONLY via mark-all button or favoriting.
+ * Fully self-contained ViewModel for the Podcast module (parity with Web `usePodcastsFeature`).
+ *
+ * Key invariants for future maintainers / AI agents:
+ * - **Read/unread policy**: NO scroll, open/view, or play auto-read. Read/Unread changes ONLY via
+ *   the Mark All button or favoriting.
+ * - **Transient `inspectedEpisode`**: When the user taps one of the latest-10 episodes inside a
+ *   subscribed podcast dialog and it is read or absent from `podcast_episodes`,
+ *   [openAndExpandEpisode] surfaces it at the top of `visibleEpisodes` without altering its DB read
+ *   flag or inflating `unreadCount`. It clears on collapse/close, stays excluded from
+ *   [markAllVisible], feeds `activeEpisode` for mini-player parity, caches chapters in memory, and
+ *   is promoted to a persisted read favorite if the user taps the heart icon.
+ * - **Startup sequence**: Prunes read/completed non-favorites, immediately pins existing artworks
+ *   for offline Android Auto display, upgrades raw RSS feeds via Apple/Spreaker directories, starts
+ *   feed refresh, and refreshes all latest-10 recent caches in the background.
  */
 class PodcastViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = PodcastRepository(
@@ -140,7 +152,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         val q = inp.searchQuery.trim()
         val hasQ = q.isNotEmpty()
 
-        val visible = episodes.filter { ep ->
+        val visibleBase = episodes.filter { ep ->
             if (ep.isRead) return@filter false
             if (inp.selectedPodcastId != "all" && ep.podcastId != inp.selectedPodcastId) return@filter false
             if (hasQ) {
@@ -150,6 +162,18 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
                 if (!hit) return@filter false
             }
             true
+        }
+
+        val inspected = inp.inspectedEpisode
+        val visible = if (
+            inspected != null &&
+            inp.selectedEpisodeId == inspected.id &&
+            visibleBase.none { it.id == inspected.id }
+        ) {
+            val liveMatch = episodes.firstOrNull { it.id == inspected.id }
+            listOf(liveMatch ?: inspected) + visibleBase
+        } else {
+            visibleBase
         }
 
         val saved = episodes.filter { ep ->
@@ -164,7 +188,9 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         }
 
         val activeEp = playback.activeEpisodeId?.let { id ->
-            episodes.firstOrNull { it.id == id } ?: audioPlayer.activeEpisode.value?.takeIf { it.id == id }
+            episodes.firstOrNull { it.id == id }
+                ?: inp.inspectedEpisode?.takeIf { it.id == id }
+                ?: audioPlayer.activeEpisode.value?.takeIf { it.id == id }
         }
 
         PodcastsUiState(
@@ -217,7 +243,10 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
     fun toggleEpisode(episode: PodcastEpisodeEntity) {
         // Deliberately does NOT mark as read when opening/viewing (requirement #5)
         val nextId = if (inputs.value.selectedEpisodeId == episode.id) null else episode.id
-        inputs.value = inputs.value.copy(selectedEpisodeId = nextId)
+        inputs.value = inputs.value.copy(
+            selectedEpisodeId = nextId,
+            inspectedEpisode = if (nextId == null) null else inputs.value.inspectedEpisode?.takeIf { it.id == nextId }
+        )
         if (nextId != null) {
             ensureChaptersLoaded(episode)
         }
@@ -229,16 +258,18 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         } else {
             inputs.value.selectedPodcastId
         }
+        val alreadyUnreadInDb = uiState.value.allEpisodes.any { it.id == episode.id && !it.isRead }
         inputs.value = inputs.value.copy(
             selectedPodcastId = nextPodcastFilter,
-            selectedEpisodeId = episode.id
+            selectedEpisodeId = episode.id,
+            inspectedEpisode = if (alreadyUnreadInDb) null else episode
         )
         ensureChaptersLoaded(episode)
     }
 
     fun closeEpisode() {
-        if (inputs.value.selectedEpisodeId != null) {
-            inputs.value = inputs.value.copy(selectedEpisodeId = null)
+        if (inputs.value.selectedEpisodeId != null || inputs.value.inspectedEpisode != null) {
+            inputs.value = inputs.value.copy(selectedEpisodeId = null, inspectedEpisode = null)
         }
     }
 
@@ -248,7 +279,14 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         if (!attemptedChaptersIds.add(episode.id)) return
         viewModelScope.launch {
             inputs.value = inputs.value.copy(loadingChaptersId = episode.id)
-            repository.fetchAndSaveChapters(episode)
+            val chapters = repository.fetchAndSaveChapters(episode)
+            val currentInspected = inputs.value.inspectedEpisode
+            if (chapters.isNotEmpty() && currentInspected?.id == episode.id) {
+                val serialized = com.flusso.app.features.podcasts.data.PodcastChaptersService.serialize(chapters)
+                inputs.value = inputs.value.copy(
+                    inspectedEpisode = currentInspected.copy(chaptersJson = serialized)
+                )
+            }
             if (inputs.value.loadingChaptersId == episode.id) {
                 inputs.value = inputs.value.copy(loadingChaptersId = null)
             }
@@ -287,13 +325,21 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleFavorite(episode: PodcastEpisodeEntity) {
         viewModelScope.launch {
-            repository.toggleFavorite(episode.id)
+            val live = uiState.value.allEpisodes.firstOrNull { it.id == episode.id }
+            val wasReadFav = live != null && live.isRead && live.isFavorite
+            repository.toggleFavorite(episode)
+            if (wasReadFav && inputs.value.selectedEpisodeId == episode.id) {
+                inputs.value = inputs.value.copy(selectedEpisodeId = null, inspectedEpisode = null)
+            }
         }
     }
 
     fun markAllVisible() {
         val current = uiState.value
-        val ids = current.visibleEpisodes.map { it.id }
+        val inspectedId = inputs.value.inspectedEpisode?.id
+        val ids = current.visibleEpisodes
+            .filter { ep -> ep.id != inspectedId && !ep.isRead }
+            .map { it.id }
         if (ids.isEmpty()) return
         viewModelScope.launch {
             repository.markReadBulk(ids, isRead = true)

@@ -16,6 +16,22 @@ import { usePodcastAudioPlayer } from './usePodcastAudioPlayer';
 
 const MAX_DISMISSED_IDS = 2000;
 
+/**
+ * Self-contained React state controller for the Web Podcasts module (1:1 parity with Android's
+ * `PodcastViewModel`).
+ *
+ * Key invariants for future maintainers / AI agents:
+ * - **Read/unread policy**: Opening, scrolling past, or playing an episode NEVER marks it as read.
+ *   Only favoriting or clicking "Mark all" changes read status.
+ * - **Transient `inspectedEpisode`**: When a user clicks one of the latest-10 episodes inside a
+ *   subscribed podcast modal and that episode is already read or not in the local unread queue,
+ *   `openAndExpandEpisode()` displays it transiently at the top of `visibleEpisodes` without
+ *   inserting it as unread or counting it in `unreadCount`. It is cleared on collapse, excluded from
+ *   `markAllVisible()`, included in `playerEpisodes` for seamless playback, and promoted into
+ *   `episodes` (as `isFavorite: 1, isRead: 1`) if the user taps the favorite button.
+ * - **Startup sync**: Upgrades raw RSS subscriptions via Apple/Spreaker directories and refreshes
+ *   all latest-10 episode caches in the background without wiping existing cache on error.
+ */
 function appendDismissedIds(prev: string[], additions: string[]): string[] {
   if (additions.length === 0) return prev;
   const seen = new Set(prev);
@@ -126,6 +142,7 @@ export function usePodcastsFeature(searchQuery: string) {
   const [addError, setAddError] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [selectedEpisodeId, setSelectedEpisodeId] = useState<string | null>(null);
+  const [inspectedEpisode, setInspectedEpisode] = useState<PodcastEpisode | null>(null);
   const refreshAbortRef = useRef<AbortController | null>(null);
 
   useDebouncedStorage(STORAGE_PODCASTS_KEY, podcasts, 600);
@@ -134,7 +151,7 @@ export function usePodcastsFeature(searchQuery: string) {
 
   const visibleEpisodes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return episodes.filter((ep) => {
+    const base = episodes.filter((ep) => {
       if (ep.isRead) return false;
       if (podcastFilter !== 'all' && ep.podcastId !== podcastFilter) return false;
       if (q) {
@@ -145,7 +162,16 @@ export function usePodcastsFeature(searchQuery: string) {
       }
       return true;
     });
-  }, [episodes, podcastFilter, searchQuery]);
+    if (
+      inspectedEpisode &&
+      selectedEpisodeId === inspectedEpisode.id &&
+      !base.some((ep) => ep.id === inspectedEpisode.id)
+    ) {
+      const liveMatch = episodes.find((ep) => ep.id === inspectedEpisode.id);
+      return [liveMatch || inspectedEpisode, ...base];
+    }
+    return base;
+  }, [episodes, podcastFilter, searchQuery, inspectedEpisode, selectedEpisodeId]);
 
   const savedEpisodes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -173,11 +199,27 @@ export function usePodcastsFeature(searchQuery: string) {
 
   const handleEpisodeClick = useCallback((episode: PodcastEpisode) => {
     // Deliberately does NOT mark as read on view/open (requirement #5)
-    setSelectedEpisodeId((prev) => (prev === episode.id ? null : episode.id));
+    setSelectedEpisodeId((prev) => {
+      const next = prev === episode.id ? null : episode.id;
+      if (next === null) {
+        setInspectedEpisode(null);
+      } else {
+        setInspectedEpisode((cur) => (cur && cur.id === next ? cur : null));
+      }
+      return next;
+    });
   }, []);
+
+  const openAndExpandEpisode = useCallback((episode: PodcastEpisode) => {
+    setPodcastFilter((prev) => (prev !== 'all' && prev !== episode.podcastId ? 'all' : prev));
+    const alreadyUnread = episodes.some((ep) => ep.id === episode.id && !ep.isRead);
+    setInspectedEpisode(alreadyUnread ? null : episode);
+    setSelectedEpisodeId(episode.id);
+  }, [episodes]);
 
   const handleCollapseEpisode = useCallback(() => {
     setSelectedEpisodeId(null);
+    setInspectedEpisode(null);
   }, []);
 
   const addDismissed = useCallback((ids: string[]) => {
@@ -190,13 +232,26 @@ export function usePodcastsFeature(searchQuery: string) {
     addDismissed([episodeId]);
     setEpisodes((prev) => prev.filter((ep) => ep.id !== episodeId));
     setSelectedEpisodeId((prev) => (prev === episodeId ? null : prev));
+    setInspectedEpisode((prev) => (prev?.id === episodeId ? null : prev));
   }, [addDismissed]);
 
   const toggleFavorite = useCallback((episodeId: string) => {
     const now = Date.now();
     let shouldDismiss = false;
-    setEpisodes((prev) =>
-      prev.flatMap((ep) => {
+    setEpisodes((prev) => {
+      const exists = prev.some((ep) => ep.id === episodeId);
+      if (!exists && inspectedEpisode && inspectedEpisode.id === episodeId) {
+        return ensureUniqueEpisodes([
+          {
+            ...inspectedEpisode,
+            isFavorite: 1,
+            isRead: 1,
+            readAt: now,
+          },
+          ...prev,
+        ]);
+      }
+      return prev.flatMap((ep) => {
         if (ep.id !== episodeId) return [ep];
         const nextFav = ep.isFavorite ? 0 : 1;
         if (!nextFav && ep.isRead) {
@@ -210,18 +265,22 @@ export function usePodcastsFeature(searchQuery: string) {
           isRead: nextFav ? 1 : ep.isRead,
           readAt: nextFav ? now : ep.readAt,
         }];
-      })
-    );
+      });
+    });
     if (shouldDismiss) {
       addDismissed([episodeId]);
       setSelectedEpisodeId((prev) => (prev === episodeId ? null : prev));
+      setInspectedEpisode((prev) => (prev?.id === episodeId ? null : prev));
     }
-  }, [addDismissed]);
+  }, [addDismissed, inspectedEpisode]);
 
   const markAllVisible = useCallback(() => {
-    const visibleIds = new Set(visibleEpisodes.map((ep) => ep.id));
+    const targets = visibleEpisodes.filter(
+      (ep) => !ep.isRead && ep.id !== inspectedEpisode?.id
+    );
+    const visibleIds = new Set(targets.map((ep) => ep.id));
     if (visibleIds.size === 0) return;
-    const removedNonFavIds = visibleEpisodes
+    const removedNonFavIds = targets
       .filter((ep) => !ep.isFavorite)
       .map((ep) => ep.id);
     addDismissed(removedNonFavIds);
@@ -231,7 +290,7 @@ export function usePodcastsFeature(searchQuery: string) {
         return Boolean(ep.isFavorite);
       })
     );
-  }, [visibleEpisodes, addDismissed]);
+  }, [visibleEpisodes, addDismissed, inspectedEpisode]);
 
   const saveEpisodePosition = useCallback((episodeId: string, positionSec: number) => {
     setEpisodes((prev) => {
@@ -244,6 +303,11 @@ export function usePodcastsFeature(searchQuery: string) {
       });
       return changed ? next : prev;
     });
+    setInspectedEpisode((prev) =>
+      prev && prev.id === episodeId && (prev.playbackPositionSec || 0) !== positionSec
+        ? { ...prev, playbackPositionSec: positionSec }
+        : prev
+    );
   }, []);
 
   const saveEpisodeChapters = useCallback((episodeId: string, chapters: PodcastChapter[]) => {
@@ -251,10 +315,20 @@ export function usePodcastsFeature(searchQuery: string) {
     setEpisodes((prev) =>
       prev.map((ep) => (ep.id === episodeId ? { ...ep, chapters } : ep))
     );
+    setInspectedEpisode((prev) =>
+      prev && prev.id === episodeId ? { ...prev, chapters } : prev
+    );
   }, []);
 
+  const playerEpisodes = useMemo(() => {
+    if (inspectedEpisode && !episodes.some((ep) => ep.id === inspectedEpisode.id)) {
+      return [inspectedEpisode, ...episodes];
+    }
+    return episodes;
+  }, [episodes, inspectedEpisode]);
+
   const player = usePodcastAudioPlayer({
-    episodes,
+    episodes: playerEpisodes,
     onSavePosition: saveEpisodePosition,
     onSaveChapters: saveEpisodeChapters,
     onCompleteAndRemove: completeAndRemoveEpisode,
@@ -316,6 +390,7 @@ export function usePodcastsFeature(searchQuery: string) {
     setEpisodes((prev) => prev.filter((ep) => ep.podcastId !== podcastId));
     setPodcastFilter((prev) => (prev === podcastId ? 'all' : prev));
     setSelectedEpisodeId(null);
+    setInspectedEpisode(null);
   }, [player]);
 
   const refreshPodcasts = useCallback(async (podcastsOverride?: Podcast[]) => {
@@ -612,6 +687,7 @@ export function usePodcastsFeature(searchQuery: string) {
     setIsAddOpen,
     clearAddError: () => setAddError(null),
     handleEpisodeClick,
+    openAndExpandEpisode,
     handleCollapseEpisode,
     toggleFavorite,
     markAllVisible,

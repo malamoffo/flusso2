@@ -583,6 +583,21 @@ fun PodcastDetailDialogHost(
 }
 
 
+/**
+ * Detail dialog for both subscribed podcasts (`isSubscribedMode = true`) and search/related
+ * previews (`isSubscribedMode = false`).
+ *
+ * Key invariants for future maintainers / AI agents:
+ * - In subscribed mode, loads the cached latest-10 episodes from `podcast_recent_cache` immediately
+ *   for instant offline display, refreshes silently in the background via
+ *   [PodcastRepository.refreshPodcastRecentCache], and keeps cached rows visible on error
+ *   (`remoteError = "offline_cached"` with a `RIPROVA` action).
+ * - Clicking ANY episode in subscribed mode ALWAYS calls `onSelectEpisode` (passing the live DB
+ *   match when available, or the enriched cached episode otherwise) so the full episode card opens
+ *   in-app in the Podcasts section — never launching an external browser page.
+ * - Remember to include `podcast.id` in `remember` keys so switching between related podcasts resets
+ *   all transient dialog state properly.
+ */
 @Composable
 fun PodcastInfoDialog(
     podcast: PodcastEntity,
@@ -603,10 +618,10 @@ fun PodcastInfoDialog(
     var imageFailed by remember(podcast.id) { mutableStateOf(false) }
     var related by remember(podcast.feedUrl) { mutableStateOf<List<PodcastSearchResult>>(emptyList()) }
     var isLoadingRelated by remember(podcast.feedUrl) { mutableStateOf(false) }
-    var remoteEpisodes by remember(podcast.feedUrl, isSubscribedMode) { mutableStateOf<List<PodcastEpisodeEntity>>(emptyList()) }
-    var isLoadingRemote by remember(podcast.feedUrl, isSubscribedMode) { mutableStateOf(isSubscribedMode && podcast.feedUrl.isNotBlank()) }
-    var remoteError by remember(podcast.feedUrl, isSubscribedMode) { mutableStateOf<String?>(null) }
-    var remoteReloadKey by remember(podcast.feedUrl, isSubscribedMode) { mutableStateOf(0) }
+    var remoteEpisodes by remember(podcast.id, podcast.feedUrl, isSubscribedMode) { mutableStateOf<List<PodcastEpisodeEntity>>(emptyList()) }
+    var isLoadingRemote by remember(podcast.id, podcast.feedUrl, isSubscribedMode) { mutableStateOf(isSubscribedMode && podcast.feedUrl.isNotBlank()) }
+    var remoteError by remember(podcast.id, podcast.feedUrl, isSubscribedMode) { mutableStateOf<String?>(null) }
+    var remoteReloadKey by remember(podcast.id, podcast.feedUrl, isSubscribedMode) { mutableStateOf(0) }
     val subscribedKeys = remember(subscribedPodcasts) {
         subscribedPodcasts.map { PodcastSearchService.normalizeUrlKey(it.feedUrl) }.toSet()
     }
@@ -1019,8 +1034,13 @@ fun PodcastInfoDialog(
                                     .background(Color.White.copy(alpha = 0.04f))
                                     .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(12.dp))
                                     .clickable {
-                                        if (isSubscribedMode && localMatch != null) {
-                                            onSelectEpisode(localMatch)
+                                        if (isSubscribedMode) {
+                                            val targetEpisode = localMatch ?: ep.copy(
+                                                podcastId = podcast.id,
+                                                podcastTitle = ep.podcastTitle.ifBlank { podcast.title },
+                                                artworkUrl = ep.artworkUrl?.takeIf { it.isNotBlank() } ?: podcast.artworkUrl
+                                            )
+                                            onSelectEpisode(targetEpisode)
                                         } else {
                                             val url = ep.episodeUrl ?: ep.audioUrl
                                             if (!url.isNullOrBlank()) {

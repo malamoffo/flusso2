@@ -1,3 +1,17 @@
+/**
+ * flusso2 Web Preview Companion (1:1 UI/UX parity with `android-native/` Jetpack Compose app).
+ *
+ * Key invariants for future maintainers / AI agents:
+ * - **RSS Inbox auto-read**: Unread articles become read immediately when scrolled past the top
+ *   edge (only if previously seen at/below viewport) OR after `DWELL_READ_MS` (3000 ms) continuously
+ *   fully visible on screen — including while scrolled to the top (`scrollTop <= 4`).
+ * - **Refresh policy**: Manual pull/button or app startup ONLY (no background RSS polling or
+ *   new-content notifications). Always keep the "Mark All as Read" action accessible in RSS Inbox.
+ * - **Modular podcasts**: All podcast imports, state, UI, and handlers are wrapped in balanced
+ *   `[PODCASTS-MODULE:BEGIN]` / `[PODCASTS-MODULE:END]` markers for clean removal or auditing.
+ * - **Favorite accents**: Saved podcast episodes use the amber/yellow accent everywhere (cards,
+ *   expanded media controls panel, and mini/badge styling).
+ */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -705,7 +719,7 @@ export default function App() {
   }, [podcastsFeature.selectedEpisodeId, filter]);
   // [PODCASTS-MODULE:END]
 
-  const DWELL_READ_MS = 2000;
+  const DWELL_READ_MS = 3000;
   const pendingReadSinceRef = useRef<Map<string, number>>(new Map());
   const readTimeoutRef = useRef<number | null>(null);
   const eligibleForTopPassRef = useRef<Set<string>>(new Set());
@@ -788,17 +802,27 @@ export default function App() {
   const syncVisibleReadTimers = useCallback((visibleIds: string[]) => {
     const visibleSet = new Set(visibleIds);
     const now = Date.now();
+    let changed = false;
     pendingReadSinceRef.current.forEach((_sinceMs, id) => {
       if (!visibleSet.has(id)) {
         pendingReadSinceRef.current.delete(id);
+        changed = true;
       }
     });
     visibleSet.forEach((id) => {
       if (!pendingReadSinceRef.current.has(id)) {
         pendingReadSinceRef.current.set(id, now);
+        changed = true;
       }
     });
-    scheduleNextDwellFlush();
+    if (pendingReadSinceRef.current.size === 0) {
+      if (readTimeoutRef.current !== null) {
+        window.clearTimeout(readTimeoutRef.current);
+        readTimeoutRef.current = null;
+      }
+    } else if (changed || readTimeoutRef.current === null) {
+      scheduleNextDwellFlush();
+    }
   }, [scheduleNextDwellFlush]);
 
   const handleRefreshReddit = useCallback(
@@ -1441,13 +1465,7 @@ export default function App() {
       }
     }
 
-    if (scrollTop <= 4) {
-      if (section === 'inbox') {
-        clearPendingReadTimers();
-        if (!isRefreshingRef.current && Date.now() >= postRefreshGuardUntilRef.current) {
-          unreadInboxIdSet.forEach((id) => eligibleForTopPassRef.current.add(id));
-        }
-      }
+    if (scrollTop <= 4 && section !== 'inbox') {
       return;
     }
     if (scrollInspectRafRef.current[section] !== undefined) return;
@@ -1533,7 +1551,7 @@ export default function App() {
     });
   };
 
-  // Start/sync 2-second dwell timer for unread Inbox articles already fully visible
+  // Start/sync 3-second dwell timer for unread Inbox articles already fully visible
   // without requiring an initial scroll (and right after a refresh guard settles).
   useEffect(() => {
     if (filter !== 'inbox' || isSettingsOpen || isRefreshing || unreadInboxIdSet.size === 0) {
@@ -2743,10 +2761,8 @@ export default function App() {
               onOpenWebUrl={setWebViewUrl}
               onSelectEpisode={(ep) => {
                 setIsSettingsOpen(false);
-                setFilter(ep.isRead && ep.isFavorite ? 'saved' : 'podcasts');
-                if (podcastsFeature.selectedEpisodeId !== ep.id) {
-                  podcastsFeature.handleEpisodeClick(ep);
-                }
+                setFilter('podcasts');
+                podcastsFeature.openAndExpandEpisode(ep);
               }}
             />
           }
@@ -2797,10 +2813,8 @@ export default function App() {
           onAddPodcast={podcastsFeature.addPodcast}
           onOpenWebUrl={setWebViewUrl}
           onSelectEpisode={(ep) => {
-            setFilter(ep.isRead && ep.isFavorite ? 'saved' : 'podcasts');
-            if (podcastsFeature.selectedEpisodeId !== ep.id) {
-              podcastsFeature.handleEpisodeClick(ep);
-            }
+            setFilter('podcasts');
+            podcastsFeature.openAndExpandEpisode(ep);
           }}
         />
         {/* [PODCASTS-MODULE:END] */}

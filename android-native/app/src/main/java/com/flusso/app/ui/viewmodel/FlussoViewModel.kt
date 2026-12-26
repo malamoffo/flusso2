@@ -35,6 +35,16 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+/**
+ * Immutable UI snapshot driving the native Android RSS, Saved, and Reddit shell.
+ *
+ * Key invariants for future maintainers / AI agents:
+ * - **Refresh policy**: RSS refresh runs ONLY on app startup or when manually triggered (pull or
+ *   button). Periodic background RSS WorkManager sync and new-content notifications are removed.
+ * - **`stickyReadIds`**: Keeps articles marked read during the current Inbox Unread session visible
+ *   in place until the user refreshes or switches tabs, preventing jarring list jumps while reading.
+ * - **Mark All as Read**: Explicitly clears `stickyReadIds` and marks active RSS or Reddit items read.
+ */
 data class FlussoUiState(
     val activeSection: FlussoSection = FlussoSection.INBOX,
     val inboxUnreadOnly: Boolean = true,

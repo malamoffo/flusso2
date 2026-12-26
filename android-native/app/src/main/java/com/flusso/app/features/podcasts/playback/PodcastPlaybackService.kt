@@ -70,6 +70,28 @@ import kotlin.math.abs
  * Application-scoped podcast playback engine powered by Media3 [ExoPlayer] and
  * integrated with [PodcastPlaybackService] ([MediaLibraryService]) for background playback,
  * system media notifications, lockscreen controls, and Android Auto.
+ *
+ * Architecture & invariants for future maintainers / AI agents:
+ * - **Library tree (Android Auto)**:
+ *   - `ROOT_ID` (`"root"`): exposes two browsable folders with live DB-backed counts:
+ *     - `NODE_QUEUE` (`"auto_queue"`): unread/queued + active episodes from `podcast_episodes`.
+ *     - `NODE_RECENT` (`"auto_recent"`): latest 10 published episodes across subscribed shows,
+ *       served **cache-first** from `podcast_recent_cache` (offline safe) and refreshed silently
+ *       in the background when older than 5 minutes (guarded by an `AtomicBoolean`).
+ * - **Artwork URIs**: Every browsable/playable `MediaItem` maps artwork through
+ *   [PodcastArtworkProvider] (`content://com.flusso.app.podcast.artwork/...`) with fallback to
+ *   the parent podcast cover. Blank `artworkUrl` values must use `takeIf { it.isNotBlank() }`.
+ * - **Progress extras**: Android Auto playback bars use both `android.media.extra.PLAYBACK_STATUS`
+ *   and `androidx.media.MediaItem.Extras.COMPLETION_PERCENTAGE` (Double in `0.0..1.0`).
+ * - **Voice search & playback resumption**:
+ *   - `onSearch` / `onGetSearchResult` merge DB rows and `podcast_recent_cache`.
+ *   - `onSetMediaItems` supports `requestMetadata.searchQuery` for voice-initiated playback.
+ *   - `onPlaybackResumption` returns a failed future (`UnsupportedOperationException`) when empty
+ *     and avoids side effects when `isForPlayback == false`.
+ * - **Audio focus & call interruptions**: ExoPlayer handles focus loss; transient call pauses
+ *   are tracked to auto-resume cleanly once audio focus returns.
+ * - **State persistence**: Previous track position is persisted when switching tracks or loading
+ *   externally (`syncStateFromExternalLoad`). Read/unread status is NEVER changed on play or open.
  */
 @OptIn(UnstableApi::class)
 object PodcastPlaybackManager {
@@ -640,7 +662,7 @@ object PodcastPlaybackManager {
             putInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", 1)
             putInt("android.media.extra.PLAYBACK_STATUS", completionStatus)
             if (completionStatus == 1 && completionPercentage > 0.0) {
-                putDouble("android.media.extra.COMPLETION_PERCENTAGE", completionPercentage)
+                putDouble("androidx.media.MediaItem.Extras.COMPLETION_PERCENTAGE", completionPercentage)
             }
         }
         val metadata = MediaMetadata.Builder()

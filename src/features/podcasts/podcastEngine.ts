@@ -2,6 +2,18 @@ import DOMPurify from 'dompurify';
 import { getSafeUrl, proxyFetch } from '../../services/rssEngine';
 import { Podcast, PodcastChapter, PodcastEpisode, PodcastSearchResult } from './types';
 
+/**
+ * Web companion podcast engine mirroring Android's `PodcastParser`, `PodcastSearchService`,
+ * and the latest-10 cache portion of `PodcastRepository`.
+ *
+ * Storage contract (`localStorage`):
+ * - `STORAGE_PODCASTS_KEY`: subscribed podcasts (with Apple/Spreaker directory metadata upgrades).
+ * - `STORAGE_PODCAST_EPISODES_KEY`: active unread episodes + saved favorites.
+ * - `STORAGE_PODCAST_DISMISSED_KEY`: capped ring of read/dismissed episode IDs to prevent re-adding.
+ * - `STORAGE_PODCAST_RECENT_CACHE_KEY`: map of `podcastId -> latest 10 PodcastEpisode[]` kept
+ *   separate from the unread queue so Subscriptions modals open instantly offline. Network errors
+ *   must preserve existing cached entries instead of clearing them.
+ */
 export const STORAGE_PODCASTS_KEY = 'flusso2_podcasts_v1';
 export const STORAGE_PODCAST_EPISODES_KEY = 'flusso2_podcast_episodes_v1';
 export const STORAGE_PODCAST_DISMISSED_KEY = 'flusso2_podcast_dismissed_v1';

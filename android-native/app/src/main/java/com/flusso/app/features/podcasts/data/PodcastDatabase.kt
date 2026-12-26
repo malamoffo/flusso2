@@ -13,6 +13,18 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
+/**
+ * Room database schema for the self-contained Podcast module (version 6).
+ *
+ * Maintenance notes for future maintainers / AI agents:
+ * - **Tables**: `podcasts`, `podcast_episodes`, `podcast_dismissed_ids`, and `podcast_recent_cache`
+ *   (added in `MIGRATION_5_6` for instant offline latest-10 episodes & Android Auto `Recenti`).
+ * - **Migration rule**: Room strictly validates SQLite column defaults against generated entity
+ *   metadata. Never add `DEFAULT ''` in manual `MIGRATION_*` SQL unless the Kotlin entity column
+ *   matches it exactly (e.g., `description` in `podcast_recent_cache` has no SQL default).
+ * - **Non-destructive**: Always add explicit `MIGRATION_X_Y` objects; never enable destructive
+ *   fallback so user subscriptions, favorites, and playback positions survive upgrades.
+ */
 @Dao
 interface PodcastDao {
     @Query("SELECT * FROM podcasts ORDER BY LOWER(title) ASC")

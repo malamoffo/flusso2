@@ -26,17 +26,25 @@ import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.net.URLEncoder
 import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
  * Standard ContentProvider serving podcast artwork to Android Auto and system media sessions
- * via content:// URIs.
+ * via `content://com.flusso.app.podcast.artwork/art?url=<encoded>` URIs.
  *
- * - Pinned artworks (favorite episodes, subscribed shows, cached latest 10 episodes) live in
- *   `filesDir/podcast_artwork_pinned` so the OS never purges them and LRU eviction cannot remove
- *   covers needed when Android Auto opens offline.
- * - Ephemeral artworks live in `cacheDir/podcast_artwork_cache` with LRU eviction.
+ * Key invariants for future maintainers / AI agents:
+ * - **Dual storage**:
+ *   - `filesDir/podcast_artwork_pinned`: protected covers for subscribed shows, favorited episodes,
+ *     and the cached latest-10 recent episodes per subscription. Immune to OS cache purge and LRU
+ *     eviction so Android Auto always shows covers offline. Orphans are cleaned in `syncPinnedArtworks`.
+ *   - `cacheDir/podcast_artwork_cache`: ephemeral covers with LRU eviction (`MAX_CACHE_FILES`).
+ * - **URI decoding gotcha**: `Uri.getQueryParameter("url")` already URL-decodes once; do NOT call
+ *   `URLDecoder.decode` again or URLs containing `%20`/`%2B`/`%25` will break.
+ * - **Concurrency**: Uses a fixed 32-stripe lock array (`urlLocks`) indexed by hash to serialize
+ *   downloads per URL without `ConcurrentHashMap.remove` race conditions. Writes go to unique
+ *   temp files with atomic `renameTo` (copy fallback).
+ * - **MIME & metadata**: `getType()` sniffs magic bytes (PNG/WebP/GIF/JPEG), and `query()` serves
+ *   `OpenableColumns` (`DISPLAY_NAME`, `SIZE`) required by strict MediaBrowser/Auto clients.
  */
 class PodcastArtworkProvider : ContentProvider() {
 
@@ -48,7 +56,7 @@ class PodcastArtworkProvider : ContentProvider() {
         private const val MAX_IMAGE_BYTES = 8 * 1024 * 1024 // 8 MB safety cap
 
         private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        private val urlLocks = ConcurrentHashMap<String, Any>()
+        private val urlLocks = Array(32) { Any() }
 
         private val artworkClient by lazy {
             FlussoHttpClient.okHttp.newBuilder()
@@ -205,7 +213,7 @@ class PodcastArtworkProvider : ContentProvider() {
                 return targetFile
             }
 
-            val lock = urlLocks.computeIfAbsent(hash) { Any() }
+            val lock = urlLocks[(hash.hashCode() and 0x7FFFFFFF) % urlLocks.size]
             return synchronized(lock) {
                 try {
                     if (targetFile.exists() && targetFile.length() > 0L) {
@@ -281,8 +289,6 @@ class PodcastArtworkProvider : ContentProvider() {
                     }
                 } catch (_: Throwable) {
                     null
-                } finally {
-                    urlLocks.remove(hash, lock)
                 }
             }
         }
