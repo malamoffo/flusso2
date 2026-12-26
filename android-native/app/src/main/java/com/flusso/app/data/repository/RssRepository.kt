@@ -162,7 +162,10 @@ class RssRepository(private val db: FlussoDatabase) {
 
     suspend fun markIdsAsRead(ids: List<String>) = withContext(Dispatchers.IO) {
         if (ids.isNotEmpty()) {
-            db.articleDao().markIdsAsRead(ids, System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            ids.chunked(500).forEach { chunk ->
+                db.articleDao().markIdsAsRead(chunk, now)
+            }
         }
     }
 

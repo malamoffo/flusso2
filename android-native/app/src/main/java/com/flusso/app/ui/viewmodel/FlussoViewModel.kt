@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -492,19 +493,22 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
     fun markArticleAsRead(articleId: String) {
         viewModelScope.launch {
             rssRepository.markAsRead(articleId)
-            FlussoLatestWidgetProvider.updateAll(getApplication())
+            runCatching { FlussoLatestWidgetProvider.updateAll(getApplication()) }
         }
     }
 
     fun markVisibleArticlesAsRead(ids: List<String>) {
         if (ids.isEmpty()) return
-        val current = inputs.value
-        if (current.activeSection == FlussoSection.INBOX && current.inboxUnreadOnly) {
-            inputs.value = current.copy(stickyReadIds = current.stickyReadIds + ids)
+        inputs.update { current ->
+            if (current.activeSection == FlussoSection.INBOX && current.inboxUnreadOnly) {
+                current.copy(stickyReadIds = current.stickyReadIds + ids)
+            } else {
+                current
+            }
         }
         viewModelScope.launch {
             rssRepository.markIdsAsRead(ids)
-            FlussoLatestWidgetProvider.updateAll(getApplication())
+            runCatching { FlussoLatestWidgetProvider.updateAll(getApplication()) }
         }
     }
 
@@ -513,17 +517,20 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun markAllAsRead() {
+        val isReddit = inputs.value.activeSection == FlussoSection.REDDIT
+        inputs.update { current ->
+            current.copy(
+                isMarkAllDialogOpen = false,
+                stickyReadIds = if (isReddit) current.stickyReadIds else emptySet()
+            )
+        }
         viewModelScope.launch {
-            if (inputs.value.activeSection == FlussoSection.REDDIT) {
+            if (isReddit) {
                 redditRepository.markAllAsRead()
             } else {
                 rssRepository.markAllAsRead()
-                FlussoLatestWidgetProvider.updateAll(getApplication())
+                runCatching { FlussoLatestWidgetProvider.updateAll(getApplication()) }
             }
-            inputs.value = inputs.value.copy(
-                isMarkAllDialogOpen = false,
-                stickyReadIds = emptySet()
-            )
         }
     }
 
@@ -580,10 +587,16 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openArticle(article: ArticleEntity) {
-        if (!article.isRead) {
-            val current = inputs.value
-            if (current.activeSection == FlussoSection.INBOX && current.inboxUnreadOnly) {
-                inputs.value = current.copy(stickyReadIds = current.stickyReadIds + article.id)
+        val latest = uiState.value.inboxArticles.firstOrNull { it.id == article.id }
+            ?: uiState.value.savedArticles.firstOrNull { it.id == article.id }
+            ?: article
+        if (!latest.isRead || !article.isRead) {
+            inputs.update { current ->
+                if (current.activeSection == FlussoSection.INBOX && current.inboxUnreadOnly) {
+                    current.copy(stickyReadIds = current.stickyReadIds + article.id)
+                } else {
+                    current
+                }
             }
             markArticleAsRead(article.id)
         }
