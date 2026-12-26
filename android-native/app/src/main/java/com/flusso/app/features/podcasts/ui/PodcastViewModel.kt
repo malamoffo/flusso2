@@ -258,7 +258,8 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         } else {
             inputs.value.selectedPodcastId
         }
-        val alreadyUnreadInDb = uiState.value.allEpisodes.any { it.id == episode.id && !it.isRead }
+        val alreadyUnreadInDb = uiState.value.allEpisodes.any { it.id == episode.id && !it.isRead } &&
+            inputs.value.searchQuery.isBlank()
         inputs.value = inputs.value.copy(
             selectedPodcastId = nextPodcastFilter,
             selectedEpisodeId = episode.id,

@@ -209,6 +209,9 @@ fun MainShellScreen(
                 return@LaunchedEffect
             }
             // [PODCASTS-MODULE:BEGIN]
+            if (pendingPodcastExpandScrollId != null) {
+                return@LaunchedEffect
+            }
             if (skipNextPodcastReset && (uiState.activeSection == FlussoSection.PODCASTS || uiState.activeSection == FlussoSection.SAVED)) {
                 skipNextPodcastReset = false
                 return@LaunchedEffect
@@ -336,12 +339,19 @@ fun MainShellScreen(
     var autoCollapsedPodcastEpId by remember { mutableStateOf<String?>(null) }
     var openedPodcastInfoId by remember { mutableStateOf<String?>(null) }
     var podcastExpandedAtMs by remember { mutableStateOf(0L) }
-    LaunchedEffect(podcastUiState.selectedEpisodeId, uiState.activeSection, podcastUiState.visibleEpisodes.size, podcastUiState.savedEpisodes.size) {
+    LaunchedEffect(
+        pendingPodcastExpandScrollId,
+        podcastUiState.selectedEpisodeId,
+        uiState.activeSection,
+        podcastUiState.visibleEpisodes.size,
+        podcastUiState.savedEpisodes.size
+    ) {
         val pendingId = pendingPodcastExpandScrollId
         if (pendingId != null && uiState.activeSection == FlussoSection.PODCASTS) {
             val idx = podcastUiState.visibleEpisodes.indexOfFirst { it.id == pendingId }
             if (idx >= 0) {
                 pendingPodcastExpandScrollId = null
+                skipNextPodcastReset = false
                 lastExpandedPodcastEpId = pendingId
                 podcastExpandedAtMs = System.currentTimeMillis()
                 bottomBarVisible = true
@@ -354,6 +364,7 @@ fun MainShellScreen(
             val savedIdx = podcastUiState.savedEpisodes.indexOfFirst { it.id == pendingId }
             if (savedIdx >= 0) {
                 pendingPodcastExpandScrollId = null
+                skipNextPodcastReset = false
                 lastExpandedPodcastEpId = pendingId
                 podcastExpandedAtMs = System.currentTimeMillis()
                 bottomBarVisible = true
@@ -1186,8 +1197,14 @@ fun MainShellScreen(
                         }
                         skipNextPodcastReset = uiState.activeSection != destination
                         pendingPodcastExpandScrollId = target.id
+                        podcastExpandedAtMs = System.currentTimeMillis()
                         podcastViewModel.openAndExpandEpisode(target)
-                        scope.launch { pagerState.animateScrollToPage(destination.index) }
+                        viewModel.onSectionSelectedFromPager(destination)
+                        scope.launch {
+                            if (pagerState.currentPage != destination.index) {
+                                pagerState.scrollToPage(destination.index)
+                            }
+                        }
                     },
                     onTogglePlayPause = podcastViewModel::togglePlayPause,
                     onSkipForward15 = { podcastViewModel.skipBy(15, ep) },
@@ -1382,8 +1399,14 @@ fun MainShellScreen(
             onSelectEpisode = { ep ->
                 skipNextPodcastReset = uiState.activeSection != FlussoSection.PODCASTS
                 pendingPodcastExpandScrollId = ep.id
+                podcastExpandedAtMs = System.currentTimeMillis()
                 podcastViewModel.openAndExpandEpisode(ep)
-                scope.launch { pagerState.animateScrollToPage(FlussoSection.PODCASTS.index) }
+                viewModel.onSectionSelectedFromPager(FlussoSection.PODCASTS)
+                scope.launch {
+                    if (pagerState.currentPage != FlussoSection.PODCASTS.index) {
+                        pagerState.scrollToPage(FlussoSection.PODCASTS.index)
+                    }
+                }
             }
         )
         // [PODCASTS-MODULE:END]
@@ -1462,11 +1485,17 @@ fun MainShellScreen(
                             )
                         },
                         onSelectEpisode = { ep ->
-                            viewModel.toggleSettingsOpen()
                             skipNextPodcastReset = uiState.activeSection != FlussoSection.PODCASTS
                             pendingPodcastExpandScrollId = ep.id
+                            podcastExpandedAtMs = System.currentTimeMillis()
                             podcastViewModel.openAndExpandEpisode(ep)
-                            scope.launch { pagerState.animateScrollToPage(FlussoSection.PODCASTS.index) }
+                            viewModel.onSectionSelectedFromPager(FlussoSection.PODCASTS)
+                            viewModel.toggleSettingsOpen()
+                            scope.launch {
+                                if (pagerState.currentPage != FlussoSection.PODCASTS.index) {
+                                    pagerState.scrollToPage(FlussoSection.PODCASTS.index)
+                                }
+                            }
                         }
                     )
                 }

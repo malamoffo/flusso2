@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -50,21 +49,28 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -83,6 +89,7 @@ import com.flusso.app.features.podcasts.data.PodcastEpisodeEntity
 import com.flusso.app.features.podcasts.data.PodcastParser
 import com.flusso.app.ui.theme.FlussoColors
 import com.flusso.app.util.BrowserHelper
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -118,9 +125,14 @@ fun PodcastEpisodeCard(
 ) {
     val context = LocalContext.current
     val platformContext = LocalPlatformContext.current
-    val scope = rememberCoroutineScope()
-    val holdProgress = remember { Animatable(0f) }
-    var isHolding by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
+    val holdProgress = remember(episode.id) { Animatable(0f) }
+    var longPressHandled by remember(episode.id) { mutableStateOf(false) }
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnToggleFavorite by rememberUpdatedState(onToggleFavorite)
+    val borderPath = remember { Path() }
+    val segmentPath = remember { Path() }
+    val pathMeasure = remember { PathMeasure() }
     var episodeImageFailed by remember(episode.artworkUrl) { mutableStateOf(false) }
     var podcastImageFailed by remember(podcastArtworkUrl) { mutableStateOf(false) }
 
@@ -210,35 +222,86 @@ fun PodcastEpisodeCard(
                     }
                 }
             }
-            .pointerInput(episode.id, isExpanded) {
-                detectTapGestures(
-                    onTap = { onClick() },
-                    onPress = {
-                        if (isExpanded) return@detectTapGestures
-                        var completed = false
-                        val job = scope.launch {
-                            delay(70L)
-                            isHolding = true
-                            holdProgress.snapTo(0f)
-                            holdProgress.animateTo(
-                                targetValue = 1f,
-                                animationSpec = tween(1580, easing = LinearEasing)
+            .drawWithContent {
+                drawContent()
+
+                val progress = if (isExpanded) 0f else holdProgress.value
+                if (progress > 0f) {
+                    val cornerPx = 24.dp.toPx()
+                    val strokePx = 3.5.dp.toPx()
+                    val halfStroke = strokePx / 2f
+                    val progressCorner = (cornerPx - halfStroke).coerceAtLeast(0f)
+                    borderPath.reset()
+                    borderPath.addRoundRect(
+                        RoundRect(
+                            rect = Rect(
+                                left = halfStroke,
+                                top = halfStroke,
+                                right = size.width - halfStroke,
+                                bottom = size.height - halfStroke
+                            ),
+                            cornerRadius = CornerRadius(progressCorner, progressCorner)
+                        )
+                    )
+                    pathMeasure.setPath(borderPath, false)
+                    segmentPath.reset()
+                    pathMeasure.getSegment(
+                        startDistance = 0f,
+                        stopDistance = pathMeasure.length * progress.coerceIn(0f, 1f),
+                        destination = segmentPath,
+                        startWithMoveTo = true
+                    )
+                    drawPath(
+                        path = segmentPath,
+                        color = PodcastColors.FavoriteGold.copy(alpha = 0.35f),
+                        style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                    drawPath(
+                        path = segmentPath,
+                        color = PodcastColors.FavoriteGold,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                    )
+                }
+            }
+            .then(
+                if (!isExpanded) {
+                    Modifier.pointerInput(episode.id) {
+                        coroutineScope {
+                            detectTapGestures(
+                                onPress = {
+                                    longPressHandled = false
+                                    val holdJob = launch {
+                                        delay(70L)
+                                        holdProgress.snapTo(0f)
+                                        holdProgress.animateTo(
+                                            targetValue = 1f,
+                                            animationSpec = tween(durationMillis = 1580, easing = LinearEasing)
+                                        )
+                                        longPressHandled = true
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        currentOnToggleFavorite()
+                                    }
+                                    tryAwaitRelease()
+                                    holdJob.cancel()
+                                    launch {
+                                        holdProgress.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = tween(durationMillis = 180)
+                                        )
+                                    }
+                                },
+                                onTap = {
+                                    if (!longPressHandled) {
+                                        currentOnClick()
+                                    }
+                                }
                             )
-                            completed = true
-                            onToggleFavorite()
-                            delay(140L)
-                            isHolding = false
-                            holdProgress.snapTo(0f)
-                        }
-                        tryAwaitRelease()
-                        if (!completed) {
-                            job.cancel()
-                            isHolding = false
-                            scope.launch { holdProgress.snapTo(0f) }
                         }
                     }
-                )
-            }
+                } else {
+                    Modifier
+                }
+            )
     ) {
         Column(
             modifier = Modifier
@@ -566,8 +629,8 @@ fun PodcastEpisodeCard(
                             PodcastChaptersService.stripChapterLinesFromShowNotes(raw, resolvedChapters)
                         } else raw
                     }
-                    val notesAnnotated = remember(cleanedNotesSource) {
-                        buildShowNotesAnnotated(cleanedNotesSource)
+                    val notesAnnotated = remember(cleanedNotesSource, accentSoft) {
+                        buildShowNotesAnnotated(cleanedNotesSource, accentSoft)
                     }
                     if (notesAnnotated.isNotEmpty()) {
                         @Suppress("DEPRECATION")
@@ -615,24 +678,6 @@ fun PodcastEpisodeCard(
                     }
                 }
             }
-        }
-
-        if (!isExpanded && isHolding && holdProgress.value > 0f) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .drawWithCache {
-                        val stroke = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
-                        val radius = CornerRadius(24.dp.toPx(), 24.dp.toPx())
-                        onDrawBehind {
-                            drawRoundRect(
-                                color = PodcastColors.FavoriteGold.copy(alpha = 0.45f + 0.55f * holdProgress.value),
-                                cornerRadius = radius,
-                                style = stroke
-                            )
-                        }
-                    }
-            )
         }
 
         if (progressPct > 0f) {
@@ -720,7 +765,7 @@ private fun formatEpisodeDate(ts: Long): String {
     return SimpleDateFormat(pattern, Locale.ITALIAN).format(Date(ts))
 }
 
-private fun buildShowNotesAnnotated(raw: String): AnnotatedString {
+private fun buildShowNotesAnnotated(raw: String, linkColor: Color): AnnotatedString {
     if (raw.isBlank()) return AnnotatedString("")
     return runCatching {
         val spanned = Html.fromHtml(raw, Html.FROM_HTML_MODE_COMPACT)
@@ -733,7 +778,7 @@ private fun buildShowNotesAnnotated(raw: String): AnnotatedString {
                 val end = spanned.getSpanEnd(span).coerceIn(start, text.length)
                 if (end > start && span.url.startsWith("http", true)) {
                     addStyle(
-                        SpanStyle(color = PodcastColors.Soft, textDecoration = TextDecoration.Underline),
+                        SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
                         start,
                         end
                     )
