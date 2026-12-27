@@ -552,8 +552,8 @@ fun MainShellScreen(
 
     // Mark Inbox articles as read according to all 4 RSS rules:
     // 1) Mark All as Read button marks all RSS articles read (handled in FlussoViewModel.markAllAsRead).
-    // 2) Immediately once scrolled past the top edge of the screen (only for items previously seen
-    //    at or below the viewport via `eligibleForTopPass`, never newly prepended items on refresh).
+    // 2) Immediately once an article starts exiting the top edge of the screen, even partially
+    //    (`itemTop < viewportStart`, guarded by `eligibleForTopPass` so prepended items never false-trigger).
     // 3) Immediately when expanded/opened (handled in FlussoViewModel.openArticle).
     // 4) After 2 continuous seconds (2000ms) while even PARTIALLY visible inside the viewport.
     //
@@ -564,13 +564,12 @@ fun MainShellScreen(
     //   falsely marking freshly prepended items above the scroll anchor, while letting users mark
     //   articles read by scrolling immediately during startup refresh.
     // - `LazyColumn` uses `contentPadding(top = topHeaderPaddingDp)`, so `info.viewportStartOffset`
-    //   is negative (`-beforeContentPadding`). Match `scrollFadeItem`'s top exit (`10.dp`) so items
-    //   mark as read right as they leave the physical top edge even if `firstVisibleItemIndex` lags.
-    // - Dwell visibility uses partial intersection (`itemBottom > viewportStart + topPassOffsetPx &&
+    //   is negative (`-beforeContentPadding`) and equals the physical top edge of the viewport.
+    //   Trigger top-pass as soon as `itemTop < viewportStart` (partial exit past top edge).
+    // - Dwell visibility uses partial intersection (`itemBottom > viewportStart &&
     //   itemTop < viewportEnd`) so tall image cards that exceed viewport height still trigger the 2s rule.
     // - Use `SystemClock.elapsedRealtime()` (monotonic) so wall-clock/NTP adjustments cannot break timers.
     val latestInboxArticles by rememberUpdatedState(uiState.inboxArticles)
-    val topPassOffsetPx = with(density) { 10.dp.roundToPx() }
     LaunchedEffect(inboxListState, uiState.activeSection, uiState.inboxUnreadOnly) {
         if (uiState.activeSection != FlussoSection.INBOX) return@LaunchedEffect
         val markedInSession = HashSet<String>()
@@ -600,9 +599,9 @@ fun MainShellScreen(
                     if (id !in unreadById) continue
                     val itemTop = item.offset
                     val itemBottom = item.offset + item.size
-                    if (itemBottom <= viewportStart + topPassOffsetPx) {
+                    if (itemTop < viewportStart) {
                         passedTopVisibleIds.add(id)
-                    } else if (itemBottom > viewportStart + topPassOffsetPx && itemTop < viewportEnd) {
+                    } else if (itemBottom > viewportStart && itemTop < viewportEnd) {
                         visibleUnreadIds.add(id)
                     }
                 }

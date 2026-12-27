@@ -2,9 +2,9 @@
  * flusso2 Web Preview Companion (1:1 UI/UX parity with `android-native/` Jetpack Compose app).
  *
  * Key invariants for future maintainers / AI agents:
- * - **RSS Inbox auto-read**: Unread articles become read immediately when scrolled past the top
- *   edge (only if previously seen at/below viewport) OR after `DWELL_READ_MS` (3000 ms) continuously
- *   fully visible on screen — including while scrolled to the top (`scrollTop <= 4`).
+ * - **RSS Inbox auto-read**: Unread articles become read immediately when exiting even partially
+ *   past the top edge (only if previously seen at/below viewport) OR after `DWELL_READ_MS` (2000 ms)
+ *   continuously at least partially visible on screen — including while scrolled to the top.
  * - **Refresh policy**: Manual pull/button or app startup ONLY (no background RSS polling or
  *   new-content notifications). Always keep the "Mark All as Read" action accessible in RSS Inbox.
  * - **Modular podcasts**: All podcast imports, state, UI, and handlers are wrapped in balanced
@@ -719,7 +719,7 @@ export default function App() {
   }, [podcastsFeature.selectedEpisodeId, filter]);
   // [PODCASTS-MODULE:END]
 
-  const DWELL_READ_MS = 3000;
+  const DWELL_READ_MS = 2000;
   const pendingReadSinceRef = useRef<Map<string, number>>(new Map());
   const readTimeoutRef = useRef<number | null>(null);
   const eligibleForTopPassRef = useRef<Set<string>>(new Set());
@@ -1526,57 +1526,53 @@ export default function App() {
           return;
         }
         const unreadPassedTop: string[] = [];
-        const unreadFullyVisible: string[] = [];
+        const unreadPartiallyVisible: string[] = [];
         el.querySelectorAll<HTMLElement>('[data-inbox-article-id][data-unread="1"]').forEach((node) => {
           const id = node.dataset.inboxArticleId;
           if (!id || !unreadInboxIdSet.has(id)) return;
           const r = node.getBoundingClientRect();
-          if (r.bottom <= rootRect.top + 8) {
+          if (r.top < rootRect.top) {
             if (eligibleForTopPassRef.current.has(id)) {
               unreadPassedTop.push(id);
             }
-          } else {
+          } else if (r.bottom > rootRect.top && r.top < rootRect.bottom) {
             eligibleForTopPassRef.current.add(id);
-            if (r.top >= rootRect.top && r.bottom <= rootRect.bottom) {
-              unreadFullyVisible.push(id);
-            }
+            unreadPartiallyVisible.push(id);
           }
         });
 
         if (unreadPassedTop.length > 0) {
           markArticlesReadNow(unreadPassedTop);
         }
-        syncVisibleReadTimers(unreadFullyVisible);
+        syncVisibleReadTimers(unreadPartiallyVisible);
       }
     });
   };
 
-  // Start/sync 3-second dwell timer for unread Inbox articles already fully visible
+  // Start/sync 2-second dwell timer for unread Inbox articles at least partially visible
   // without requiring an initial scroll (and right after a refresh guard settles).
   useEffect(() => {
     if (filter !== 'inbox' || isSettingsOpen || isRefreshing || unreadInboxIdSet.size === 0) {
       return;
     }
-    const checkFullyVisible = () => {
+    const checkVisible = () => {
       const el = inboxScrollRef.current;
       if (!el || isRefreshingRef.current || Date.now() < postRefreshGuardUntilRef.current) return;
       const rootRect = el.getBoundingClientRect();
-      const unreadFullyVisible: string[] = [];
+      const unreadPartiallyVisible: string[] = [];
       el.querySelectorAll<HTMLElement>('[data-inbox-article-id][data-unread="1"]').forEach((node) => {
         const id = node.dataset.inboxArticleId;
         if (!id || !unreadInboxIdSet.has(id)) return;
         const r = node.getBoundingClientRect();
-        if (r.bottom > rootRect.top + 8) {
+        if (r.top >= rootRect.top && r.top < rootRect.bottom) {
           eligibleForTopPassRef.current.add(id);
-        }
-        if (r.top >= rootRect.top && r.bottom <= rootRect.bottom) {
-          unreadFullyVisible.push(id);
+          unreadPartiallyVisible.push(id);
         }
       });
-      syncVisibleReadTimers(unreadFullyVisible);
+      syncVisibleReadTimers(unreadPartiallyVisible);
     };
     const guardRemaining = Math.max(0, postRefreshGuardUntilRef.current - Date.now());
-    const timer = window.setTimeout(checkFullyVisible, guardRemaining + 60);
+    const timer = window.setTimeout(checkVisible, guardRemaining + 60);
     return () => window.clearTimeout(timer);
   }, [filter, isSettingsOpen, isRefreshing, unreadInboxIdSet, syncVisibleReadTimers]);
 
