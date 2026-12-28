@@ -15,6 +15,10 @@ on:
         required: false
         default: 'Flusso2 Release'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -94,8 +98,6 @@ jobs:
           echo "tag=${TAG_VAL}" >> "$GITHUB_OUTPUT"
           echo "title=${CLEAN_TITLE}" >> "$GITHUB_OUTPUT"
           echo "expected_version_name=${EXPECTED_VERSION}" >> "$GITHUB_OUTPUT"
-
-
 
       - name: Prepare Release Keystore
         env:

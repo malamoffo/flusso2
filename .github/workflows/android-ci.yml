@@ -27,8 +27,8 @@ permissions:
   contents: read
 
 jobs:
-  validate-and-test:
-    name: Code Quality & Unit Tests (Unified)
+  build-and-test:
+    name: Lint, Unit Tests & Benchmarks
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -38,6 +38,44 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Determine Benchmark Execution Need
+        id: check_benchmarks
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FORCE_BENCHMARKS: ${{ github.event.inputs.force_benchmarks }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          SHOULD_RUN=false
+          REASON=""
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$FORCE_BENCHMARKS" = "true" ]; then
+            SHOULD_RUN=true
+            REASON="Manually dispatched workflow run"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            SHOULD_RUN=true
+            REASON="Push to default branch (${GITHUB_REF})"
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            if echo "$PR_LABELS" | grep -qiE 'benchmark|perf|performance|run-benchmarks'; then
+              SHOULD_RUN=true
+              REASON="PR labeled with performance/benchmark label"
+            else
+              git fetch --no-tags origin "$BASE_REF" --depth=20 || true
+              CHANGED_FILES=$(git diff --name-only "origin/$BASE_REF"...HEAD 2>/dev/null || git diff --name-only HEAD^1 HEAD 2>/dev/null || true)
+              if echo "$CHANGED_FILES" | grep -qE '^android-native/app/src/main/java/com/flusso/app/data/|^android-native/app/src/test/java/com/flusso/app/(PerformanceBenchmarkTest|BenchmarkTest)|^\.github/workflows/android-ci\.yml'; then
+                SHOULD_RUN=true
+                REASON="Changes in data engine, parser, benchmark test or CI workflow"
+              else
+                REASON="No data/parser/benchmark modifications detected in PR"
+              fi
+            fi
+          fi
+
+          echo "should_run=$SHOULD_RUN" >> "$GITHUB_OUTPUT"
+          echo "reason=$REASON" >> "$GITHUB_OUTPUT"
+          echo "Benchmarks: should_run=$SHOULD_RUN ($REASON)"
 
       - name: Set up JDK 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -54,20 +92,24 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Run Unified Lint & Functional Tests
+      - name: Run Lint & Functional Unit Tests
         run: |
           set -euo pipefail
-          ./gradlew lintDebug testDebugUnitTest -PtestSuite=functional --continue --info | tee build_output.log
+          ./gradlew lintDebug testDebugUnitTest -PtestSuite=functional --continue --stacktrace
 
-      - name: Summarize Functional Unit Test Results
+      - name: Summarize & Archive Functional Test Results
         if: always()
         run: |
           set -euo pipefail
+          mkdir -p ci-reports/functional
+          cp -r app/build/reports/tests/testDebugUnitTest ci-reports/functional/html 2>/dev/null || true
+          cp -r app/build/test-results/testDebugUnitTest ci-reports/functional/xml 2>/dev/null || true
+
           python3 - <<'PY'
           import glob, os, xml.etree.ElementTree as ET
 
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-          xml_files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
+          xml_files = sorted(glob.glob("ci-reports/functional/xml/TEST-*.xml"))
 
           lines = [
               "### 🧪 Flusso2 Functional Unit Test Results",
@@ -104,136 +146,28 @@ jobs:
               raise SystemExit("No functional JUnit test results were produced.")
           PY
 
-      - name: Upload Lint Report
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: android-lint-report
-          path: android-native/app/build/reports/lint-results-debug.*
-          retention-days: 7
-
-      - name: Upload Functional Unit Test Reports & Build Log
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: unit-test-reports
-          path: |
-            android-native/app/build/reports/tests/testDebugUnitTest/
-            android-native/app/build/test-results/testDebugUnitTest/
-            android-native/build_output.log
-          retention-days: 14
-
-  performance-tests:
-    name: Performance & Parser Benchmarks
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        shell: bash
-        working-directory: ./android-native
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-
-      - name: Determine Benchmark Execution Need
-        id: check_trigger
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          FORCE_BENCHMARKS: ${{ github.event.inputs.force_benchmarks }}
-          BASE_REF: ${{ github.base_ref }}
-          PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
-        run: |
-          set -euo pipefail
-          SHOULD_RUN=false
-          REASON=""
-
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            SHOULD_RUN=true
-            REASON="Manually dispatched workflow run"
-          elif [ "$EVENT_NAME" = "push" ]; then
-            SHOULD_RUN=true
-            REASON="Push to default branch (${GITHUB_REF})"
-          elif [ "$EVENT_NAME" = "pull_request" ]; then
-            if echo "$PR_LABELS" | grep -qiE 'benchmark|perf|performance|run-benchmarks'; then
-              SHOULD_RUN=true
-              REASON="PR labeled with performance/benchmark label"
-            else
-              git fetch origin "$BASE_REF" --depth=20 || true
-              CHANGED_FILES=$(git diff --name-only "origin/$BASE_REF"...HEAD || git diff --name-only HEAD~1 || true)
-              echo "Changed files detected:"
-              echo "$CHANGED_FILES"
-
-              if echo "$CHANGED_FILES" | grep -qE '^android-native/app/src/main/java/com/flusso/app/data/|^android-native/app/src/test/java/com/flusso/app/PerformanceBenchmarkTest|^android-native/app/src/test/java/com/flusso/app/BenchmarkTest|^\.github/workflows/android-ci\.yml'; then
-                SHOULD_RUN=true
-                REASON="Changes in data engine, parser, benchmark test or CI workflow"
-              else
-                REASON="No data/parser/benchmark modifications detected in PR"
-              fi
-            fi
-          fi
-
-          if [ "$FORCE_BENCHMARKS" = "true" ]; then
-            SHOULD_RUN=true
-            REASON="Forced via workflow_dispatch input"
-          fi
-
-          echo "should_run=$SHOULD_RUN" >> "$GITHUB_OUTPUT"
-          echo "reason=$REASON" >> "$GITHUB_OUTPUT"
-          echo "Decision: should_run=$SHOULD_RUN, reason: $REASON"
-
-      - name: Log Benchmark Skip Notice
-        if: steps.check_trigger.outputs.should_run != 'true'
-        run: |
-          set -euo pipefail
-          echo "### ⚡ Flusso2 Performance Benchmarks: SKIPPED" >> "$GITHUB_STEP_SUMMARY"
-          echo "Reason: ${{ steps.check_trigger.outputs.reason }}." >> "$GITHUB_STEP_SUMMARY"
-          echo "Benchmarks run automatically on pushes to \`main\`/\`master\`, on PRs modifying data/parsers/benchmarks, or by adding the \`run-benchmarks\` label to the PR." >> "$GITHUB_STEP_SUMMARY"
-          echo "Skipping benchmarks for this run."
-
-      - name: Set up JDK 17
-        if: steps.check_trigger.outputs.should_run == 'true'
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Setup Gradle
-        if: steps.check_trigger.outputs.should_run == 'true'
-        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
-        with:
-          gradle-version: '9.6.0'
-          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
-
-      - name: Make gradlew executable
-        if: steps.check_trigger.outputs.should_run == 'true'
-        run: chmod +x gradlew
-
       - name: Run Performance Benchmarks
-        if: steps.check_trigger.outputs.should_run == 'true'
+        id: run_benchmarks
+        if: steps.check_benchmarks.outputs.should_run == 'true'
         run: |
           set -euo pipefail
-          ./gradlew testDebugUnitTest -PtestSuite=benchmark --info | tee benchmark_output.log
+          ./gradlew testDebugUnitTest -PtestSuite=benchmark --stacktrace
 
-      - name: Generate Benchmark Summary from JUnit Reports
-        if: steps.check_trigger.outputs.should_run == 'true' && always()
+      - name: Summarize & Archive Benchmark Results
+        if: steps.check_benchmarks.outputs.should_run == 'true' && always() && steps.run_benchmarks.outcome != 'skipped'
         run: |
           set -euo pipefail
+          mkdir -p ci-reports/benchmark
+          cp -r app/build/reports/tests/testDebugUnitTest ci-reports/benchmark/html 2>/dev/null || true
+          cp -r app/build/test-results/testDebugUnitTest ci-reports/benchmark/xml 2>/dev/null || true
+
           python3 - <<'PY'
-          import glob, os, re, xml.etree.ElementTree as ET
+          import glob, os, xml.etree.ElementTree as ET
 
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-          xml_files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
+          xml_files = sorted(glob.glob("ci-reports/benchmark/xml/TEST-*.xml"))
 
           metrics = []
-          if os.path.isfile("benchmark_output.log"):
-              with open("benchmark_output.log", "r", encoding="utf-8", errors="replace") as lf:
-                  for line in lf:
-                      if "BENCHMARK_METRIC|" in line:
-                          parts = dict(item.split("=", 1) for item in line.strip().split("BENCHMARK_METRIC|", 1)[1].split("|") if "=" in item)
-                          metrics.append(parts)
-
           rows = []
           total_cases = 0
           failed_cases = 0
@@ -243,7 +177,11 @@ jobs:
               sys_out = (root.findtext("system-out") or "") + "\n" + (root.findtext("system-err") or "")
               for line in sys_out.splitlines():
                   if "BENCHMARK_METRIC|" in line:
-                      parts = dict(item.split("=", 1) for item in line.strip().split("BENCHMARK_METRIC|", 1)[1].split("|") if "=" in item)
+                      parts = dict(
+                          item.split("=", 1)
+                          for item in line.strip().split("BENCHMARK_METRIC|", 1)[1].split("|")
+                          if "=" in item
+                      )
                       if parts not in metrics:
                           metrics.append(parts)
 
@@ -265,15 +203,15 @@ jobs:
                   matched = None
                   for m in metrics:
                       mname = m.get("name", "").lower()
-                      if ("rss" in name.lower() and "rss" in mname) or \
-                         ("discovery" in name.lower() and "discovery" in mname) or \
-                         ("opml" in name.lower() and "opml" in mname) or \
-                         ("query" in name.lower() and "query" in mname) or \
-                         ("room" in name.lower() and "room" in mname):
+                      if any(k in name.lower() and k in mname for k in ("rss", "discovery", "opml", "query", "room")):
                           matched = m
                           break
 
-                  measured = f"{matched['elapsed_ms']} ms (budget < {matched['budget_ms']} ms)" if matched and "elapsed_ms" in matched else f"{time_s * 1000:.1f} ms"
+                  measured = (
+                      f"{matched['elapsed_ms']} ms (budget < {matched['budget_ms']} ms)"
+                      if matched and "elapsed_ms" in matched
+                      else f"{time_s * 1000:.1f} ms"
+                  )
                   rows.append(f"| `{name}` | {measured} | {status} |")
 
           lines = [
@@ -296,13 +234,18 @@ jobs:
               raise SystemExit("No benchmark test cases were executed.")
           PY
 
-      - name: Upload Benchmark Reports & Logs
-        if: steps.check_trigger.outputs.should_run == 'true' && always()
+      - name: Log Benchmark Skip Notice
+        if: steps.check_benchmarks.outputs.should_run != 'true'
+        run: |
+          echo "### ⚡ Flusso2 Performance Benchmarks: SKIPPED" >> "$GITHUB_STEP_SUMMARY"
+          echo "Reason: ${{ steps.check_benchmarks.outputs.reason }}." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload CI Reports
+        if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: benchmark-reports
+          name: android-ci-reports
           path: |
-            android-native/app/build/reports/tests/testDebugUnitTest/
-            android-native/app/build/test-results/testDebugUnitTest/
-            android-native/benchmark_output.log
-          retention-days: 14
+            android-native/app/build/reports/lint-results-debug.*
+            android-native/ci-reports/
+          retention-days: 7
