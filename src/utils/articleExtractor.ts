@@ -20,6 +20,73 @@ export interface AllowedEmbed {
   provider: string;
 }
 
+const ALLOWED_EMBED_EXACT_HOSTS = new Set([
+  'www.youtube-nocookie.com',
+  'player.vimeo.com',
+  'open.spotify.com',
+  'w.soundcloud.com',
+  'embed.podcasts.apple.com',
+  'bandcamp.com',
+  'www.dailymotion.com',
+  'dailymotion.com',
+  'geo.dailymotion.com',
+  'rumble.com',
+  'odysee.com',
+  'player.twitch.tv',
+  'substack.com',
+]);
+
+function isSafeEmbedHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  if (ALLOWED_EMBED_EXACT_HOSTS.has(lower)) return true;
+  if (lower.endsWith('.substack.com')) {
+    const sub = lower.slice(0, -'.substack.com'.length);
+    return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(sub);
+  }
+  return false;
+}
+
+function getVerifiedHttpsEmbedSrc(rawUrl: string): string | null {
+  const safe = getSafeUrl(rawUrl);
+  if (!safe) return null;
+  try {
+    const parsed = new URL(safe);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+    if (!isSafeEmbedHost(parsed.hostname)) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function hasUnsafePathSegments(pathname: string): boolean {
+  const decoded = (() => {
+    try {
+      return decodeURIComponent(pathname);
+    } catch {
+      return pathname;
+    }
+  })();
+  return decoded.split('/').some((seg) => seg === '..' || seg === '.') || decoded.includes('\\');
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function stripTrailingSlashes(path: string): string {
+  let end = path.length;
+  while (end > 0 && path.charCodeAt(end - 1) === 47) {
+    end--;
+  }
+  return end === path.length ? path : path.slice(0, end);
+}
+
 export function normalizeAllowedEmbedUrl(rawUrl: string): AllowedEmbed | null {
   const trimmed = (rawUrl || '').trim();
   if (!trimmed) return null;
@@ -35,40 +102,50 @@ export function normalizeAllowedEmbedUrl(rawUrl: string): AllowedEmbed | null {
 
   const host = parsed.hostname.toLowerCase();
   const path = parsed.pathname;
+  if (hasUnsafePathSegments(path)) return null;
 
-  // YouTube / YouTube NoCookie / youtu.be
-  const ytMatch = candidate.match(
-    /(?:youtube(?:-nocookie)?\.com\/(?:embed\/|v\/|watch\?v=|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i
-  );
-  if (
-    ytMatch?.[1] &&
-    (host === 'youtube.com' ||
-      host === 'www.youtube.com' ||
-      host === 'm.youtube.com' ||
-      host === 'youtube-nocookie.com' ||
-      host === 'www.youtube-nocookie.com' ||
-      host === 'youtu.be')
+  // YouTube / YouTube NoCookie / youtu.be (extract ID strictly from parsed path or query)
+  let ytId: string | null = null;
+  if (host === 'youtu.be') {
+    const seg = path.slice(1).split('/')[0] || '';
+    if (/^[a-zA-Z0-9_-]{11}$/.test(seg)) ytId = seg;
+  } else if (
+    host === 'youtube.com' ||
+    host === 'www.youtube.com' ||
+    host === 'm.youtube.com' ||
+    host === 'youtube-nocookie.com' ||
+    host === 'www.youtube-nocookie.com'
   ) {
-    return {
-      src: `https://www.youtube-nocookie.com/embed/${ytMatch[1]}?rel=0&playsinline=1&modestbranding=1&autoplay=0`,
-      kind: 'video',
-      provider: 'YouTube',
-    };
+    const fromPath = path.match(/^\/(?:embed|v|shorts)\/([a-zA-Z0-9_-]{11})(?:\/|$)/)?.[1];
+    const fromQuery = path === '/watch' ? parsed.searchParams.get('v') : null;
+    if (fromPath) {
+      ytId = fromPath;
+    } else if (fromQuery && /^[a-zA-Z0-9_-]{11}$/.test(fromQuery)) {
+      ytId = fromQuery;
+    }
+  }
+  if (ytId) {
+    const out = new URL(`https://www.youtube-nocookie.com/embed/${encodeURIComponent(ytId)}`);
+    out.search = '?rel=0&playsinline=1&modestbranding=1&autoplay=0';
+    return { src: out.toString(), kind: 'video', provider: 'YouTube' };
   }
 
   // Vimeo
-  if (host === 'player.vimeo.com' && /^\/video\/\d+/.test(path)) {
-    return {
-      src: `https://player.vimeo.com${path}`,
-      kind: 'video',
-      provider: 'Vimeo',
-    };
-  }
-  if ((host === 'vimeo.com' || host === 'www.vimeo.com') && /^\/\d+/.test(path)) {
-    const id = path.match(/^\/(\d+)/)?.[1];
+  if (host === 'player.vimeo.com') {
+    const id = path.match(/^\/video\/(\d+)(?:\/|$)/)?.[1];
     if (id) {
       return {
-        src: `https://player.vimeo.com/video/${id}`,
+        src: new URL(`https://player.vimeo.com/video/${id}`).toString(),
+        kind: 'video',
+        provider: 'Vimeo',
+      };
+    }
+  }
+  if (host === 'vimeo.com' || host === 'www.vimeo.com') {
+    const id = path.match(/^\/(\d+)(?:\/|$)/)?.[1];
+    if (id) {
+      return {
+        src: new URL(`https://player.vimeo.com/video/${id}`).toString(),
         kind: 'video',
         provider: 'Vimeo',
       };
@@ -77,10 +154,10 @@ export function normalizeAllowedEmbedUrl(rawUrl: string): AllowedEmbed | null {
 
   // Spotify
   if (host === 'open.spotify.com') {
-    const embedPath = path.startsWith('/embed/') ? path : `/embed${path}`;
-    if (/^\/embed\/(track|album|playlist|episode|show)\/[a-zA-Z0-9]+/.test(embedPath)) {
+    const match = path.match(/^\/(?:embed\/)?(track|album|playlist|episode|show)\/([a-zA-Z0-9]+)\/?$/);
+    if (match) {
       return {
-        src: `https://open.spotify.com${embedPath}`,
+        src: new URL(`https://open.spotify.com/embed/${match[1]}/${match[2]}`).toString(),
         kind: 'audio',
         provider: 'Spotify',
       };
@@ -89,47 +166,46 @@ export function normalizeAllowedEmbedUrl(rawUrl: string): AllowedEmbed | null {
 
   // SoundCloud
   if (host === 'w.soundcloud.com' && path.startsWith('/player/')) {
-    const scUrl = parsed.searchParams.get('url');
-    if (scUrl) {
-      return {
-        src: `https://w.soundcloud.com/player/?url=${encodeURIComponent(scUrl)}&color=%23ff5500&auto_play=false&hide_related=true&show_comments=false`,
-        kind: 'audio',
-        provider: 'SoundCloud',
-      };
+    const scUrlRaw = parsed.searchParams.get('url');
+    const safeScUrl = scUrlRaw ? getSafeUrl(scUrlRaw) : '';
+    if (safeScUrl) {
+      const out = new URL('https://w.soundcloud.com/player/');
+      out.searchParams.set('url', safeScUrl);
+      out.searchParams.set('color', '#ff5500');
+      out.searchParams.set('auto_play', 'false');
+      out.searchParams.set('hide_related', 'true');
+      out.searchParams.set('show_comments', 'false');
+      return { src: out.toString(), kind: 'audio', provider: 'SoundCloud' };
     }
   }
 
   // Apple Podcasts
   if (host === 'embed.podcasts.apple.com') {
-    return {
-      src: `https://embed.podcasts.apple.com${path}${parsed.search}`,
-      kind: 'audio',
-      provider: 'Apple Podcasts',
-    };
+    const out = new URL(`https://embed.podcasts.apple.com${path}`);
+    out.search = parsed.search;
+    return { src: out.toString(), kind: 'audio', provider: 'Apple Podcasts' };
   }
 
   // Bandcamp
   if (host === 'bandcamp.com' && path.startsWith('/EmbeddedPlayer/')) {
-    return {
-      src: `https://bandcamp.com${path}`,
-      kind: 'audio',
-      provider: 'Bandcamp',
-    };
+    const out = new URL(`https://bandcamp.com${path}`);
+    return { src: out.toString(), kind: 'audio', provider: 'Bandcamp' };
   }
 
   // Dailymotion
-  if ((host === 'www.dailymotion.com' || host === 'dailymotion.com' || host === 'geo.dailymotion.com') && /^\/(embed|player)\//.test(path)) {
-    return {
-      src: `https://${host}${path}${parsed.search}`,
-      kind: 'video',
-      provider: 'Dailymotion',
-    };
+  if (
+    (host === 'www.dailymotion.com' || host === 'dailymotion.com' || host === 'geo.dailymotion.com') &&
+    /^\/(embed|player)\//.test(path)
+  ) {
+    const out = new URL(`https://${host}${path}`);
+    out.search = parsed.search;
+    return { src: out.toString(), kind: 'video', provider: 'Dailymotion' };
   }
 
   // Rumble
   if (host === 'rumble.com' && path.startsWith('/embed/')) {
     return {
-      src: `https://rumble.com${path}`,
+      src: new URL(`https://rumble.com${path}`).toString(),
       kind: 'video',
       provider: 'Rumble',
     };
@@ -138,25 +214,23 @@ export function normalizeAllowedEmbedUrl(rawUrl: string): AllowedEmbed | null {
   // Odysee
   if (host === 'odysee.com' && path.startsWith('/$/embed/')) {
     return {
-      src: `https://odysee.com${path}`,
+      src: new URL(`https://odysee.com${path}`).toString(),
       kind: 'video',
       provider: 'Odysee',
     };
   }
 
-  // Twitch player (keep minimal params)
+  // Twitch player
   if (host === 'player.twitch.tv') {
-    return {
-      src: `https://player.twitch.tv${path}${parsed.search}`,
-      kind: 'video',
-      provider: 'Twitch',
-    };
+    const out = new URL(`https://player.twitch.tv${path}`);
+    out.search = parsed.search;
+    return { src: out.toString(), kind: 'video', provider: 'Twitch' };
   }
 
   // Substack podcast/video embeds
-  if ((host === 'substack.com' || host.endsWith('.substack.com')) && /\/embed\/?/.test(path)) {
+  if (isSafeEmbedHost(host) && (host === 'substack.com' || host.endsWith('.substack.com')) && /\/embed\/?/.test(path)) {
     return {
-      src: `https://${host}${path}`,
+      src: new URL(`https://${host}${path}`).toString(),
       kind: 'audio',
       provider: 'Substack',
     };
@@ -419,9 +493,10 @@ export function sanitizeArticleHtml(rawHtml: string, baseUrl: string, articleTit
     if (tag === 'iframe') {
       const rawSrc = el.getAttribute('src') || el.getAttribute('data-src') || '';
       const embed = normalizeAllowedEmbedUrl(resolveUrl(rawSrc, baseUrl));
-      if (!embed) return null;
+      const safeEmbedSrc = embed ? getVerifiedHttpsEmbedSrc(embed.src) : null;
+      if (!embed || !safeEmbedSrc) return null;
       const outIframe = document.createElement('iframe');
-      outIframe.setAttribute('src', embed.src);
+      outIframe.setAttribute('src', safeEmbedSrc);
       outIframe.setAttribute('title', cleanText(el.getAttribute('title') || '') || `${embed.provider} player`);
       outIframe.setAttribute('loading', 'lazy');
       outIframe.setAttribute('allow', 'accelerometer; encrypted-media; gyroscope; picture-in-picture; fullscreen');
@@ -607,15 +682,21 @@ export function sanitizeArticleHtml(rawHtml: string, baseUrl: string, articleTit
 
 function extractReadableContent(rawHtml: string, article: Article): ArticleContentData | null {
   const prepared = rawHtml
-    .replace(/<media:thumbnail[^>]+url=["']([^"']+)["'][^>]*\/?>/gi, '<img src="$1" />')
+    .replace(/<media:thumbnail[^>]+url=["']([^"']+)["'][^>]*\/?>/gi, (_full, url) => {
+      const safe = getSafeUrl(url);
+      return safe ? `<img src="${escapeHtmlAttr(safe)}" />` : '';
+    })
     .replace(/<media:content[^>]+url=["']([^"']+)["'][^>]*\/?>/gi, (full, url) => {
-      if (/\bmedium=["']audio["']|\btype=["']audio\//i.test(full) || /\.(mp3|m4a|aac|ogg|wav|flac)(\?|$)/i.test(url)) {
-        return `<audio controls preload="metadata" src="${url}"></audio>`;
+      const safe = getSafeUrl(url);
+      if (!safe) return '';
+      const attrUrl = escapeHtmlAttr(safe);
+      if (/\bmedium=["']audio["']|\btype=["']audio\//i.test(full) || /\.(mp3|m4a|aac|ogg|wav|flac)(\?|$)/i.test(safe)) {
+        return `<audio controls preload="metadata" src="${attrUrl}"></audio>`;
       }
-      if (/\bmedium=["']video["']|\btype=["']video\//i.test(full) || /\.(mp4|m4v|webm|mov)(\?|$)/i.test(url)) {
-        return `<video controls playsinline preload="metadata" src="${url}"></video>`;
+      if (/\bmedium=["']video["']|\btype=["']video\//i.test(full) || /\.(mp4|m4v|webm|mov)(\?|$)/i.test(safe)) {
+        return `<video controls playsinline preload="metadata" src="${attrUrl}"></video>`;
       }
-      return `<img src="${url}" />`;
+      return `<img src="${attrUrl}" />`;
     });
 
   const doc = new DOMParser().parseFromString(prepared, 'text/html');
@@ -733,8 +814,12 @@ function extractReadableContent(rawHtml: string, article: Article): ArticleConte
   stripExternalSections(workingCopy);
 
   const sanitized = sanitizeArticleHtml(workingCopy.innerHTML, article.link, article.title);
-  const plainDoc = new DOMParser().parseFromString(sanitized, 'text/html');
-  const plain = cleanText(plainDoc.body.textContent || '');
+  const plainBody = DOMPurify.sanitize(sanitized, {
+    RETURN_DOM: true,
+    ALLOWED_TAGS: [],
+    ALLOWED_ATTR: [],
+  });
+  const plain = cleanText(plainBody?.textContent || '');
   if (plain.length < 120) return null;
 
   return {
@@ -806,10 +891,14 @@ export async function getOrFetchArticleContent(article: Article, signal?: AbortS
 
   const rawFallback =
     (article.content && article.content.trim()) ||
-    `<p>${article.contentSnippet || article.title}</p>`;
+    `<p>${escapeHtmlAttr(article.contentSnippet || article.title)}</p>`;
   const sanitizedFallback = sanitizeArticleHtml(rawFallback, article.link, article.title);
-  const plainDoc = new DOMParser().parseFromString(sanitizedFallback, 'text/html');
-  const plain = cleanText(plainDoc.body.textContent || '');
+  const plainBody = DOMPurify.sanitize(sanitizedFallback, {
+    RETURN_DOM: true,
+    ALLOWED_TAGS: [],
+    ALLOWED_ATTR: [],
+  });
+  const plain = cleanText(plainBody?.textContent || '');
 
   const fallback: ArticleContentData = {
     id: article.id,
@@ -884,7 +973,7 @@ export function normalizeImageSignature(rawUrl: string): { exact: string; pathKe
   try {
     const parsed = new URL(rawUrl.trim());
     const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
-    const path = parsed.pathname.toLowerCase().replace(/\/+$/, '');
+    const path = stripTrailingSlashes(parsed.pathname.toLowerCase());
     const base = path.split('/').pop() || '';
     const fileStem = base
       .replace(/-\d+x\d+(?=\.[a-z0-9]+$)/i, '')
@@ -940,10 +1029,11 @@ export function stripCoverImageFromHtml(html: string, coverUrls: Array<string | 
   // Re-verify every iframe src against our strict embed allowlist after DOMPurify
   Array.from(body.querySelectorAll('iframe')).forEach((iframe) => {
     const embed = normalizeAllowedEmbedUrl(iframe.getAttribute('src') || '');
-    if (!embed) {
+    const safeEmbedSrc = embed ? getVerifiedHttpsEmbedSrc(embed.src) : null;
+    if (!embed || !safeEmbedSrc) {
       iframe.remove();
     } else {
-      iframe.setAttribute('src', embed.src);
+      iframe.setAttribute('src', safeEmbedSrc);
       iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation allow-popups');
       iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
       iframe.setAttribute(

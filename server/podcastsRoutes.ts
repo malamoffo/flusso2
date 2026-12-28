@@ -73,12 +73,16 @@ function findMatchingCategory(rawQuery: string): { id: string; label: string } |
 }
 
 function normalizeFeedUrlKey(url: string): string {
-  return url
+  const normalized = url
     .trim()
     .toLowerCase()
     .replace(/^https?:\/\//, '')
-    .replace(/^www\./, '')
-    .replace(/\/+$/, '');
+    .replace(/^www\./, '');
+  let end = normalized.length;
+  while (end > 0 && normalized.charCodeAt(end - 1) === 47) {
+    end--;
+  }
+  return end === normalized.length ? normalized : normalized.slice(0, end);
 }
 
 function normalizeTitleKey(title: string): string {

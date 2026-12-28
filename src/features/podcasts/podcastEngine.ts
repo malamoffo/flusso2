@@ -213,14 +213,44 @@ export function sanitizeShowNotesHtml(html?: string): string {
   });
 }
 
+const HTML_ENTITY_MAP: Record<string, string> = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&#39;': "'",
+  '&apos;': "'",
+  '&nbsp;': ' ',
+  '&ndash;': '–',
+  '&mdash;': '—',
+};
+
+function decodeHtmlEntitiesOnce(input: string): string {
+  return input.replace(
+    /&(amp|lt|gt|quot|#39|apos|nbsp|ndash|mdash|#x[0-9a-f]+|#\d+);/gi,
+    (entity) => {
+      const lower = entity.toLowerCase();
+      if (lower in HTML_ENTITY_MAP) return HTML_ENTITY_MAP[lower];
+      if (lower.startsWith('&#x')) {
+        const code = parseInt(lower.slice(3, -1), 16);
+        return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+      }
+      if (lower.startsWith('&#')) {
+        const code = parseInt(lower.slice(2, -1), 10);
+        return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+      }
+      return entity;
+    }
+  );
+}
+
 export function stripHtmlToText(html?: string): string {
   if (!html) return '';
-  try {
-    const doc = new DOMParser().parseFromString(html, 'text/html');
-    return (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
-  } catch {
-    return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-  }
+  const stripped = DOMPurify.sanitize(html, {
+    ALLOWED_TAGS: [],
+    ALLOWED_ATTR: [],
+  });
+  return decodeHtmlEntitiesOnce(stripped).replace(/\s+/g, ' ').trim();
 }
 
 export function parseDurationToSeconds(raw?: string | null): number | undefined {
@@ -312,10 +342,17 @@ export function parseChaptersFromShowNotes(htmlOrText?: string, durationSec?: nu
   const normalized = htmlOrText
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|li|div|h[1-6])>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&#8211;|&ndash;|&#8212;|&mdash;/gi, '-');
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&(nbsp|amp|ndash|mdash|#8211|#8212);/gi, (entity) => {
+      switch (entity.toLowerCase()) {
+        case '&nbsp;':
+          return ' ';
+        case '&amp;':
+          return '&';
+        default:
+          return '-';
+      }
+    });
 
   const lines = normalized.split(/\r?\n/);
   const re = /^\s*(?:[-*•]\s*)?[\[\(]?((?:\d{1,2}:)?\d{1,2}:\d{2})[\]\)]?\s*(?:[-–—:|]\s*)?(.{2,140}?)\s*$/;
@@ -378,14 +415,13 @@ export function stripChapterLinesFromShowNotes(
     /^\s*(?:capitoli|chapters?|timestamps?|indice(?:\s+dei\s+capitoli)?|scaletta|chapter\s+list)\s*[:\-–—]?\s*$/i;
 
   let strippedAnyChapterLine = false;
-  const shouldStripTextLine = (rawLine: string): boolean => {
-    const plain = stripHtmlToText(rawLine);
+  const shouldStripPlainText = (rawText: string): boolean => {
+    const plain = rawText.replace(/\s+/g, ' ').trim();
     if (!plain) return false;
     const match = plain.match(timestampLineRe);
     if (!match) return false;
     const sec = parseTimecodeToSeconds(match[1]);
     if (sec === undefined) return false;
-    // Strip if it matches a known chapter timestamp OR looks like a clear timestamp-chapter line
     if (chapterStarts.has(Math.floor(sec)) || (plain.length <= 160 && /\S+\s+\S+/.test(plain))) {
       strippedAnyChapterLine = true;
       return true;
@@ -393,70 +429,100 @@ export function stripChapterLinesFromShowNotes(
     return false;
   };
 
+  const filterBrSeparatedLines = (container: Element, ownerDoc: Document): boolean => {
+    const groups: Node[][] = [[]];
+    for (const child of Array.from(container.childNodes)) {
+      if (child.nodeType === Node.ELEMENT_NODE && (child as Element).tagName === 'BR') {
+        groups.push([]);
+      } else {
+        groups[groups.length - 1].push(child);
+      }
+    }
+    const keptGroups = groups.filter((group) => {
+      const text = group.map((n) => n.textContent || '').join('');
+      return !shouldStripPlainText(text);
+    });
+    if (keptGroups.length === groups.length) return false;
+
+    const nonEmptyGroups = keptGroups.filter((group) =>
+      group.some((n) => (n.textContent || '').trim().length > 0 || n.nodeType === Node.ELEMENT_NODE)
+    );
+    if (nonEmptyGroups.length === 0) {
+      container.replaceChildren();
+      return true;
+    }
+    const frag = ownerDoc.createDocumentFragment();
+    nonEmptyGroups.forEach((group, idx) => {
+      if (idx > 0) frag.appendChild(ownerDoc.createElement('br'));
+      for (const node of group) {
+        frag.appendChild(node);
+      }
+    });
+    container.replaceChildren(frag);
+    return true;
+  };
+
   try {
-    const doc = new DOMParser().parseFromString(htmlOrText, 'text/html');
+    const body = DOMPurify.sanitize(htmlOrText, {
+      RETURN_DOM: true,
+      ALLOWED_TAGS: [
+        'p', 'br', 'strong', 'b', 'em', 'i', 'u', 'a', 'ul', 'ol', 'li',
+        'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'code', 'div', 'span',
+      ],
+      ALLOWED_ATTR: ['href', 'target', 'rel'],
+    });
+    if (!body) return htmlOrText;
+    const ownerDoc = body.ownerDocument;
 
     // Remove list items that are chapter entries
-    const listItems = Array.from(doc.body.querySelectorAll('li'));
-    for (const li of listItems) {
-      if (shouldStripTextLine(li.textContent || '')) {
+    for (const li of Array.from(body.querySelectorAll('li'))) {
+      if (shouldStripPlainText(li.textContent || '')) {
         li.remove();
       }
     }
 
     // Remove empty lists left over
-    for (const list of Array.from(doc.body.querySelectorAll('ul, ol'))) {
+    for (const list of Array.from(body.querySelectorAll('ul, ol'))) {
       if ((list.textContent || '').trim() === '' && list.children.length === 0) {
         list.remove();
       }
     }
 
-    // Process paragraphs/divs/blockquotes, splitting on <br>
-    const blocks = Array.from(doc.body.querySelectorAll('p, div, blockquote'));
-    for (const block of blocks) {
+    // Process paragraphs/divs/blockquotes by splitting child nodes on <br> (no innerHTML reassignment)
+    for (const block of Array.from(body.querySelectorAll('p, div, blockquote'))) {
       if (block.querySelector('p, div, ul, ol, blockquote')) continue;
-      const parts = block.innerHTML.split(/<br\s*\/?>/i);
-      const kept = parts.filter((part) => !shouldStripTextLine(part));
-      if (kept.length !== parts.length) {
-        const rejoined = kept
-          .map((p) => p.trim())
-          .filter(Boolean)
-          .join('<br>');
-        if (!stripHtmlToText(rejoined)) {
+      if (filterBrSeparatedLines(block, ownerDoc)) {
+        if ((block.textContent || '').replace(/\s+/g, ' ').trim() === '' && block.children.length === 0) {
           block.remove();
-        } else {
-          block.innerHTML = rejoined;
         }
       }
     }
 
+    // Handle bare text nodes + <br> directly inside <body>
+    if (!body.querySelector('p, div, ul, ol, li, blockquote')) {
+      filterBrSeparatedLines(body, ownerDoc);
+      return body.innerHTML.trim();
+    }
+
     // Remove orphaned "Capitoli:" / "Chapters:" headings if chapter lines were removed
     if (strippedAnyChapterLine) {
-      for (const el of Array.from(doc.body.querySelectorAll('h1, h2, h3, h4, h5, h6, p, div, strong, b'))) {
+      for (const el of Array.from(body.querySelectorAll('h1, h2, h3, h4, h5, h6, p, div, strong, b'))) {
         if (el.children.length > 0 && el.tagName !== 'P' && el.tagName !== 'DIV') continue;
-        const text = stripHtmlToText(el.innerHTML);
+        const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
         if (chapterHeadingRe.test(text)) {
           el.remove();
         }
       }
     }
 
-    // Also handle bare text nodes + <br> directly inside <body>
-    const bodyHtml = doc.body.innerHTML;
-    if (!/<(p|div|ul|ol|li|blockquote)\b/i.test(bodyHtml)) {
-      const lines = bodyHtml.split(/<br\s*\/?>|\r?\n/i);
-      const kept = lines.filter((line) => !shouldStripTextLine(line));
-      return kept.join('<br>').trim();
-    }
-
-    return doc.body.innerHTML
+    return body.innerHTML
       .replace(/(?:<br\s*\/?>\s*){3,}/gi, '<br><br>')
       .replace(/^(?:\s*<br\s*\/?>)+|(?:\s*<br\s*\/?>)+$/gi, '')
       .trim();
   } catch {
     return htmlOrText
       .split(/\r?\n/)
-      .filter((line) => !shouldStripTextLine(line))
+      .filter((line) => !shouldStripPlainText(line))
       .join('\n')
       .trim();
   }
@@ -650,27 +716,116 @@ export async function resolveRssPodcastFromDirectories(
   return (data?.match as PodcastSearchResult | null) || null;
 }
 
+function stripXmlCommentsLinear(input: string): string {
+  let out = '';
+  let pos = 0;
+  while (pos < input.length) {
+    const start = input.indexOf('<!--', pos);
+    if (start === -1) {
+      out += input.slice(pos);
+      break;
+    }
+    out += input.slice(pos, start);
+    const end = input.indexOf('-->', start + 4);
+    if (end === -1) {
+      throw new Error('File OPML non valido o corrotto.');
+    }
+    pos = end + 3;
+  }
+  return out;
+}
+
+function parseXmlAttributes(rawAttrs: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  let i = 0;
+  const n = rawAttrs.length;
+  while (i < n) {
+    while (i < n && /\s/.test(rawAttrs[i])) i++;
+    if (i >= n || rawAttrs[i] === '/') break;
+    const nameStart = i;
+    while (i < n && /[a-zA-Z0-9_.:-]/.test(rawAttrs[i])) i++;
+    const name = rawAttrs.slice(nameStart, i).toLowerCase();
+    while (i < n && /\s/.test(rawAttrs[i])) i++;
+    if (rawAttrs[i] !== '=') {
+      while (i < n && !/\s/.test(rawAttrs[i])) i++;
+      continue;
+    }
+    i++; // skip '='
+    while (i < n && /\s/.test(rawAttrs[i])) i++;
+    const quote = rawAttrs[i];
+    if (quote !== '"' && quote !== "'") break;
+    i++; // skip opening quote
+    const valStart = i;
+    const valEnd = rawAttrs.indexOf(quote, valStart);
+    if (valEnd === -1) {
+      throw new Error('File OPML non valido o corrotto.');
+    }
+    const rawVal = rawAttrs.slice(valStart, valEnd);
+    if (name) {
+      attrs[name] = decodeHtmlEntitiesOnce(rawVal).trim();
+    }
+    i = valEnd + 1;
+  }
+  return attrs;
+}
+
 export function parsePodcastOpml(xml: string): { title: string; feedUrl: string; link?: string }[] {
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(xml, 'application/xml');
-  if (doc.querySelector('parsererror')) {
+  if (!xml || typeof xml !== 'string') {
     throw new Error('File OPML non valido o corrotto.');
   }
-  const outlines = Array.from(doc.querySelectorAll('outline[xmlUrl], outline[xmlurl]'));
+  const withoutComments = stripXmlCommentsLinear(xml);
+  if (!/<opml\b/i.test(withoutComments) || !/<\/opml\s*>/i.test(withoutComments)) {
+    throw new Error('File OPML non valido o corrotto.');
+  }
+
   const results: { title: string; feedUrl: string; link?: string }[] = [];
   const seen = new Set<string>();
+  const lower = withoutComments.toLowerCase();
+  let pos = 0;
 
-  for (const el of outlines) {
-    const rawXml = (el.getAttribute('xmlUrl') || el.getAttribute('xmlurl') || '').trim();
-    if (!rawXml || !/^https?:\/\//i.test(rawXml)) continue;
-    const key = rawXml.toLowerCase();
+  while (pos < withoutComments.length) {
+    const start = lower.indexOf('<outline', pos);
+    if (start === -1) break;
+    const nextChar = lower[start + 8] || '';
+    if (nextChar !== ' ' && nextChar !== '\t' && nextChar !== '\n' && nextChar !== '\r' && nextChar !== '/' && nextChar !== '>') {
+      pos = start + 8;
+      continue;
+    }
+
+    // Find the closing '>' outside quoted attribute strings
+    let i = start + 8;
+    let inQuote: string | null = null;
+    while (i < withoutComments.length) {
+      const ch = withoutComments[i];
+      if (inQuote) {
+        if (ch === inQuote) inQuote = null;
+      } else if (ch === '"' || ch === "'") {
+        inQuote = ch;
+      } else if (ch === '>') {
+        break;
+      }
+      i++;
+    }
+    if (i >= withoutComments.length || inQuote) {
+      throw new Error('File OPML non valido o corrotto.');
+    }
+
+    const attrs = parseXmlAttributes(withoutComments.slice(start + 8, i));
+    pos = i + 1;
+
+    const rawXml = attrs.xmlurl || '';
+    const safeFeedUrl = rawXml && /^https?:\/\//i.test(rawXml) ? getSafeUrl(rawXml) : '';
+    if (!safeFeedUrl) continue;
+    const key = safeFeedUrl.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
 
-    const title = (el.getAttribute('title') || el.getAttribute('text') || rawXml).trim();
-    const link = (el.getAttribute('htmlUrl') || el.getAttribute('htmlurl') || '').trim() || undefined;
-    results.push({ title, feedUrl: rawXml, link });
+    const title = (attrs.title || attrs.text || safeFeedUrl).trim();
+    const rawHtmlUrl = attrs.htmlurl || '';
+    const safeLink = rawHtmlUrl && /^https?:\/\//i.test(rawHtmlUrl) ? getSafeUrl(rawHtmlUrl) || undefined : undefined;
+    results.push({ title, feedUrl: safeFeedUrl, link: safeLink });
   }
+
   return results;
 }
 
