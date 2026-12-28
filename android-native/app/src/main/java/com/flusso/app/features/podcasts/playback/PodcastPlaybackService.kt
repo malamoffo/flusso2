@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.os.bundleOf
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -1020,16 +1021,26 @@ class PodcastPlaybackService : MediaLibraryService() {
         ): Boolean {
             @Suppress("DEPRECATION")
             val event = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
-            if (event != null && event.action == KeyEvent.ACTION_DOWN) {
-                when (event.keyCode) {
-                    KeyEvent.KEYCODE_MEDIA_PAUSE,
-                    KeyEvent.KEYCODE_MEDIA_STOP -> {
-                        PodcastPlaybackManager.markExplicitUserPause()
+            if (event != null) {
+                if (event.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT) {
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+                        session.player.isCommandAvailable(Player.COMMAND_SEEK_FORWARD)
+                    ) {
+                        session.player.seekForward()
                     }
-                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-                    KeyEvent.KEYCODE_HEADSETHOOK -> {
-                        if (session.player.isPlaying || session.player.playWhenReady) {
+                    return true
+                }
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    when (event.keyCode) {
+                        KeyEvent.KEYCODE_MEDIA_PAUSE,
+                        KeyEvent.KEYCODE_MEDIA_STOP -> {
                             PodcastPlaybackManager.markExplicitUserPause()
+                        }
+                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                        KeyEvent.KEYCODE_HEADSETHOOK -> {
+                            if (session.player.isPlaying || session.player.playWhenReady) {
+                                PodcastPlaybackManager.markExplicitUserPause()
+                            }
                         }
                     }
                 }
@@ -1546,7 +1557,7 @@ class PodcastPlaybackService : MediaLibraryService() {
             }
         setMediaNotificationProvider(notificationProvider)
 
-        val player = PodcastPlaybackManager.ensurePlayer(this)
+        val player = buildSessionPlayer(PodcastPlaybackManager.ensurePlayer(this))
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(MainActivity.EXTRA_OPEN_SECTION, "podcasts")
@@ -1624,6 +1635,22 @@ class PodcastPlaybackService : MediaLibraryService() {
         mediaLibrarySession = null
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun buildSessionPlayer(player: Player): Player {
+        return object : ForwardingPlayer(player) {
+            override fun seekToNext() {
+                if (isCommandAvailable(Player.COMMAND_SEEK_FORWARD)) {
+                    seekForward()
+                }
+            }
+
+            override fun seekToNextMediaItem() {
+                if (isCommandAvailable(Player.COMMAND_SEEK_FORWARD)) {
+                    seekForward()
+                }
+            }
+        }
     }
 
     private fun buildSkipBackButton(): CommandButton {
