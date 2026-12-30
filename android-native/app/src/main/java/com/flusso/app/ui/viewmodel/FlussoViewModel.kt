@@ -30,6 +30,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
@@ -143,6 +144,8 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
     private val backupRepository = BackupRepository(db)
 
     private val inputs = MutableStateFlow(FilterUiInputs())
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
     private val readerInputs = MutableStateFlow(ReaderUiInputs())
     private val settingsInputs = MutableStateFlow(SettingsUiInputs())
     private var refreshJob: Job? = null
@@ -342,6 +345,7 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
         if (inputs.value.activeSection != section) {
             closeArticle()
             closeRedditPost()
+            _searchQuery.value = ""
             inputs.value = inputs.value.copy(
                 activeSection = section,
                 selectedSourceId = "all",
@@ -390,6 +394,7 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             closeArticle()
             closeRedditPost()
+            _searchQuery.value = ""
             inputs.value = current.copy(
                 activeSection = target,
                 inboxUnreadOnly = if (target == FlussoSection.INBOX) false else current.inboxUnreadOnly,
@@ -535,14 +540,11 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleSearch() {
-        val next = !inputs.value.isSearchOpen
-        inputs.value = inputs.value.copy(
-            isSearchOpen = next,
-            searchQuery = if (next) inputs.value.searchQuery else ""
-        )
+        inputs.value = inputs.value.copy(isSearchOpen = !inputs.value.isSearchOpen)
     }
 
     fun setSearchQuery(query: String) {
+        _searchQuery.value = query
         inputs.value = inputs.value.copy(searchQuery = query)
     }
 

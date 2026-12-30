@@ -62,6 +62,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -91,6 +92,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.flusso.app.data.model.ArticleEntity
@@ -140,6 +144,7 @@ fun MainShellScreen(
     onExitApp: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val liveSearchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     // [PODCASTS-MODULE:BEGIN]
     val podcastUiState by podcastViewModel.uiState.collectAsStateWithLifecycle()
     // [PODCASTS-MODULE:END]
@@ -331,8 +336,8 @@ fun MainShellScreen(
     }
 
     // [PODCASTS-MODULE:BEGIN]
-    LaunchedEffect(uiState.searchQuery) {
-        podcastViewModel.setSearchQuery(uiState.searchQuery)
+    LaunchedEffect(liveSearchQuery) {
+        podcastViewModel.setSearchQuery(liveSearchQuery)
     }
 
     var lastExpandedPodcastEpId by remember { mutableStateOf<String?>(null) }
@@ -569,6 +574,20 @@ fun MainShellScreen(
     // - Dwell visibility uses partial intersection (`itemBottom > viewportStart &&
     //   itemTop < viewportEnd`) so tall image cards that exceed viewport height still trigger the 2s rule.
     // - Use `SystemClock.elapsedRealtime()` (monotonic) so wall-clock/NTP adjustments cannot break timers.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isAppResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            isAppResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val latestIsDwellPaused by rememberUpdatedState(
+        uiState.isSettingsOpen || uiState.selectedImageUrl != null || !isAppResumed
+    )
     val latestInboxArticles by rememberUpdatedState(uiState.inboxArticles)
     LaunchedEffect(inboxListState, uiState.activeSection, uiState.inboxUnreadOnly) {
         if (uiState.activeSection != FlussoSection.INBOX) return@LaunchedEffect
@@ -609,6 +628,7 @@ fun MainShellScreen(
                     firstIdx = firstIdx,
                     firstOffset = firstOffset,
                     autoScrolling = isAutoScrollingToTop,
+                    dwellPaused = latestIsDwellPaused,
                     hasVisibleLayout = visibleItems.isNotEmpty(),
                     articleCount = articles.size,
                     unreadCount = unreadById.size,
@@ -617,7 +637,7 @@ fun MainShellScreen(
                 )
             }.collect { snapshot ->
                 val articles = latestInboxArticles
-                if (articles.isEmpty() || snapshot.autoScrolling) {
+                if (articles.isEmpty() || snapshot.autoScrolling || snapshot.dwellPaused) {
                     dwellJob?.cancel()
                     dwellJob = null
                     visibleSinceMs.clear()
@@ -1104,7 +1124,7 @@ fun MainShellScreen(
                 inboxUnreadOnly = uiState.inboxUnreadOnly,
                 redditSort = uiState.redditSort,
                 isSearchOpen = uiState.isSearchOpen,
-                searchQuery = uiState.searchQuery,
+                searchQuery = liveSearchQuery,
                 evidenzaFilter = uiState.selectedEvidenza,
                 feeds = uiState.feeds,
                 selectedSourceId = uiState.selectedSourceId,
@@ -1220,6 +1240,7 @@ fun MainShellScreen(
         FlussoFloatingActions(
             activeSection = uiState.activeSection,
             isSearchOpen = uiState.isSearchOpen,
+            hasActiveSearch = liveSearchQuery.isNotBlank(),
             isRefreshing = when (uiState.activeSection) {
                 FlussoSection.REDDIT -> uiState.isRedditRefreshing
                 // [PODCASTS-MODULE:BEGIN]
@@ -1976,6 +1997,7 @@ private data class InboxReadSnapshot(
     val firstIdx: Int,
     val firstOffset: Int,
     val autoScrolling: Boolean,
+    val dwellPaused: Boolean,
     val hasVisibleLayout: Boolean,
     val articleCount: Int,
     val unreadCount: Int,

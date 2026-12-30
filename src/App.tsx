@@ -2435,14 +2435,19 @@ export default function App() {
           <motion.button
             whileTap={{ scale: 0.9 }}
             onClick={() => setIsSearchOpen((prev) => !prev)}
-            className={`w-10 h-10 rounded-full shadow-lg flex items-center justify-center transition-colors cursor-pointer ${
+            className={`relative w-10 h-10 rounded-full shadow-lg flex items-center justify-center transition-colors cursor-pointer ${
               isSearchOpen
                 ? 'bg-indigo-600 text-white'
-                : 'bg-gray-800 text-indigo-400 hover:bg-gray-700'
+                : searchQuery.trim().length > 0
+                  ? 'bg-gray-800 text-indigo-300 ring-1 ring-indigo-400 hover:bg-gray-700'
+                  : 'bg-gray-800 text-indigo-400 hover:bg-gray-700'
             }`}
             aria-label={isSearchOpen ? 'Close search' : 'Open search'}
           >
             <Search className="w-5 h-5" />
+            {!isSearchOpen && searchQuery.trim().length > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-indigo-400 ring-2 ring-gray-800" />
+            )}
           </motion.button>
 
           {(filter === 'inbox' || filter === 'reddit' || /* [PODCASTS-MODULE:BEGIN] */ filter === 'podcasts' /* [PODCASTS-MODULE:END] */) && (

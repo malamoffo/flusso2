@@ -45,6 +45,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,8 +58,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.flusso.app.ui.model.EvidenzaFilter
@@ -311,6 +314,22 @@ fun FlussoHeader(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                var searchFieldValue by remember {
+                    mutableStateOf(
+                        TextFieldValue(
+                            text = searchQuery,
+                            selection = TextRange(searchQuery.length)
+                        )
+                    )
+                }
+                LaunchedEffect(searchQuery) {
+                    if (searchQuery != searchFieldValue.text) {
+                        searchFieldValue = TextFieldValue(
+                            text = searchQuery,
+                            selection = TextRange(searchQuery.length)
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -323,7 +342,7 @@ fun FlussoHeader(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Box(modifier = Modifier.weight(1f)) {
-                        if (searchQuery.isEmpty()) {
+                        if (searchFieldValue.text.isEmpty()) {
                             Text(
                                 text = when (activeSection) {
                                     FlussoSection.REDDIT -> "Search Reddit posts..."
@@ -337,17 +356,25 @@ fun FlussoHeader(
                             )
                         }
                         BasicTextField(
-                            value = searchQuery,
-                            onValueChange = onSearchQueryChange,
+                            value = searchFieldValue,
+                            onValueChange = { next ->
+                                searchFieldValue = next
+                                if (next.text != searchQuery) {
+                                    onSearchQueryChange(next.text)
+                                }
+                            },
                             singleLine = true,
                             textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
                             cursorBrush = SolidColor(FlussoColors.InboxBlue),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
-                    if (searchQuery.isNotEmpty()) {
+                    if (searchFieldValue.text.isNotEmpty()) {
                         IconButton(
-                            onClick = { onSearchQueryChange("") },
+                            onClick = {
+                                searchFieldValue = TextFieldValue("")
+                                onSearchQueryChange("")
+                            },
                             modifier = Modifier.size(28.dp)
                         ) {
                             Icon(

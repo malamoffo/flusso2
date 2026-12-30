@@ -61,6 +61,7 @@ fun FlussoFloatingActions(
     onRefreshFeeds: () -> Unit,
     onOpenMarkAllDialog: () -> Unit,
     modifier: Modifier = Modifier,
+    hasActiveSearch: Boolean = false,
     showMarkAllRead: Boolean = activeSection != FlussoSection.SAVED
 ) {
     val spinTransition = rememberInfiniteTransition(label = "refreshSpin")
@@ -80,21 +81,38 @@ fun FlussoFloatingActions(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // 1. Search Toggle FAB (40.dp)
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .shadow(8.dp, CircleShape)
-                .clip(CircleShape)
-                .background(if (isSearchOpen) FlussoColors.InboxIndigo else FlussoColors.FabDark)
-                .clickable(onClick = onToggleSearch),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = if (isSearchOpen) "Close search" else "Open search",
-                tint = if (isSearchOpen) Color.White else FlussoColors.InboxIndigoLight,
-                modifier = Modifier.size(20.dp)
-            )
+        Box(modifier = Modifier.size(40.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .shadow(8.dp, CircleShape)
+                    .clip(CircleShape)
+                    .background(if (isSearchOpen) FlussoColors.InboxIndigo else FlussoColors.FabDark)
+                    .border(
+                        width = if (!isSearchOpen && hasActiveSearch) 1.5.dp else 0.dp,
+                        color = if (!isSearchOpen && hasActiveSearch) FlussoColors.InboxIndigoLight else Color.Transparent,
+                        shape = CircleShape
+                    )
+                    .clickable(onClick = onToggleSearch),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = if (isSearchOpen) "Close search" else "Open search",
+                    tint = if (isSearchOpen) Color.White else FlussoColors.InboxIndigoLight,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            if (!isSearchOpen && hasActiveSearch) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(FlussoColors.InboxIndigoLight)
+                        .border(1.5.dp, FlussoColors.FabDark, CircleShape)
+                )
+            }
         }
 
         // 2. Refresh / Abort FAB (INBOX and REDDIT, 40.dp)
