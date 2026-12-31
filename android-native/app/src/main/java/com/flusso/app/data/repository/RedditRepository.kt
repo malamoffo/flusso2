@@ -235,7 +235,10 @@ class RedditRepository(private val db: FlussoDatabase) {
 
     suspend fun markIdsAsRead(ids: List<String>) = withContext(Dispatchers.IO) {
         if (ids.isNotEmpty()) {
-            postDao.markIdsAsRead(ids, System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            ids.chunked(500).forEach { chunk ->
+                postDao.markIdsAsRead(chunk, now)
+            }
         }
     }
 

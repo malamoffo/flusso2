@@ -586,16 +586,30 @@ fun MainShellScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val latestIsDwellPaused by rememberUpdatedState(
-        uiState.isSettingsOpen || uiState.selectedImageUrl != null || !isAppResumed
+        uiState.isSettingsOpen ||
+            uiState.isMarkAllDialogOpen ||
+            uiState.isAddFeedDialogOpen ||
+            uiState.isAddSubredditDialogOpen ||
+            // [PODCASTS-MODULE:BEGIN]
+            podcastUiState.isSearchDialogOpen ||
+            // [PODCASTS-MODULE:END]
+            uiState.selectedImageUrl != null ||
+            !isAppResumed
     )
     val latestInboxArticles by rememberUpdatedState(uiState.inboxArticles)
     LaunchedEffect(inboxListState, uiState.activeSection, uiState.inboxUnreadOnly) {
         if (uiState.activeSection != FlussoSection.INBOX) return@LaunchedEffect
-        val markedInSession = HashSet<String>()
+        val markedInSessionAtMs = HashMap<String, Long>()
+        val retryCooldownMs = 1500L
         val eligibleForTopPass = HashSet<String>()
         val visibleSinceMs = HashMap<String, Long>()
         var dwellJob: Job? = null
         val dwellDurationMs = 2000L
+
+        fun canMarkNow(id: String, nowMs: Long): Boolean {
+            val prevMs = markedInSessionAtMs[id] ?: return true
+            return nowMs - prevMs >= retryCooldownMs
+        }
 
         try {
             snapshotFlow {
@@ -612,6 +626,7 @@ fun MainShellScreen(
                 }
                 val visibleUnreadIds = ArrayList<String>(visibleItems.size)
                 val passedTopVisibleIds = ArrayList<String>()
+                val passedTopBelowPaddingIds = ArrayList<String>()
                 for (item in visibleItems) {
                     if (item.size <= 0) continue
                     val id = (item.key as? String) ?: articles.getOrNull(item.index)?.id ?: continue
@@ -620,6 +635,9 @@ fun MainShellScreen(
                     val itemBottom = item.offset + item.size
                     if (itemTop < viewportStart) {
                         passedTopVisibleIds.add(id)
+                        if (itemBottom > 0) {
+                            passedTopBelowPaddingIds.add(id)
+                        }
                     } else if (itemBottom > viewportStart && itemTop < viewportEnd) {
                         visibleUnreadIds.add(id)
                     }
@@ -633,16 +651,26 @@ fun MainShellScreen(
                     articleCount = articles.size,
                     unreadCount = unreadById.size,
                     visibleUnreadIds = visibleUnreadIds,
-                    passedTopVisibleIds = passedTopVisibleIds
+                    passedTopVisibleIds = passedTopVisibleIds,
+                    passedTopBelowPaddingIds = passedTopBelowPaddingIds
                 )
             }.collect { snapshot ->
                 val articles = latestInboxArticles
-                if (articles.isEmpty() || snapshot.autoScrolling || snapshot.dwellPaused) {
+                if (articles.isEmpty() || snapshot.autoScrolling) {
                     dwellJob?.cancel()
                     dwellJob = null
                     visibleSinceMs.clear()
                     return@collect
                 }
+
+                val nowMs = SystemClock.elapsedRealtime()
+                val unreadIdSet = HashSet<String>(articles.size.coerceAtLeast(8))
+                for (art in articles) {
+                    if (!art.isRead) unreadIdSet.add(art.id)
+                }
+                // Drop tracking entries for items that are confirmed read (or no longer in list)
+                // so only genuinely pending unread writes stay under the short retry cooldown.
+                markedInSessionAtMs.keys.retainAll(unreadIdSet)
 
                 // Record every unread item currently at or below the viewport top edge
                 // so brand-new articles prepended above the scroll anchor are never treated as "scrolled past".
@@ -656,23 +684,28 @@ fun MainShellScreen(
                 for (id in snapshot.visibleUnreadIds) {
                     eligibleForTopPass.add(id)
                 }
+                for (id in snapshot.passedTopBelowPaddingIds) {
+                    eligibleForTopPass.add(id)
+                }
 
                 // Mark unread items immediately once they have scrolled past the top edge
-                // (even during background/startup refresh; `eligibleForTopPass` guards prepended items).
+                // (even during background/startup refresh or when dwell timers are paused).
                 if (snapshot.hasVisibleLayout) {
                     val passedTop = ArrayList<String>()
                     val topPassedLimit = (snapshot.firstIdx - 1).coerceAtMost(articles.lastIndex)
                     if (topPassedLimit >= 0) {
                         for (i in 0..topPassedLimit) {
                             val art = articles[i]
-                            if (!art.isRead && art.id in eligibleForTopPass && markedInSession.add(art.id)) {
+                            if (!art.isRead && art.id in eligibleForTopPass && canMarkNow(art.id, nowMs)) {
+                                markedInSessionAtMs[art.id] = nowMs
                                 passedTop.add(art.id)
                                 visibleSinceMs.remove(art.id)
                             }
                         }
                     }
                     for (id in snapshot.passedTopVisibleIds) {
-                        if (id in eligibleForTopPass && markedInSession.add(id)) {
+                        if (id in eligibleForTopPass && canMarkNow(id, nowMs)) {
+                            markedInSessionAtMs[id] = nowMs
                             passedTop.add(id)
                             visibleSinceMs.remove(id)
                         }
@@ -682,12 +715,19 @@ fun MainShellScreen(
                     }
                 }
 
+                // Pause only the 2-second dwell timer when settings/image viewer is open or app is not resumed.
+                if (snapshot.dwellPaused) {
+                    dwellJob?.cancel()
+                    dwellJob = null
+                    visibleSinceMs.clear()
+                    return@collect
+                }
+
                 // Per-article 2-second continuous dwell timer for unread cards PARTIALLY or fully on screen
-                val nowMs = SystemClock.elapsedRealtime()
                 val currentlyVisibleUnread = HashSet<String>(snapshot.visibleUnreadIds.size)
                 var timersChanged = false
                 for (id in snapshot.visibleUnreadIds) {
-                    if (id !in markedInSession) {
+                    if (canMarkNow(id, nowMs)) {
                         currentlyVisibleUnread.add(id)
                         if (visibleSinceMs.putIfAbsent(id, nowMs) == null) {
                             timersChanged = true
@@ -712,7 +752,8 @@ fun MainShellScreen(
                                 val (id, sinceMs) = iter.next()
                                 val elapsed = currentNow - sinceMs
                                 if (elapsed >= dwellDurationMs) {
-                                    if (markedInSession.add(id)) {
+                                    if (canMarkNow(id, currentNow)) {
+                                        markedInSessionAtMs[id] = currentNow
                                         readyIds.add(id)
                                     }
                                     iter.remove()
@@ -2005,6 +2046,7 @@ private data class InboxReadSnapshot(
     val articleCount: Int,
     val unreadCount: Int,
     val visibleUnreadIds: List<String>,
-    val passedTopVisibleIds: List<String>
+    val passedTopVisibleIds: List<String>,
+    val passedTopBelowPaddingIds: List<String>
 )
 

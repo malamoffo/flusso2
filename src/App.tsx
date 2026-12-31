@@ -753,6 +753,31 @@ export default function App() {
   const eligibleForTopPassRef = useRef<Set<string>>(new Set());
   const isRefreshingRef = useRef(isRefreshing);
   const postRefreshGuardUntilRef = useRef<number>(0);
+  const [isPageVisible, setIsPageVisible] = useState(
+    () => (typeof document === 'undefined' ? true : !document.hidden)
+  );
+  const isInboxDwellPaused =
+    isSettingsOpen ||
+    Boolean(selectedImageUrl) ||
+    Boolean(webViewUrl) ||
+    isMarkAllReadOpen ||
+    isAddFeedOpen ||
+    isAddSubredditOpen ||
+    // [PODCASTS-MODULE:BEGIN]
+    podcastsFeature.isAddOpen ||
+    // [PODCASTS-MODULE:END]
+    !isPageVisible;
+  const isInboxDwellPausedRef = useRef(isInboxDwellPaused);
+
+  useEffect(() => {
+    isInboxDwellPausedRef.current = isInboxDwellPaused;
+  }, [isInboxDwellPaused]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => setIsPageVisible(!document.hidden);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, []);
 
   useEffect(() => {
     isRefreshingRef.current = isRefreshing;
@@ -808,7 +833,7 @@ export default function App() {
 
     readTimeoutRef.current = window.setTimeout(() => {
       readTimeoutRef.current = null;
-      if (isRefreshingRef.current || Date.now() < postRefreshGuardUntilRef.current) {
+      if (isRefreshingRef.current || isInboxDwellPausedRef.current || Date.now() < postRefreshGuardUntilRef.current) {
         clearPendingReadTimers();
         return;
       }
@@ -1553,17 +1578,32 @@ export default function App() {
           clearPendingReadTimers();
           return;
         }
+        const topPaddingPx = parseFloat(window.getComputedStyle(el).paddingTop) || 0;
+        const containerHeight = el.clientHeight || rootRect.height;
         const unreadPassedTop: string[] = [];
         const unreadPartiallyVisible: string[] = [];
         el.querySelectorAll<HTMLElement>('[data-inbox-article-id][data-unread="1"]').forEach((node) => {
           const id = node.dataset.inboxArticleId;
           if (!id || !unreadInboxIdSet.has(id)) return;
-          const r = node.getBoundingClientRect();
-          if (r.top < rootRect.top) {
+          // Use layout offsetTop relative to scroll container when available so ScrollFadeCard CSS transforms never skew top-pass detection
+          let itemTop: number;
+          let itemBottom: number;
+          if (node.offsetParent === el && node.offsetHeight > 0) {
+            itemTop = node.offsetTop - el.scrollTop;
+            itemBottom = itemTop + node.offsetHeight;
+          } else {
+            const r = node.getBoundingClientRect();
+            itemTop = r.top - rootRect.top;
+            itemBottom = r.bottom - rootRect.top;
+          }
+          if (itemTop < 0) {
+            if (itemBottom > topPaddingPx) {
+              eligibleForTopPassRef.current.add(id);
+            }
             if (eligibleForTopPassRef.current.has(id)) {
               unreadPassedTop.push(id);
             }
-          } else if (r.bottom > rootRect.top && r.top < rootRect.bottom) {
+          } else if (itemBottom > 0 && itemTop < containerHeight) {
             eligibleForTopPassRef.current.add(id);
             unreadPartiallyVisible.push(id);
           }
@@ -1572,37 +1612,77 @@ export default function App() {
         if (unreadPassedTop.length > 0) {
           markArticlesReadNow(unreadPassedTop);
         }
-        syncVisibleReadTimers(unreadPartiallyVisible);
+        if (isInboxDwellPausedRef.current) {
+          clearPendingReadTimers();
+        } else {
+          syncVisibleReadTimers(unreadPartiallyVisible);
+        }
       }
     });
   };
 
-  // Start/sync 2-second dwell timer for unread Inbox articles at least partially visible
-  // without requiring an initial scroll (and right after a refresh guard settles).
+  // Start/sync 2-second dwell timer (and immediate top-pass check) for unread Inbox articles
+  // at least partially visible without requiring an initial scroll (and right after a refresh guard settles).
   useEffect(() => {
-    if (filter !== 'inbox' || isSettingsOpen || isRefreshing || unreadInboxIdSet.size === 0) {
+    if (filter !== 'inbox' || isRefreshing || unreadInboxIdSet.size === 0) {
+      if (isInboxDwellPaused) clearPendingReadTimers();
       return;
+    }
+    if (isInboxDwellPaused) {
+      clearPendingReadTimers();
     }
     const checkVisible = () => {
       const el = inboxScrollRef.current;
       if (!el || isRefreshingRef.current || Date.now() < postRefreshGuardUntilRef.current) return;
       const rootRect = el.getBoundingClientRect();
+      const topPaddingPx = parseFloat(window.getComputedStyle(el).paddingTop) || 0;
+      const containerHeight = el.clientHeight || rootRect.height;
+      const unreadPassedTop: string[] = [];
       const unreadPartiallyVisible: string[] = [];
       el.querySelectorAll<HTMLElement>('[data-inbox-article-id][data-unread="1"]').forEach((node) => {
         const id = node.dataset.inboxArticleId;
         if (!id || !unreadInboxIdSet.has(id)) return;
-        const r = node.getBoundingClientRect();
-        if (r.top >= rootRect.top && r.top < rootRect.bottom) {
+        let itemTop: number;
+        let itemBottom: number;
+        if (node.offsetParent === el && node.offsetHeight > 0) {
+          itemTop = node.offsetTop - el.scrollTop;
+          itemBottom = itemTop + node.offsetHeight;
+        } else {
+          const r = node.getBoundingClientRect();
+          itemTop = r.top - rootRect.top;
+          itemBottom = r.bottom - rootRect.top;
+        }
+        if (itemTop < 0) {
+          if (itemBottom > topPaddingPx) {
+            eligibleForTopPassRef.current.add(id);
+          }
+          if (eligibleForTopPassRef.current.has(id)) {
+            unreadPassedTop.push(id);
+          }
+        } else if (itemBottom > 0 && itemTop < containerHeight) {
           eligibleForTopPassRef.current.add(id);
           unreadPartiallyVisible.push(id);
         }
       });
-      syncVisibleReadTimers(unreadPartiallyVisible);
+      if (unreadPassedTop.length > 0) {
+        markArticlesReadNow(unreadPassedTop);
+      }
+      if (!isInboxDwellPausedRef.current) {
+        syncVisibleReadTimers(unreadPartiallyVisible);
+      }
     };
     const guardRemaining = Math.max(0, postRefreshGuardUntilRef.current - Date.now());
     const timer = window.setTimeout(checkVisible, guardRemaining + 60);
     return () => window.clearTimeout(timer);
-  }, [filter, isSettingsOpen, isRefreshing, unreadInboxIdSet, syncVisibleReadTimers]);
+  }, [
+    filter,
+    isInboxDwellPaused,
+    isRefreshing,
+    unreadInboxIdSet,
+    clearPendingReadTimers,
+    markArticlesReadNow,
+    syncVisibleReadTimers,
+  ]);
 
   // Preload offscreen article, podcast & Reddit post images in background so scrolling feels instant
   useEffect(() => {

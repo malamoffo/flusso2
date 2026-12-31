@@ -523,17 +523,23 @@ class FlussoViewModel(application: Application) : AndroidViewModel(application) 
 
     fun markAllAsRead() {
         val isReddit = inputs.value.activeSection == FlussoSection.REDDIT
+        val targetIds = if (isReddit) {
+            uiState.value.redditPosts.filter { !it.isRead }.map { it.id }
+        } else {
+            uiState.value.inboxArticles.filter { !it.isRead }.map { it.id }
+        }
         inputs.update { current ->
             current.copy(
                 isMarkAllDialogOpen = false,
                 stickyReadIds = if (isReddit) current.stickyReadIds else emptySet()
             )
         }
+        if (targetIds.isEmpty()) return
         viewModelScope.launch {
             if (isReddit) {
-                redditRepository.markAllAsRead()
+                redditRepository.markIdsAsRead(targetIds)
             } else {
-                rssRepository.markAllAsRead()
+                rssRepository.markIdsAsRead(targetIds)
                 runCatching { FlussoLatestWidgetProvider.updateAll(getApplication()) }
             }
         }
