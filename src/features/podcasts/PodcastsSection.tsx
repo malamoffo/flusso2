@@ -191,7 +191,8 @@ export const PodcastsSection: React.FC<PodcastsSectionProps> = ({
         onTouchMove={handlePullMove}
         onTouchEnd={handlePullEnd}
         onTouchCancel={handlePullEnd}
-        className={`w-full h-full overflow-y-auto overscroll-y-contain touch-pan-y pt-[62px] px-1.5 relative z-10 ${
+        style={{ paddingTop: 'calc(62px + var(--search-drawer-offset, 0px))' }}
+        className={`w-full h-full overflow-y-auto overscroll-y-contain touch-pan-y px-1.5 relative z-10 ${
           hasMiniPlayer ? 'pb-48' : 'pb-28'
         }`}
       >

@@ -45,6 +45,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +59,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -99,6 +101,7 @@ fun FlussoHeader(
     onEvidenzaChange: (EvidenzaFilter) -> Unit,
     onSourceChange: (String) -> Unit = {},
     onSubredditChange: (String) -> Unit = {},
+    onSearchDrawerHeightChanged: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val headerBg by animateColorAsState(
@@ -304,8 +307,12 @@ fun FlussoHeader(
         AnimatedVisibility(
             visible = isSearchOpen,
             enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
+            exit = shrinkVertically() + fadeOut(),
+            modifier = Modifier.onSizeChanged { onSearchDrawerHeightChanged(it.height) }
         ) {
+            DisposableEffect(Unit) {
+                onDispose { onSearchDrawerHeightChanged(0) }
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

@@ -213,6 +213,34 @@ export default function App() {
 
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const appViewportRef = useRef<HTMLDivElement | null>(null);
+  const searchDrawerObserverRef = useRef<ResizeObserver | null>(null);
+  const setSearchDrawerEl = useCallback((el: HTMLDivElement | null) => {
+    searchDrawerObserverRef.current?.disconnect();
+    searchDrawerObserverRef.current = null;
+    const viewport = appViewportRef.current;
+    if (!el) {
+      viewport?.style.setProperty('--search-drawer-offset', '0px');
+      return;
+    }
+    const updateOffset = () => {
+      const target = appViewportRef.current;
+      if (!target) return;
+      const h = el.getBoundingClientRect().height;
+      const mt = h > 0 ? Math.min(h, parseFloat(getComputedStyle(el).marginTop) || 0) : 0;
+      target.style.setProperty('--search-drawer-offset', `${Math.round(h + mt)}px`);
+    };
+    updateOffset();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateOffset);
+      ro.observe(el);
+      searchDrawerObserverRef.current = ro;
+    }
+  }, []);
+  useEffect(() => () => {
+    searchDrawerObserverRef.current?.disconnect();
+    searchDrawerObserverRef.current = null;
+  }, []);
   // [PODCASTS-MODULE:BEGIN]
   const podcastsFeature = usePodcastsFeature(searchQuery);
   const [openPodcastInfoId, setOpenPodcastInfoId] = useState<string | null>(null);
@@ -1790,6 +1818,7 @@ export default function App() {
         onMouseLeave={() => endSwipe()}
       >
         <div
+          ref={appViewportRef}
           className={`flex-1 flex flex-col min-h-0 overflow-hidden relative transform-gpu transition-[filter] duration-200 ${
             hasModalBlur ? 'blur-md' : ''
           }`}
@@ -1954,6 +1983,7 @@ export default function App() {
           <AnimatePresence>
             {isSearchOpen && (
               <motion.div
+                ref={setSearchDrawerEl}
                 key="search-drawer"
                 initial={{ height: 0, opacity: 0 }}
                 animate={{ height: 'auto', opacity: 1 }}
@@ -2117,7 +2147,8 @@ export default function App() {
               <div
                 ref={savedScrollRef}
                 onScroll={(e) => handlePanelScroll(e, 'saved')}
-                className={`w-full h-full overflow-y-auto overscroll-y-contain pt-[62px] px-1.5 relative z-10 ${
+                style={{ paddingTop: 'calc(62px + var(--search-drawer-offset, 0px))' }}
+                className={`w-full h-full overflow-y-auto overscroll-y-contain px-1.5 relative z-10 ${
                   /* [PODCASTS-MODULE:BEGIN] */
                   podcastsFeature.player.activeEpisode && !selectedImageUrl && !webViewUrl && !isSettingsOpen
                     ? 'pb-48'
@@ -2203,7 +2234,8 @@ export default function App() {
                 onTouchMove={(e) => handlePullMove(e, 'inbox')}
                 onTouchEnd={() => handlePullEnd('inbox')}
                 onTouchCancel={() => handlePullEnd('inbox')}
-                className={`w-full h-full overflow-y-auto overscroll-y-contain touch-pan-y pt-[62px] px-1.5 relative z-10 ${
+                style={{ paddingTop: 'calc(62px + var(--search-drawer-offset, 0px))' }}
+                className={`w-full h-full overflow-y-auto overscroll-y-contain touch-pan-y px-1.5 relative z-10 ${
                   /* [PODCASTS-MODULE:BEGIN] */
                   podcastsFeature.player.activeEpisode && !selectedImageUrl && !webViewUrl && !isSettingsOpen
                     ? 'pb-48'
@@ -2307,7 +2339,8 @@ export default function App() {
                 onTouchMove={(e) => handlePullMove(e, 'reddit')}
                 onTouchEnd={() => handlePullEnd('reddit')}
                 onTouchCancel={() => handlePullEnd('reddit')}
-                className={`w-full h-full overflow-y-auto overscroll-y-contain touch-pan-y pt-[62px] px-1.5 relative z-10 ${
+                style={{ paddingTop: 'calc(62px + var(--search-drawer-offset, 0px))' }}
+                className={`w-full h-full overflow-y-auto overscroll-y-contain touch-pan-y px-1.5 relative z-10 ${
                   /* [PODCASTS-MODULE:BEGIN] */
                   podcastsFeature.player.activeEpisode && !selectedImageUrl && !webViewUrl && !isSettingsOpen
                     ? 'pb-48'

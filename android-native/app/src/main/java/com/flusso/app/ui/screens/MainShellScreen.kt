@@ -762,12 +762,14 @@ fun MainShellScreen(
     val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     var headerHeightPx by remember { mutableIntStateOf(0) }
     var baseHeaderHeightPx by remember { mutableIntStateOf(0) }
-    val topHeaderPaddingDp = remember(baseHeaderHeightPx, statusBarTopDp, density) {
-        if (baseHeaderHeightPx > 0) {
+    var searchDrawerHeightPx by remember { mutableIntStateOf(0) }
+    val topHeaderPaddingDp = remember(baseHeaderHeightPx, searchDrawerHeightPx, statusBarTopDp, density) {
+        val baseDp = if (baseHeaderHeightPx > 0) {
             with(density) { baseHeaderHeightPx.toDp() } + 4.dp
         } else {
             statusBarTopDp + 62.dp
         }
+        baseDp + with(density) { searchDrawerHeightPx.toDp() }
     }
 
     // Background preload of offscreen article, podcast & Reddit post images via Coil 3
@@ -1144,11 +1146,12 @@ fun MainShellScreen(
                 onEvidenzaChange = viewModel::setEvidenzaFilter,
                 onSourceChange = viewModel::setSourceFilter,
                 onSubredditChange = viewModel::setSubredditFilter,
+                onSearchDrawerHeightChanged = { searchDrawerHeightPx = it },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .onSizeChanged { size ->
                         headerHeightPx = size.height
-                        if (!uiState.isSearchOpen && activeRefreshProgress == null && size.height > 0) {
+                        if (!uiState.isSearchOpen && activeRefreshProgress == null && searchDrawerHeightPx == 0 && size.height > 0) {
                             baseHeaderHeightPx = size.height
                         }
                     }
