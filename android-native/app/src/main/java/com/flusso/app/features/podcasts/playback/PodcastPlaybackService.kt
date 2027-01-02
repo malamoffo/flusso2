@@ -36,6 +36,8 @@ import androidx.media3.session.MediaSession.MediaItemsWithStartPosition
 import androidx.media3.session.SessionError
 import com.flusso.app.MainActivity
 import com.flusso.app.R
+import com.flusso.app.data.db.FlussoDatabase
+import com.flusso.app.data.model.ArticleEntity
 import com.flusso.app.data.network.FlussoHttpClient
 import com.flusso.app.features.podcasts.data.DismissedPodcastEpisodeEntity
 import com.flusso.app.features.podcasts.data.PodcastDatabase
@@ -44,6 +46,7 @@ import com.flusso.app.features.podcasts.data.PodcastRepository
 import com.flusso.app.features.podcasts.data.isEpisodeNearlyCompleted
 import com.flusso.app.features.podcasts.data.toEpisodeEntity
 import com.flusso.app.features.podcasts.ui.PodcastPlaybackState
+import com.flusso.app.widget.FlussoLatestWidgetProvider
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -61,6 +64,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Collections
 import java.util.LinkedHashMap
 import java.util.concurrent.TimeUnit
@@ -74,39 +78,48 @@ import kotlin.math.abs
  *
  * Architecture & invariants for future maintainers / AI agents:
  * - **Library tree (Android Auto)**:
- *   - `ROOT_ID` (`"root"`): exposes two browsable folders with live DB-backed counts:
+ *   - `ROOT_ID` (`"root"`): exposes three browsable folders with live DB-backed counts:
  *     - `NODE_QUEUE` (`"auto_queue"`): unread/queued + active episodes from `podcast_episodes`.
  *     - `NODE_RECENT` (`"auto_recent"`): latest 10 published episodes across subscribed shows,
  *       served **cache-first** from `podcast_recent_cache` (offline safe) and refreshed silently
  *       in the background when older than 5 minutes (guarded by an `AtomicBoolean`).
- * - **Artwork URIs**: Every playable episode `MediaItem` maps artwork through
+ *     - `NODE_ARTICLES` (`"auto_articles"`): unread RSS articles synthesized via Android TTS into
+ *       cached seekable WAV files played through ExoPlayer; marked read once playback starts.
+ * - **Artwork URIs**: Every playable `MediaItem` maps artwork through
  *   [PodcastArtworkProvider] (`content://com.flusso.app.podcast.artwork/...`) with fallback to
- *   the parent podcast cover. Blank `artworkUrl` values must use `takeIf { it.isNotBlank() }`.
- *   Do **NOT** set `artworkUri` on root-level browsable tabs (`NODE_QUEUE`, `NODE_RECENT`): Android
- *   Auto tints tab icons as monochrome alpha masks, so opaque podcast covers render as solid white
- *   rounded squares above the tab text.
+ *   the parent podcast/feed cover. Blank `artworkUrl` values must use `takeIf { it.isNotBlank() }`.
+ *   Do **NOT** set `artworkUri` on root-level browsable tabs (`NODE_QUEUE`, `NODE_RECENT`,
+ *   `NODE_ARTICLES`): Android Auto tints tab icons as monochrome alpha masks, so opaque covers
+ *   render as solid white rounded squares above the tab text.
+ * - **Article vs Podcast isolation**: Article items use `PREFIX_ARTICLE` (`"article:"`) and
+ *   `EXTRA_IS_ARTICLE = true`. [extractEpisodeId] always returns `null` for articles so podcast
+ *   completion/deletion/position-persistence logic never touches them.
  * - **Progress extras**: Android Auto playback bars use both `android.media.extra.PLAYBACK_STATUS`
  *   and `androidx.media.MediaItem.Extras.COMPLETION_PERCENTAGE` (Double in `0.0..1.0`).
  * - **Voice search & playback resumption**:
- *   - `onSearch` / `onGetSearchResult` merge DB rows and `podcast_recent_cache`.
+ *   - `onSearch` / `onGetSearchResult` merge DB rows, `podcast_recent_cache`, and unread articles.
  *   - `onSetMediaItems` supports `requestMetadata.searchQuery` for voice-initiated playback.
  *   - `onPlaybackResumption` returns a failed future (`UnsupportedOperationException`) when empty
  *     and avoids side effects when `isForPlayback == false`.
  * - **Audio focus & call interruptions**: ExoPlayer handles focus loss; transient call pauses
  *   are tracked to auto-resume cleanly once audio focus returns.
  * - **State persistence**: Previous track position is persisted when switching tracks or loading
- *   externally (`syncStateFromExternalLoad`). Read/unread status is NEVER changed on play or open.
+ *   externally (`syncStateFromExternalLoad`). Podcast read/unread status is NEVER changed on play.
  */
 @OptIn(UnstableApi::class)
 object PodcastPlaybackManager {
     const val ROOT_ID = "root"
     const val NODE_QUEUE = "auto_queue"
     const val NODE_RECENT = "auto_recent"
+    const val NODE_ARTICLES = "auto_articles"
 
     private const val PREFIX_QUEUE = "queue:"
     private const val PREFIX_RECENT = "recent:"
+    private const val PREFIX_ARTICLE = "article:"
     private const val EXTRA_EPISODE_ID = "flusso_episode_id"
     private const val EXTRA_SOURCE_LIST = "flusso_source_list"
+    const val EXTRA_IS_ARTICLE = "flusso_is_article"
+    const val EXTRA_ARTICLE_ID = "flusso_article_id"
     private const val PREFS_NAME = "flusso_podcasts_playback"
     private const val KEY_LAST_EPISODE_ID = "last_episode_id"
     private const val KEY_LAST_POSITION_SEC = "last_position_sec"
@@ -179,9 +192,14 @@ object PodcastPlaybackManager {
                 }
                 Player.STATE_ENDED -> {
                     stopTicker()
-                    val finishedId = epId
-                    if (finishedId != null) {
-                        markCompletedAndRemoveAsync(finishedId)
+                    val currentItem = player.currentMediaItem
+                    if (isArticleItem(currentItem)) {
+                        extractArticleId(currentItem)?.let { markArticleAsReadAsync(it) }
+                    } else {
+                        val finishedId = epId
+                        if (finishedId != null) {
+                            markCompletedAndRemoveAsync(finishedId)
+                        }
                     }
                     stopAndClose(persistPrevious = false)
                 }
@@ -263,16 +281,40 @@ object PodcastPlaybackManager {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val prevId = currentTrackId
-            val nextEpId = extractEpisodeId(mediaItem)
+            val isNextArticle = isArticleItem(mediaItem)
+            val nextEpId = if (isNextArticle) null else extractEpisodeId(mediaItem)
 
             if (prevId != null && prevId != nextEpId) {
-                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
-                    isEpisodeNearlyCompleted(lastTrackPosSec, lastTrackDurSec)
+                if (!isNextArticle &&
+                    (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                        isEpisodeNearlyCompleted(lastTrackPosSec, lastTrackDurSec))
                 ) {
                     markCompletedAndRemoveAsync(prevId)
                 } else {
                     persistPositionAsync(prevId, lastTrackPosSec, lastTrackDurSec)
                 }
+            }
+
+            if (isNextArticle) {
+                currentTrackId = null
+                lastTrackPosSec = 0
+                lastTrackDurSec = 0
+                lastPersistedEpisodeId = null
+                lastPersistedSec = -1
+                _activeEpisode.value = null
+                val player = exoPlayer
+                val durSec = ((player?.duration?.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L) / 1000L).toInt()
+                val posSec = ((player?.currentPosition ?: 0L).coerceAtLeast(0L) / 1000L).toInt()
+                extractArticleId(mediaItem)?.let { markArticleAsReadAsync(it) }
+                _state.update {
+                    it.copy(
+                        activeEpisodeId = null,
+                        currentPositionSec = posSec,
+                        durationSec = durSec,
+                        error = null
+                    )
+                }
+                return
             }
 
             currentTrackId = nextEpId
@@ -335,13 +377,18 @@ object PodcastPlaybackManager {
 
         override fun onPlayerError(error: PlaybackException) {
             stopTicker()
-            val msg = when (error.errorCode) {
-                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
-                    "Connessione internet assente. La riproduzione riprenderà quando torna la rete."
-                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
-                    "Flusso audio temporaneamente non disponibile sul server."
-                else -> "Impossibile riprodurre questo episodio."
+            val playingArticle = isArticleItem(exoPlayer?.currentMediaItem)
+            val msg = if (playingArticle) {
+                "Impossibile leggere questo articolo ad alta voce."
+            } else {
+                when (error.errorCode) {
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+                        "Connessione internet assente. La riproduzione riprenderà quando torna la rete."
+                    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+                        "Flusso audio temporaneamente non disponibile sul server."
+                    else -> "Impossibile riprodurre questo episodio."
+                }
             }
             _state.update {
                 it.copy(
@@ -350,7 +397,9 @@ object PodcastPlaybackManager {
                     error = msg
                 )
             }
-            persistCurrentPosition(force = true)
+            if (!playingArticle) {
+                persistCurrentPosition(force = true)
+            }
         }
     }
 
@@ -441,14 +490,18 @@ object PodcastPlaybackManager {
             runCatching {
                 val ctx = appContext ?: return@launch
                 val db = PodcastDatabase.getInstance(ctx)
-                val (favCount, recentCount) = withContext(Dispatchers.IO) {
+                val (favCount, recentCount, unreadArticleCount) = withContext(Dispatchers.IO) {
                     val fav = db.episodeDao().getFavoriteEpisodes().size
                     val rec = db.recentCacheDao().countLatestAcrossAll(10)
-                    fav to rec
+                    val articles = runCatching {
+                        FlussoDatabase.getInstance(ctx).articleDao().getUnreadCount()
+                    }.getOrDefault(0)
+                    Triple(fav, rec, articles)
                 }
-                session.notifyChildrenChanged(ROOT_ID, 2, null)
+                session.notifyChildrenChanged(ROOT_ID, 3, null)
                 session.notifyChildrenChanged(NODE_QUEUE, favCount, null)
                 session.notifyChildrenChanged(NODE_RECENT, recentCount, null)
+                session.notifyChildrenChanged(NODE_ARTICLES, unreadArticleCount, null)
             }
         }
     }
@@ -697,8 +750,133 @@ object PodcastPlaybackManager {
             .build()
     }
 
-    fun extractEpisodeId(mediaItem: MediaItem?): String? {
+    fun buildArticleMediaItem(
+        article: ArticleEntity,
+        feedTitle: String,
+        fallbackFeedArt: String?,
+        localAudioFile: File? = null
+    ): MediaItem {
+        val rawArt = article.imageUrl?.takeIf { it.isNotBlank() && it.startsWith("http", true) }
+            ?: fallbackFeedArt?.takeIf { it.isNotBlank() && it.startsWith("http", true) }
+        val contentArtUri = appContext?.let { ctx ->
+            PodcastArtworkProvider.getArtworkContentUri(ctx, rawArt)
+        } ?: rawArt?.let { Uri.parse(it) }
+
+        val cleanExcerpt = article.contentSnippet
+            .orEmpty()
+            .replace(Regex("<[^>]*>"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(240)
+
+        val durationMs = localAudioFile?.let { ArticleTtsAudioHelper.getWavDurationMs(it) }
+        val extras = bundleOf(
+            EXTRA_IS_ARTICLE to true,
+            EXTRA_ARTICLE_ID to article.id,
+            EXTRA_SOURCE_LIST to NODE_ARTICLES
+        ).apply {
+            putBoolean("android.media.browse.CONTENT_STYLE_SUPPORTED", true)
+            putInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", 1)
+            putInt("android.media.extra.PLAYBACK_STATUS", if (article.isRead) 2 else 0)
+        }
+
+        val metadata = MediaMetadata.Builder()
+            .setTitle(article.title)
+            .setArtist(feedTitle)
+            .setAlbumTitle("Articoli")
+            .setSubtitle(feedTitle)
+            .setDescription(cleanExcerpt)
+            .apply { if (contentArtUri != null) setArtworkUri(contentArtUri) }
+            .setIsBrowsable(false)
+            .setIsPlayable(true)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_MIXED)
+            .apply { if (durationMs != null && durationMs > 0L) setDurationMs(durationMs) }
+            .setExtras(extras)
+            .build()
+
+        return MediaItem.Builder()
+            .setMediaId(mediaIdForArticle(article.id))
+            .apply { if (localAudioFile != null) setUri(Uri.fromFile(localAudioFile)) }
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
+    fun isArticleMediaId(mediaId: String?): Boolean {
+        return !mediaId.isNullOrBlank() && mediaId.startsWith(PREFIX_ARTICLE)
+    }
+
+    fun isArticleItem(mediaItem: MediaItem?): Boolean {
+        if (mediaItem == null) return false
+        if (isArticleMediaId(mediaItem.mediaId)) return true
+        return mediaItem.mediaMetadata.extras?.getBoolean(EXTRA_IS_ARTICLE, false) == true
+    }
+
+    fun mediaIdForArticle(articleId: String): String = "$PREFIX_ARTICLE$articleId"
+
+    fun extractArticleId(mediaItem: MediaItem?): String? {
         if (mediaItem == null) return null
+        val extraId = mediaItem.mediaMetadata.extras?.getString(EXTRA_ARTICLE_ID)
+        if (!extraId.isNullOrBlank()) return extraId
+        return if (isArticleMediaId(mediaItem.mediaId)) {
+            mediaItem.mediaId.removePrefix(PREFIX_ARTICLE).takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+    }
+
+    fun prepareForArticlePlayback() {
+        val prevId = currentTrackId ?: _state.value.activeEpisodeId
+        if (prevId != null && prevId !in completedIds) {
+            persistCurrentPosition(force = true)
+        }
+        manualPauseRequested = false
+        resumeOnCallEnd = false
+        pendingResumeJob?.cancel()
+        stopCallModePolling()
+        currentTrackId = null
+        lastTrackPosSec = 0
+        lastTrackDurSec = 0
+        lastPersistedEpisodeId = null
+        lastPersistedSec = -1
+        _activeEpisode.value = null
+        _state.update {
+            it.copy(
+                activeEpisodeId = null,
+                isPlaying = false,
+                isBuffering = true,
+                currentPositionSec = 0,
+                durationSec = 0,
+                error = null
+            )
+        }
+    }
+
+    fun markArticleAsReadAsync(articleId: String) {
+        val ctx = appContext ?: return
+        scope.launch {
+            val didMark = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dao = FlussoDatabase.getInstance(ctx).articleDao()
+                    val existing = dao.getById(articleId)
+                    if (existing != null && !existing.isRead) {
+                        dao.setRead(articleId, true, System.currentTimeMillis())
+                        true
+                    } else {
+                        false
+                    }
+                }.getOrDefault(false)
+            }
+            if (didMark) {
+                withContext(Dispatchers.IO) {
+                    runCatching { FlussoLatestWidgetProvider.updateAll(ctx) }
+                }
+                notifyLibraryChanged()
+            }
+        }
+    }
+
+    fun extractEpisodeId(mediaItem: MediaItem?): String? {
+        if (mediaItem == null || isArticleItem(mediaItem)) return null
         val extraId = mediaItem.mediaMetadata.extras?.getString(EXTRA_EPISODE_ID)
         if (!extraId.isNullOrBlank()) return extraId
         return stripListPrefix(mediaItem.mediaId).first
@@ -708,6 +886,7 @@ object PodcastPlaybackManager {
         return when {
             mediaId.startsWith(PREFIX_QUEUE) -> mediaId.removePrefix(PREFIX_QUEUE) to NODE_QUEUE
             mediaId.startsWith(PREFIX_RECENT) -> mediaId.removePrefix(PREFIX_RECENT) to NODE_RECENT
+            mediaId.startsWith(PREFIX_ARTICLE) -> mediaId.removePrefix(PREFIX_ARTICLE) to NODE_ARTICLES
             else -> mediaId to null
         }
     }
@@ -984,7 +1163,8 @@ object PodcastPlaybackManager {
 
 /**
  * Media3 [MediaLibraryService] hosting [PodcastPlaybackManager]'s [ExoPlayer] and
- * exposing the Android Auto browse tree (`Coda` = all favorites, `Recenti` = latest 10 episodes).
+ * exposing the Android Auto browse tree (`Coda` = all favorites, `Recenti` = latest 10 episodes,
+ * `Articoli` = unread RSS articles read aloud via TTS).
  */
 @OptIn(UnstableApi::class)
 class PodcastPlaybackService : MediaLibraryService() {
@@ -1100,6 +1280,10 @@ class PodcastPlaybackService : MediaLibraryService() {
                             val cachedRecents = PodcastRepository.getCachedRecentEpisodesAcrossSubscriptions(db, limit = 10)
                             val recentCount = cachedRecents.size
                             val recentSubtitle = if (recentCount > 0) "Ultimi $recentCount episodi" else "Ultimi 10 episodi"
+                            val unreadArticlesCount = runCatching {
+                                FlussoDatabase.getInstance(applicationContext).articleDao().getUnreadCount()
+                            }.getOrDefault(0)
+                            val articlesSubtitle = if (unreadArticlesCount == 1) "1 non letto" else "$unreadArticlesCount non letti"
                             val queueArt = favorites.firstOrNull()?.let { ep ->
                                 resolveArtworkUrl(ep, podcastArtMap)
                             }
@@ -1120,6 +1304,12 @@ class PodcastPlaybackService : MediaLibraryService() {
                                     id = PodcastPlaybackManager.NODE_RECENT,
                                     title = "Recenti",
                                     subtitle = recentSubtitle
+                                ),
+                                buildFolderItem(
+                                    id = PodcastPlaybackManager.NODE_ARTICLES,
+                                    title = "Articoli",
+                                    subtitle = articlesSubtitle,
+                                    mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
                                 )
                             )
                         }
@@ -1169,6 +1359,41 @@ class PodcastPlaybackService : MediaLibraryService() {
                                         albumTitle = "Recenti",
                                         sourceList = PodcastPlaybackManager.NODE_RECENT,
                                         fallbackArtworkUrl = podcastArtMap[ep.podcastId]
+                                    )
+                                }
+                            }
+                        }
+                        PodcastPlaybackManager.NODE_ARTICLES -> {
+                            val flussoDb = FlussoDatabase.getInstance(applicationContext)
+                            val unreadArticles = flussoDb.articleDao().getUnreadLatest(25)
+                            if (unreadArticles.isEmpty()) {
+                                listOf(
+                                    buildEmptyNoticeItem(
+                                        id = "empty_articles",
+                                        title = "Nessun articolo non letto",
+                                        subtitle = "Hai già letto tutti gli articoli"
+                                    )
+                                )
+                            } else {
+                                val feedMap = runCatching {
+                                    flussoDb.feedDao().getAll().associateBy { it.id }
+                                }.getOrDefault(emptyMap())
+                                val artUrls = unreadArticles.mapNotNull { art ->
+                                    art.imageUrl?.takeIf { it.isNotBlank() && it.startsWith("http", true) }
+                                        ?: feedMap[art.feedId]?.imageUrl?.takeIf { it.isNotBlank() && it.startsWith("http", true) }
+                                }
+                                if (artUrls.isNotEmpty()) {
+                                    PodcastArtworkProvider.prefetchArtworks(applicationContext, artUrls, pinned = false)
+                                }
+                                unreadArticles.map { art ->
+                                    val feed = feedMap[art.feedId]
+                                    val feedTitle = feed?.title?.takeIf { it.isNotBlank() } ?: "Flusso"
+                                    val cachedWav = ArticleTtsAudioHelper.getCachedAudioFile(applicationContext, art.id)
+                                    PodcastPlaybackManager.buildArticleMediaItem(
+                                        article = art,
+                                        feedTitle = feedTitle,
+                                        fallbackFeedArt = feed?.imageUrl,
+                                        localAudioFile = cachedWav
                                     )
                                 }
                             }
@@ -1233,28 +1458,66 @@ class PodcastPlaybackService : MediaLibraryService() {
                                 null
                             )
                         }
+                        PodcastPlaybackManager.NODE_ARTICLES -> {
+                            val unreadCount = runCatching {
+                                FlussoDatabase.getInstance(applicationContext).articleDao().getUnreadCount()
+                            }.getOrDefault(0)
+                            LibraryResult.ofItem(
+                                buildFolderItem(
+                                    PodcastPlaybackManager.NODE_ARTICLES,
+                                    "Articoli",
+                                    if (unreadCount == 1) "1 non letto" else "$unreadCount non letti",
+                                    mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+                                ),
+                                null
+                            )
+                        }
                         else -> {
-                            val (rawId, sourceList) = PodcastPlaybackManager.stripListPrefix(mediaId)
-                            val ep = findEpisodeById(db, rawId, preferRecent = sourceList == PodcastPlaybackManager.NODE_RECENT)
-                            if (ep == null) {
-                                LibraryResult.ofError(SessionError(SessionError.ERROR_BAD_VALUE, "Episodio non trovato"))
-                            } else {
-                                val fallbackArt = podcastArtMap[ep.podcastId]
-                                val album = when (sourceList) {
-                                    PodcastPlaybackManager.NODE_QUEUE -> "Coda"
-                                    PodcastPlaybackManager.NODE_RECENT -> "Recenti"
-                                    else -> ep.podcastTitle
+                            if (PodcastPlaybackManager.isArticleMediaId(mediaId)) {
+                                val (articleId, _) = PodcastPlaybackManager.stripListPrefix(mediaId)
+                                val flussoDb = FlussoDatabase.getInstance(applicationContext)
+                                val article = flussoDb.articleDao().getById(articleId)
+                                if (article == null) {
+                                    LibraryResult.ofError(SessionError(SessionError.ERROR_BAD_VALUE, "Articolo non trovato"))
+                                } else {
+                                    val feed = runCatching {
+                                        flussoDb.feedDao().getAll().firstOrNull { it.id == article.feedId }
+                                    }.getOrNull()
+                                    val feedTitle = feed?.title?.takeIf { it.isNotBlank() } ?: "Flusso"
+                                    val cachedWav = ArticleTtsAudioHelper.getCachedAudioFile(applicationContext, article.id)
+                                    LibraryResult.ofItem(
+                                        PodcastPlaybackManager.buildArticleMediaItem(
+                                            article = article,
+                                            feedTitle = feedTitle,
+                                            fallbackFeedArt = feed?.imageUrl,
+                                            localAudioFile = cachedWav
+                                        ),
+                                        null
+                                    )
                                 }
-                                LibraryResult.ofItem(
-                                    PodcastPlaybackManager.buildPlayableMediaItem(
-                                        episode = ep,
-                                        mediaId = mediaId,
-                                        albumTitle = album,
-                                        sourceList = sourceList,
-                                        fallbackArtworkUrl = fallbackArt
-                                    ),
-                                    null
-                                )
+                            } else {
+                                val (rawId, sourceList) = PodcastPlaybackManager.stripListPrefix(mediaId)
+                                val ep = findEpisodeById(db, rawId, preferRecent = sourceList == PodcastPlaybackManager.NODE_RECENT)
+                                if (ep == null) {
+                                    LibraryResult.ofError(SessionError(SessionError.ERROR_BAD_VALUE, "Episodio non trovato"))
+                                } else {
+                                    val fallbackArt = podcastArtMap[ep.podcastId]
+                                    val album = when (sourceList) {
+                                        PodcastPlaybackManager.NODE_QUEUE -> "Coda"
+                                        PodcastPlaybackManager.NODE_RECENT -> "Recenti"
+                                        else -> ep.podcastTitle
+                                    }
+                                    LibraryResult.ofItem(
+                                        PodcastPlaybackManager.buildPlayableMediaItem(
+                                            episode = ep,
+                                            mediaId = mediaId,
+                                            albumTitle = album,
+                                            sourceList = sourceList,
+                                            fallbackArtworkUrl = fallbackArt
+                                        ),
+                                        null
+                                    )
+                                }
                             }
                         }
                     }
@@ -1277,7 +1540,14 @@ class PodcastPlaybackService : MediaLibraryService() {
             serviceScope.launch {
                 val count = runCatching {
                     val db = PodcastDatabase.getInstance(applicationContext)
-                    searchEpisodesMerged(db, query).size
+                    val epCount = searchEpisodesMerged(db, query).size
+                    val q = query.trim()
+                    val artCount = if (q.isNotEmpty()) {
+                        FlussoDatabase.getInstance(applicationContext).articleDao().searchUnreadArticles(q, 15).size
+                    } else {
+                        0
+                    }
+                    epCount + artCount
                 }.getOrDefault(0)
                 session.notifySearchResultChanged(browser, query, count, params)
                 future.set(LibraryResult.ofVoid(params))
@@ -1301,7 +1571,7 @@ class PodcastPlaybackService : MediaLibraryService() {
                         db.podcastDao().getAll().associate { it.id to it.artworkUrl?.takeIf { u -> u.isNotBlank() } }
                     }.getOrDefault(emptyMap())
                     val matches = searchEpisodesMerged(db, query)
-                    val mapped = matches.map { ep ->
+                    val mappedEpisodes = matches.map { ep ->
                         PodcastPlaybackManager.buildPlayableMediaItem(
                             episode = ep,
                             mediaId = ep.id,
@@ -1310,6 +1580,26 @@ class PodcastPlaybackService : MediaLibraryService() {
                             fallbackArtworkUrl = podcastArtMap[ep.podcastId]
                         )
                     }
+                    val q = query.trim()
+                    val mappedArticles = if (q.isNotEmpty()) {
+                        val flussoDb = FlussoDatabase.getInstance(applicationContext)
+                        val feedMap = runCatching {
+                            flussoDb.feedDao().getAll().associateBy { it.id }
+                        }.getOrDefault(emptyMap())
+                        flussoDb.articleDao().searchUnreadArticles(q, 15).map { art ->
+                            val feed = feedMap[art.feedId]
+                            val feedTitle = feed?.title?.takeIf { it.isNotBlank() } ?: "Flusso"
+                            PodcastPlaybackManager.buildArticleMediaItem(
+                                article = art,
+                                feedTitle = feedTitle,
+                                fallbackFeedArt = feed?.imageUrl,
+                                localAudioFile = ArticleTtsAudioHelper.getCachedAudioFile(applicationContext, art.id)
+                            )
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    val mapped = mappedEpisodes + mappedArticles
                     val sliced = paginateList(mapped, page, pageSize)
                     LibraryResult.ofItemList(ImmutableList.copyOf(sliced), params)
                 }.onSuccess { result ->
@@ -1370,6 +1660,70 @@ class PodcastPlaybackService : MediaLibraryService() {
                         future.set(MediaItemsWithStartPosition(items, 0, posMs))
                         return@launch
                     }
+                    val flussoDb = FlussoDatabase.getInstance(applicationContext)
+                    val articleMatch = runCatching {
+                        flussoDb.articleDao().searchUnreadArticles(voiceQuery, 1).firstOrNull()
+                    }.getOrNull()
+                    if (articleMatch != null) {
+                        runCatching {
+                            val feed = runCatching {
+                                flussoDb.feedDao().getAll().firstOrNull { it.id == articleMatch.feedId }
+                            }.getOrNull()
+                            val feedTitle = feed?.title?.takeIf { it.isNotBlank() } ?: "Flusso"
+                            val wavFile = ArticleTtsAudioHelper.synthesizeArticleWav(applicationContext, articleMatch, feedTitle)
+                            val playable = PodcastPlaybackManager.buildArticleMediaItem(
+                                article = articleMatch,
+                                feedTitle = feedTitle,
+                                fallbackFeedArt = feed?.imageUrl,
+                                localAudioFile = wavFile
+                            )
+                            withContext(Dispatchers.Main) {
+                                PodcastPlaybackManager.prepareForArticlePlayback()
+                            }
+                            PodcastPlaybackManager.markArticleAsReadAsync(articleMatch.id)
+                            MediaItemsWithStartPosition(listOf(playable), 0, 0L)
+                        }.onSuccess { result ->
+                            future.set(result)
+                        }.onFailure { err ->
+                            future.setException(err)
+                        }
+                        return@launch
+                    }
+                }
+
+                if (mediaItems.size == 1 && PodcastPlaybackManager.isArticleItem(first)) {
+                    val articleId = PodcastPlaybackManager.extractArticleId(first)
+                    if (articleId.isNullOrBlank()) {
+                        future.setException(IllegalArgumentException("Articolo non valido"))
+                        return@launch
+                    }
+                    runCatching {
+                        val flussoDb = FlussoDatabase.getInstance(applicationContext)
+                        val article = flussoDb.articleDao().getById(articleId)
+                            ?: throw IllegalArgumentException("Articolo non trovato")
+                        val feed = runCatching {
+                            flussoDb.feedDao().getAll().firstOrNull { it.id == article.feedId }
+                        }.getOrNull()
+                        val feedTitle = feed?.title?.takeIf { it.isNotBlank() } ?: "Flusso"
+                        val wavFile = ArticleTtsAudioHelper.synthesizeArticleWav(applicationContext, article, feedTitle)
+                        val playable = PodcastPlaybackManager.buildArticleMediaItem(
+                            article = article,
+                            feedTitle = feedTitle,
+                            fallbackFeedArt = feed?.imageUrl,
+                            localAudioFile = wavFile
+                        )
+                        val posMs = if (startPositionMs != C.TIME_UNSET && startPositionMs > 0L) startPositionMs else 0L
+                        withContext(Dispatchers.Main) {
+                            PodcastPlaybackManager.prepareForArticlePlayback()
+                        }
+                        PodcastPlaybackManager.markArticleAsReadAsync(article.id)
+                        MediaItemsWithStartPosition(listOf(playable), 0, posMs)
+                    }.onSuccess { result ->
+                        future.set(result)
+                    }.onFailure { err ->
+                        future.setException(err)
+                    }
+                    return@launch
                 }
 
                 if (mediaItems.size == 1) {
@@ -1418,9 +1772,35 @@ class PodcastPlaybackService : MediaLibraryService() {
                 }
 
                 // Fallback: resolve requested individual items from DB or recent cache
-                val resolvedEpisodes = mutableListOf<PodcastEpisodeEntity>()
+                val resolvedEpisodes = mutableListOf<PodcastEpisodeEntity?>()
                 val resolvedItems = mutableListOf<MediaItem>()
                 for (item in mediaItems) {
+                    if (PodcastPlaybackManager.isArticleItem(item)) {
+                        val articleId = PodcastPlaybackManager.extractArticleId(item)
+                        val flussoDb = FlussoDatabase.getInstance(applicationContext)
+                        val article = articleId?.let { flussoDb.articleDao().getById(it) }
+                        if (article != null) {
+                            val feed = runCatching {
+                                flussoDb.feedDao().getAll().firstOrNull { it.id == article.feedId }
+                            }.getOrNull()
+                            val feedTitle = feed?.title?.takeIf { it.isNotBlank() } ?: "Flusso"
+                            val wavFile = runCatching {
+                                ArticleTtsAudioHelper.synthesizeArticleWav(applicationContext, article, feedTitle)
+                            }.getOrNull()
+                            if (wavFile != null) {
+                                resolvedEpisodes.add(null)
+                                resolvedItems.add(
+                                    PodcastPlaybackManager.buildArticleMediaItem(
+                                        article = article,
+                                        feedTitle = feedTitle,
+                                        fallbackFeedArt = feed?.imageUrl,
+                                        localAudioFile = wavFile
+                                    )
+                                )
+                            }
+                        }
+                        continue
+                    }
                     val (rawId, sourceList) = PodcastPlaybackManager.stripListPrefix(item.mediaId)
                     val ep = findEpisodeById(db, rawId, preferRecent = sourceList == PodcastPlaybackManager.NODE_RECENT)
                     if (ep != null && !ep.audioUrl.isNullOrBlank()) {
@@ -1435,10 +1815,12 @@ class PodcastPlaybackService : MediaLibraryService() {
                             )
                         )
                     } else if (item.localConfiguration?.uri != null) {
+                        resolvedEpisodes.add(null)
                         resolvedItems.add(item)
                     }
                 }
                 val safeIdx = startIndex.coerceIn(0, (resolvedItems.size - 1).coerceAtLeast(0))
+                val targetItem = resolvedItems.getOrNull(safeIdx)
                 val targetEp = resolvedEpisodes.getOrNull(safeIdx)
                 val posMs = when {
                     startPositionMs != C.TIME_UNSET && startPositionMs > 0L -> startPositionMs
@@ -1448,6 +1830,13 @@ class PodcastPlaybackService : MediaLibraryService() {
                 if (targetEp != null) {
                     withContext(Dispatchers.Main) {
                         PodcastPlaybackManager.syncStateFromExternalLoad(targetEp, (posMs / 1000L).toInt())
+                    }
+                } else if (PodcastPlaybackManager.isArticleItem(targetItem)) {
+                    withContext(Dispatchers.Main) {
+                        PodcastPlaybackManager.prepareForArticlePlayback()
+                    }
+                    PodcastPlaybackManager.extractArticleId(targetItem)?.let {
+                        PodcastPlaybackManager.markArticleAsReadAsync(it)
                     }
                 }
                 future.set(MediaItemsWithStartPosition(resolvedItems, safeIdx, posMs))
@@ -1467,18 +1856,45 @@ class PodcastPlaybackService : MediaLibraryService() {
                     db.podcastDao().getAll().associate { it.id to it.artworkUrl?.takeIf { u -> u.isNotBlank() } }
                 }.getOrDefault(emptyMap())
                 val updated = mediaItems.map { item ->
-                    val (rawId, sourceList) = PodcastPlaybackManager.stripListPrefix(item.mediaId)
-                    val ep = findEpisodeById(db, rawId, preferRecent = sourceList == PodcastPlaybackManager.NODE_RECENT)
-                    if (ep != null && !ep.audioUrl.isNullOrBlank()) {
-                        PodcastPlaybackManager.buildPlayableMediaItem(
-                            episode = ep,
-                            mediaId = item.mediaId,
-                            albumTitle = ep.podcastTitle,
-                            sourceList = sourceList,
-                            fallbackArtworkUrl = podcastArtMap[ep.podcastId]
-                        )
+                    if (PodcastPlaybackManager.isArticleItem(item)) {
+                        val articleId = PodcastPlaybackManager.extractArticleId(item)
+                        val flussoDb = FlussoDatabase.getInstance(applicationContext)
+                        val article = articleId?.let { flussoDb.articleDao().getById(it) }
+                        if (article != null) {
+                            val feed = runCatching {
+                                flussoDb.feedDao().getAll().firstOrNull { it.id == article.feedId }
+                            }.getOrNull()
+                            val feedTitle = feed?.title?.takeIf { it.isNotBlank() } ?: "Flusso"
+                            val wavFile = runCatching {
+                                ArticleTtsAudioHelper.synthesizeArticleWav(applicationContext, article, feedTitle)
+                            }.getOrNull()
+                            if (wavFile != null) {
+                                PodcastPlaybackManager.buildArticleMediaItem(
+                                    article = article,
+                                    feedTitle = feedTitle,
+                                    fallbackFeedArt = feed?.imageUrl,
+                                    localAudioFile = wavFile
+                                )
+                            } else {
+                                item
+                            }
+                        } else {
+                            item
+                        }
                     } else {
-                        item
+                        val (rawId, sourceList) = PodcastPlaybackManager.stripListPrefix(item.mediaId)
+                        val ep = findEpisodeById(db, rawId, preferRecent = sourceList == PodcastPlaybackManager.NODE_RECENT)
+                        if (ep != null && !ep.audioUrl.isNullOrBlank()) {
+                            PodcastPlaybackManager.buildPlayableMediaItem(
+                                episode = ep,
+                                mediaId = item.mediaId,
+                                albumTitle = ep.podcastTitle,
+                                sourceList = sourceList,
+                                fallbackArtworkUrl = podcastArtMap[ep.podcastId]
+                            )
+                        } else {
+                            item
+                        }
                     }
                 }.toMutableList()
                 future.set(updated)
@@ -1673,7 +2089,8 @@ class PodcastPlaybackService : MediaLibraryService() {
         id: String,
         title: String,
         subtitle: String?,
-        artworkUrl: String? = null
+        artworkUrl: String? = null,
+        mediaType: Int = MediaMetadata.MEDIA_TYPE_FOLDER_PODCASTS
     ): MediaItem {
         val extras = Bundle().apply {
             putBoolean("android.media.browse.CONTENT_STYLE_SUPPORTED", true)
@@ -1689,7 +2106,7 @@ class PodcastPlaybackService : MediaLibraryService() {
             .apply { if (contentArtUri != null) setArtworkUri(contentArtUri) }
             .setIsBrowsable(true)
             .setIsPlayable(false)
-            .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_PODCASTS)
+            .setMediaType(mediaType)
             .setExtras(extras)
             .build()
         return MediaItem.Builder()
@@ -1810,7 +2227,7 @@ class PodcastPlaybackService : MediaLibraryService() {
                     PodcastPlaybackManager.cacheRemoteRecentEpisodes(fresh)
                     PodcastRepository.syncPinnedArtworksForDb(db, applicationContext)
                     mediaLibrarySession?.notifyChildrenChanged(PodcastPlaybackManager.NODE_RECENT, fresh.size, null)
-                    mediaLibrarySession?.notifyChildrenChanged(PodcastPlaybackManager.ROOT_ID, 2, null)
+                    mediaLibrarySession?.notifyChildrenChanged(PodcastPlaybackManager.ROOT_ID, 3, null)
                 }
             } finally {
                 recentRefreshInFlight.set(false)

@@ -85,6 +85,15 @@ interface ArticleDao {
     @Query("SELECT * FROM articles ORDER BY pubDate DESC, id DESC LIMIT :limit")
     suspend fun getLatest(limit: Int): List<ArticleEntity>
 
+    @Query("SELECT * FROM articles WHERE isRead = 0 ORDER BY pubDate DESC, id DESC LIMIT :limit")
+    suspend fun getUnreadLatest(limit: Int): List<ArticleEntity>
+
+    @Query("SELECT COUNT(*) FROM articles WHERE isRead = 0")
+    suspend fun getUnreadCount(): Int
+
+    @Query("SELECT * FROM articles WHERE isRead = 0 AND (title LIKE '%' || :query || '%' OR contentSnippet LIKE '%' || :query || '%') ORDER BY pubDate DESC, id DESC LIMIT :limit")
+    suspend fun searchUnreadArticles(query: String, limit: Int): List<ArticleEntity>
+
     @Query("SELECT * FROM articles WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): ArticleEntity?
 
